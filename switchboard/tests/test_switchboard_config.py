@@ -206,8 +206,8 @@ def test_outbound_rules_live_in_rooms_context() -> None:
 def test_direct_dial_mode() -> None:
     # direct_dial=true removes the outside-line prefix but REQUIRES a leading 1:
     # outside numbers are NANP 11-digit (1 + area + number). A bare 10-digit number
-    # is NOT routed — that is what keeps feature codes 41-46 and ext 20 (which start
-    # 2-9) from looking like the start of a phone number and stalling on analog.
+    # is NOT routed — so no extension or feature code that starts with 2-9 is the
+    # start of an outside number (see test_device_dialplan_*).
     rooms = sbc.valid_rooms([{"ext": "11", "name": "Kitchen", "secret": "s1"},
                              {"ext": "19", "name": "Cordless", "secret": "s2"}])
     opts = {"rooms": rooms, "operator": {"enabled": True}, "directory_enabled": True,
@@ -737,8 +737,8 @@ def test_operator_feature_routing() -> None:
     on = sbc.render_extensions({"rooms": rooms, "operator": {"enabled": True}, "trunk": {}})
     for token, target in [("wakeup", "wakeup,s,1"), ("automation", "automation,s,1"),
                           ("status", "status,s,1"), ("directory", "directory,s,1"),
-                          ("announce", "announce,s,1"), ("clock", "rooms,41,1"),
-                          ("page", "rooms,44,1")]:
+                          ("announce", "announce,s,1"), ("clock", "rooms,31,1"),
+                          ("page", "rooms,34,1")]:
         check(f"operator routes '{token}' -> {target}",
               f'GotoIf($["${{OP_RESULT}}" = "{token}"]?{target})' in on)
     # clock/page are inline in [rooms]: if the dial code collides with a room (so
@@ -787,7 +787,7 @@ def test_talking_clock() -> None:
           "SayUnixTime" not in clk)
     # Default-on.
     default_on = sbc.render_extensions({"rooms": rooms, "trunk": {}})
-    check("clock: on by default at ext 41", "exten = 41,1,NoOp(Talking clock)" in default_on)
+    check("clock: on by default at ext 31", "exten = 31,1,NoOp(Talking clock)" in default_on)
     # Disabled.
     off = sbc.render_extensions({"rooms": rooms, "clock_enabled": False, "trunk": {}})
     check("clock: disabled removes the extension", "Talking clock" not in off)
@@ -828,13 +828,14 @@ def test_wakeup_dialplan() -> None:
           " same = n(none),Playback(switchboard/sw-wakeup-none)" in ctx
           and " same = n(cancelled),Playback(switchboard/sw-wakeup-cancelled)" in ctx)
     default_on = sbc.render_extensions({"rooms": rooms, "trunk": {}})
-    check("wakeup: on by default at 42", "exten = 42,1,NoOp(Wake-up call)" in default_on)
+    check("wakeup: on by default at 32", "exten = 32,1,NoOp(Wake-up call)" in default_on)
     off = sbc.render_extensions({"rooms": rooms, "wakeup_enabled": False, "trunk": {}})
     check("wakeup: disabled removes the contexts", "[wakeup]" not in off and "Wake-up call" not in off)
-    # Colliding with the clock (default 41) skips the dial code but keeps delivery.
-    coll = sbc.render_extensions({"rooms": rooms, "wakeup_ext": "41", "trunk": {}})
+    # Colliding with the clock (default 31) skips the dial code but keeps delivery.
+    coll = sbc.render_extensions({"rooms": rooms, "wakeup_ext": "31", "trunk": {}})
     check("wakeup: clock collision skips dial code, keeps delivery",
-          "exten = 41,1,NoOp(Wake-up call)" not in coll and "[wakeup-deliver]" in coll)
+          "exten = 31,1,NoOp(Wake-up call)" not in coll and "[wakeup-deliver]" in coll
+          and "exten = 31,1,NoOp(Talking clock)" in coll)
 
 
 def test_mwi_pjsip_notify() -> None:
@@ -877,12 +878,12 @@ def test_page_intercom() -> None:
           and "Page(${PAGEPEERS},d)" in on)
     # Default-on.
     default_on = sbc.render_extensions({"rooms": rooms, "trunk": {}})
-    check("page: on by default at 44 with a [page] context",
-          "exten = 44,1,NoOp(Page)" in default_on and "[page]" in default_on)
+    check("page: on by default at 34 with a [page] context",
+          "exten = 34,1,NoOp(Page)" in default_on and "[page]" in default_on)
     # Disabled removes both the dial code and the context.
     off = sbc.render_extensions({"rooms": rooms, "page_enabled": False, "trunk": {}})
     check("page: disabled removes dial code + [page] context",
-          "exten = 44," not in off and "[page]" not in off)
+          "exten = 34," not in off and "NoOp(Page)" not in off and "[page]" not in off)
     # Collision with a room ext skips the dial code but keeps the [page] target
     # (ami.page_all still originates rooms into it).
     coll = sbc.render_extensions({"rooms": rooms, "page_ext": "12", "trunk": {}})
@@ -904,11 +905,11 @@ def test_automation_dialplan() -> None:
           'GotoIf($["${OP_RESULT}" = "automation"]?automation,s,1)' in on)
     # Default-on.
     default_on = sbc.render_extensions({"rooms": rooms, "trunk": {}})
-    check("automation: on by default at 43", "exten = 43,1,NoOp(Automation)" in default_on)
+    check("automation: on by default at 33", "exten = 33,1,NoOp(Automation)" in default_on)
     # Disabled removes dial code, context, AND the operator route.
     off = sbc.render_extensions({"rooms": rooms, "automation_enabled": False, "trunk": {}})
     check("automation: disabled removes dial code + [automation] + operator route",
-          "exten = 43," not in off and "[automation]" not in off
+          "exten = 33," not in off and "NoOp(Automation)" not in off and "[automation]" not in off
           and '"automation"]?automation' not in off)
     # Collision with a room ext skips the dial code but keeps the context (the
     # operator can still route a spoken "automation" here).
@@ -939,7 +940,7 @@ def test_assistant_dialplan() -> None:
           "Set(SW_KIND=" in on[on.index("[assistant]"):]
           and ":assistant)})" in on[on.index("[assistant]"):])
 
-    # OFF BY DEFAULT -- the whole point. A stock install must not answer 47.
+    # OFF BY DEFAULT -- the whole point. A stock install must not answer 37.
     default = sbc.render_extensions({"rooms": rooms, "trunk": {}})
     check("assistant: OFF by default (no dial code)",
           "NoOp(Assistant)" not in default)
@@ -1014,14 +1015,14 @@ def test_feature_code_collisions() -> None:
                                   "automation_ext": "55", "trunk": {}})
     check("collision: page claims a shared code, automation dial code dropped",
           "exten = 55,1,NoOp(Page)" in same and "exten = 55,1,NoOp(Automation)" not in same)
-    # page_ext colliding with the clock (41) is skipped.
-    clk = sbc.render_extensions({"rooms": rooms, "page_ext": "41", "trunk": {}})
+    # page_ext colliding with the clock (default 31) is skipped.
+    clk = sbc.render_extensions({"rooms": rooms, "page_ext": "31", "trunk": {}})
     check("collision: page_ext == clock_ext is skipped",
-          "exten = 41,1,NoOp(Page)" not in clk and "Talking clock" in clk)
-    # automation_ext colliding with the wakeup code (42) is skipped.
-    wk = sbc.render_extensions({"rooms": rooms, "automation_ext": "42", "trunk": {}})
+          "exten = 31,1,NoOp(Page)" not in clk and "exten = 31,1,NoOp(Talking clock)" in clk)
+    # automation_ext colliding with the wakeup code (default 32) is skipped.
+    wk = sbc.render_extensions({"rooms": rooms, "automation_ext": "32", "trunk": {}})
     check("collision: automation_ext == wakeup_ext is skipped",
-          "exten = 42,1,NoOp(Automation)" not in wk and "Wake-up call" in wk)
+          "exten = 32,1,NoOp(Automation)" not in wk and "exten = 32,1,NoOp(Wake-up call)" in wk)
 
 
 def test_modules_conf() -> None:
@@ -1412,11 +1413,11 @@ def test_directory_dialplan() -> None:
 def test_status_announce_dialplan() -> None:
     rooms = sbc.valid_rooms([{"ext": "11", "name": "Kitchen", "secret": "s1"}])
     e = sbc.render_extensions({"rooms": rooms, "operator": {"enabled": True}, "trunk": {}})
-    check("status: dial 45 -> [status] AGI",
-          "exten = 45,1,NoOp(Status menu)" in e and "Goto(status,s,1)" in e
+    check("status: dial 35 -> [status] AGI",
+          "exten = 35,1,NoOp(Status menu)" in e and "Goto(status,s,1)" in e
           and _context_of(e, "AGI(switchboard-status.agi)") == "status")
-    check("announce: dial 46 -> [announce] AGI",
-          "exten = 46,1,NoOp(Announce)" in e and "Goto(announce,s,1)" in e
+    check("announce: dial 36 -> [announce] AGI",
+          "exten = 36,1,NoOp(Announce)" in e and "Goto(announce,s,1)" in e
           and _context_of(e, "AGI(switchboard-announce.agi)") == "announce")
     # The delivery AGI is now invoked TWICE in [wakeup-deliver] with explicit
     # modes: the scene fires on answer, the spoken extras come after the time.
@@ -1430,17 +1431,18 @@ def test_status_announce_dialplan() -> None:
 
 
 def test_status_announce_collisions() -> None:
-    # A room ext equal to status_ext (default 45) drops the dial code but keeps
+    # A room ext equal to status_ext (default 35) drops the dial code but keeps
     # the context (the operator/other routes still reach it).
-    rooms = sbc.valid_rooms([{"ext": "45", "name": "Room45", "secret": "s1"}])
+    rooms = sbc.valid_rooms([{"ext": "35", "name": "Room35", "secret": "s1"}])
     e = sbc.render_extensions({"rooms": rooms, "operator": {"enabled": True}, "trunk": {}})
     check("status: room-ext collision drops dial code, keeps context",
-          "exten = 45,1,NoOp(Status menu)" not in e and "[status]" in e)
-    # announce_ext colliding with the clock code (41) is likewise dropped.
+          not re.search(r"^exten = \d+,1,NoOp\(Status menu\)", e, re.M) and "[status]" in e)
+    # announce_ext colliding with the clock code (default 31) is likewise dropped.
     e2 = sbc.render_extensions({"rooms": sbc.valid_rooms([{"ext": "11", "name": "K", "secret": "s"}]),
-                               "announce_ext": "41", "operator": {"enabled": True}, "trunk": {}})
+                               "announce_ext": "31", "operator": {"enabled": True}, "trunk": {}})
     check("announce: clock-code collision drops dial code, keeps context",
-          "exten = 41,1,NoOp(Announce)" not in e2 and "[announce]" in e2)
+          not re.search(r"^exten = \d+,1,NoOp\(Announce\)", e2, re.M)
+          and "exten = 31,1,NoOp(Talking clock)" in e2 and "[announce]" in e2)
 
 
 def test_features_staging() -> None:
@@ -1706,16 +1708,17 @@ def test_config_hardening_v018() -> None:
 
 
 def test_disabled_feature_frees_ext() -> None:
-    # A disabled clock no longer reserves its ext, so another feature may reuse it.
+    # A disabled clock no longer reserves its ext (default 31), so another
+    # feature may reuse it.
     rooms = sbc.valid_rooms([{"ext": "11", "name": "K", "secret": "s"}])
-    e = sbc.render_extensions({"rooms": rooms, "clock_enabled": False, "status_ext": "41",
+    e = sbc.render_extensions({"rooms": rooms, "clock_enabled": False, "status_ext": "31",
                                "operator": {"enabled": True}, "trunk": {}})
     check("reserve: disabled clock frees its ext for another feature",
-          "exten = 41,1,NoOp(Status menu)" in e)
+          "exten = 31,1,NoOp(Status menu)" in e)
 
 
 def test_state_dir_setup() -> None:
-    # /data/state must be created (asterisk-owned, so the dial-42 wake-up AGI and
+    # /data/state must be created (asterisk-owned, so the wake-up AGI and
     # the dialplan MWI-clear can write their stores) and a pre-existing
     # /data/{wakeups,mwi}.json migrated into it. The chown-to-asterisk LookupErrors
     # off-box and is swallowed, but the dir + migration still happen.
@@ -3040,6 +3043,338 @@ def test_unused_config_reading_functions_are_not_loaded() -> None:
     text = sbc.render_extensions(opts) + sbc.render_features() + sbc.render_confbridge()
     check("modules: the generated dialplan calls none of their functions",
           not _re.search(r"\b(ENV|STAT|FILE|FILE_COUNT_LINE|FILE_FORMAT|DIRNAME|BASENAME|AST_CONFIG|AST_SORCERY)\(", text))
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.0 — the device dial plan (Grandstream syntax) and the warning for a
+# number that is the start of a longer one.
+# --------------------------------------------------------------------------- #
+_OLD_CODES = {"clock_ext": "41", "wakeup_ext": "42", "automation_ext": "43", "page_ext": "44",
+              "status_ext": "45", "announce_ext": "46", "assistant_ext": "47",
+              "directory_ext": "411"}
+_NEW_ROOMS = [str(n) for n in range(71, 81)]
+_OLD_ROOMS = [str(n) for n in range(11, 21)]
+_DIRECT = dict(_TRUNK, direct_dial=True)
+_PREFIX9 = dict(_TRUNK, dial_prefix="9")
+_EXTRAS = r" | \+x+ | *x+ | *xx*x+ }"
+_NEW_PLAN = (r"{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx"
+             r" | [256]xxxxxxxxx" + _EXTRAS)
+
+
+def _house(exts, trunk=None, **extra) -> dict:
+    """Options for rooms `exts` with every feature code on (assistant too)."""
+    rooms = sbc.valid_rooms([{"ext": e, "name": f"Room {e}", "secret": f"s{e}"} for e in exts])
+    return {"rooms": rooms, "assistant_enabled": True, "trunk": trunk or {}, **extra}
+
+
+def _waits(opts) -> list:
+    """The numbers device_dialplan_waits reports, in order."""
+    return [re.search(r"dialling (\S+) ", w).group(1) for w in sbc.device_dialplan_waits(opts)]
+
+
+def test_feature_code_defaults_match_config_yaml() -> None:
+    src = (Path(__file__).resolve().parents[1] / "config.yaml").read_text()
+    block = src[src.index("\noptions:"):src.index("\nschema:")]
+    for name, code, on in sbc.FEATURE_CODES:
+        m = re.search(rf'^  {name}_ext:\s*"([0-9]+)"\s*$', block, re.M)
+        check(f"defaults: {name}_ext in code ({code}) is config.yaml's",
+              m is not None and m.group(1) == code)
+        m = re.search(rf"^  {name}_enabled:\s*(true|false)\s*$", block, re.M)
+        check(f"defaults: {name}_enabled in code ({on}) is config.yaml's",
+              m is not None and (m.group(1) == "true") == on)
+    check("defaults: the feature codes are 31-37 and 411",
+          sbc.DEFAULT_CODE == {"clock": "31", "wakeup": "32", "automation": "33", "page": "34",
+                               "status": "35", "announce": "36", "assistant": "37",
+                               "directory": "411"})
+    sig = inspect.signature(sbc.render_operator_context).parameters
+    check("defaults: the operator context's clock/page fallbacks are the same codes",
+          sig["clock_ext"].default == "31" and sig["page_ext"].default == "34")
+    # With no code configured, each feature answers its default code.
+    e = sbc.render_extensions(_house(["11"]))
+    for name, what in (("clock", "Talking clock"), ("wakeup", "Wake-up call"), ("page", "Page"),
+                       ("automation", "Automation"), ("assistant", "Assistant"),
+                       ("status", "Status menu"), ("announce", "Announce"),
+                       ("directory", "Directory assistance")):
+        check(f"defaults: {name} answers {sbc.DEFAULT_CODE[name]} when no code is set",
+              f"exten = {sbc.DEFAULT_CODE[name]},1,NoOp({what})" in e)
+    # No in-code fallback still names an old default code.
+    src_code = SBC_PATH.read_text()
+    check("defaults: no '\"41\"'..'\"47\"' fallback is left in switchboard-config",
+          not re.search(r'"4[1-7]"', src_code))
+
+
+def _rooms_literals(conf: str) -> list:
+    """Every literal extension the [rooms] context answers."""
+    return re.findall(r"^exten = ([0-9*#]+),1,", _ctx_body(conf, "rooms"), re.M)
+
+
+def _rooms_outside_patterns(conf: str) -> list:
+    """Every [rooms] pattern that places a call out (the room catch-all and the
+    blocked destinations excepted)."""
+    found = re.findall(r"^exten = (_\S+?),1,NoOp\(([^)]*)", _ctx_body(conf, "rooms"), re.M)
+    return [p for p, what in found if p != "_X." and not what.startswith("Blocked")]
+
+
+def test_device_dialplan_lists_exactly_what_rooms_answers() -> None:
+    # The device plan is built from render_extensions' own decisions
+    # (feature_codes), so across every collision, disabled and invalid code,
+    # operator setting and trunk mode, its numbers are the [rooms] context's
+    # literal extensions plus the rooms, and its outside rule is the [rooms]
+    # outbound pattern in Grandstream syntax.
+    houses = [_NEW_ROOMS, _OLD_ROOMS, ["101", "102"], ["71", "911"]]
+    trunks = [{}, {"enabled": False, "direct_dial": True}, _DIRECT, _PREFIX9,
+              dict(_TRUNK, dial_prefix="81"), dict(_TRUNK, dial_prefix="x9")]
+    variants = [{}, _OLD_CODES, {"page_ext": "72"}, {"automation_ext": "31"},
+                {"status_ext": "911"}, {"announce_ext": "4x"}, {"assistant_enabled": False},
+                {"directory_enabled": False}, {"clock_enabled": False, "wakeup_ext": "31"},
+                {"clock_ext": "32", "wakeup_ext": "32"}, {"operator": {"enabled": False}},
+                {"page_ext": "0"}, {"status_ext": "9911"}]
+    n = bad = 0
+    for exts in houses:
+        for trunk in trunks:
+            for extra in variants:
+                opts = _house(exts, trunk, **extra)
+                (conf, entries), _ = _logged(lambda: (sbc.render_extensions(opts),
+                                                      sbc.device_dialplan_entries(opts)))
+                numbers = {r for k, r in entries if k not in ("outside", "helper")}
+                outside = [r for k, r in entries if k == "outside"]
+                want_out = [sbc._gs_from_asterisk(p) for p in _rooms_outside_patterns(conf)]
+                n += 1
+                if numbers != set(_rooms_literals(conf)) | set(exts) or outside != want_out:
+                    bad += 1
+                    print("MISMATCH", exts, trunk, extra, sorted(numbers), outside, want_out)
+    check(f"device plan == what [rooms] answers in all {n} configurations", bad == 0 and n > 300)
+
+
+def test_device_dialplan_reference_numbering_is_prefix_free() -> None:
+    # Rooms 71-80, codes 31-37, directory 411, direct dial: every number is
+    # complete the moment it matches, so nothing waits for the device timer.
+    opts = _house(_NEW_ROOMS, _DIRECT)
+    plan = sbc.render_device_dialplan(opts)
+    check("reference: the exact plan", plan == _NEW_PLAN)
+    check("reference: no number waits", sbc.device_dialplan_waits(opts) == [])
+    check("reference: within the 1024 characters", len(plan) <= sbc.DEVICE_DIALPLAN_MAX)
+    check("reference: no digit-led open-ended rule (the factory x+)",
+          not any(r.endswith("+") and r[0] not in "*\\" for r in plan[2:-2].split(" | ")))
+    # Grandstream's own format: braces with one space inside, ' | ' between.
+    check("reference: '{ a | b }' format",
+          plan.startswith("{ ") and plan.endswith(" }") and "  " not in plan)
+    # Same plan whatever order the rooms are configured in.
+    check("reference: room order does not change the plan",
+          sbc.render_device_dialplan(_house(list(reversed(_NEW_ROOMS)), _DIRECT)) == plan)
+
+
+def test_device_dialplan_old_numbering_waits() -> None:
+    # Rooms 11-20 and codes 41-47 in direct-dial mode: rooms 12-19 are the start
+    # of an outside number (1 + NXX...), and 41 is the start of 411.
+    opts = _house(_OLD_ROOMS, _DIRECT, **_OLD_CODES)
+    check("old: the plan",
+          sbc.render_device_dialplan(opts)
+          == r"{ 0 | 1[1-9] | 20 | 4[1-7] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx"
+             r" | [35678]xxxxxxxxx" + _EXTRAS)
+    waits = _waits(opts)
+    check("old: 12-19 and 41 wait, one warning each",
+          waits == [str(n) for n in range(12, 20)] + ["41"])
+    for num in ("11", "20", "42", "43", "44", "45", "46", "47", "411", "0", "911", "933"):
+        check(f"old: {num} does not wait", num not in waits)
+    lines = sbc.device_dialplan_waits(opts)
+    w41 = next(l for l in lines if "dialling 41 " in l)
+    check("old: the 41 warning names 411 and how to fix it",
+          w41.startswith("WARNING: ") and "(411)" in w41 and "(a feature code)" in w41
+          and "give it a number nothing longer begins with" in w41)
+    w12 = next(l for l in lines if "dialling 12 " in l)
+    check("old: the 12 warning names the outside-number rule",
+          "outside numbers 1[2-9]xx[2-9]xxxxxx" in w12 and "(a room)" in w12)
+    # Without the trunk only the code that 411 extends waits.
+    check("old, trunk off: only 41 waits", _waits(_house(_OLD_ROOMS, **_OLD_CODES)) == ["41"])
+    # The warning changes nothing that Asterisk reads.
+    a, _ = _logged(lambda: sbc.render_extensions(opts))
+    sbc.device_dialplan_waits(opts)
+    b, _ = _logged(lambda: sbc.render_extensions(opts))
+    strip = lambda t: [l for l in t.splitlines() if not l.startswith(";; GENERATED")]  # noqa: E731
+    check("old: the dialplan is the same with or without the check", strip(a) == strip(b))
+
+
+def test_device_dialplan_trunk_off() -> None:
+    plan = r"{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933" + _EXTRAS
+    check("trunk off: no outside rule and no misdial helper",
+          sbc.render_device_dialplan(_house(_NEW_ROOMS)) == plan)
+    check("trunk disabled in direct-dial mode: the same",
+          sbc.render_device_dialplan(_house(_NEW_ROOMS, {"enabled": False, "direct_dial": True}))
+          == plan)
+    check("trunk off: nothing waits", sbc.device_dialplan_waits(_house(_NEW_ROOMS)) == [])
+    check("no rooms: [rooms] answers nothing, only the extras remain",
+          sbc.render_device_dialplan({"rooms": [], "trunk": _DIRECT}) == "{" + _EXTRAS[2:])
+
+
+def test_device_dialplan_prefix_mode() -> None:
+    # Prefix mode mirrors the emitted _9. rule (9x+) and the prefixed emergency
+    # numbers; there is no misdial helper and no 1+10 rule.
+    opts = _house(_NEW_ROOMS, _PREFIX9)
+    check("prefix 9: the plan",
+          sbc.render_device_dialplan(opts)
+          == r"{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 9911 | 9933 | 9x+" + _EXTRAS)
+    # 9x+ is the start of every number that begins with 9, so the emergency
+    # numbers wait; it is reported, without advice to renumber them.
+    lines = sbc.device_dialplan_waits(opts)
+    check("prefix 9: the emergency numbers wait for 9x+",
+          _waits(opts) == ["911", "933", "9911", "9933"]
+          and all("outside numbers 9x+" in l and "give it" not in l for l in lines))
+    check("prefix 81: a multi-digit prefix",
+          sbc.render_device_dialplan(_house(_NEW_ROOMS, dict(_TRUNK, dial_prefix="81")))
+          == r"{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 81911 | 81933 | 81x+" + _EXTRAS)
+    bad, _ = _logged(lambda: sbc.render_device_dialplan(
+        _house(_NEW_ROOMS, dict(_TRUNK, dial_prefix="x9"))))
+    check("prefix: an invalid prefix falls back to 9, as the dialplan does",
+          bad == sbc.render_device_dialplan(opts))
+
+
+def test_device_dialplan_omits_refused_codes() -> None:
+    # A collided (page on room 72), disabled (status), invalid (announce) and
+    # default-off (assistant) code is not dialable, so it is not in the plan.
+    opts = _house(_NEW_ROOMS, _DIRECT, page_ext="72", status_enabled=False,
+                  announce_ext="4x", assistant_enabled=False)
+    check("refused codes: omitted",
+          sbc.render_device_dialplan(opts)
+          == r"{ 0 | 7[1-9] | 80 | 3[1-3] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx"
+             r" | [256]xxxxxxxxx" + _EXTRAS)
+    # A code refused as an emergency number appears once, as that number; the
+    # gap it leaves in 31-37 makes the codes a list, not a range.
+    em = sbc.render_device_dialplan(_house(_NEW_ROOMS, _DIRECT, status_ext="911"))
+    check("refused codes: an emergency-number code is listed once",
+          em.count("911") == 1 and " 3[123467] " in em)
+    check("refused codes: the operator off drops 0",
+          sbc.render_device_dialplan(_house(_NEW_ROOMS, _DIRECT, operator={"enabled": False}))
+          == _NEW_PLAN.replace("{ 0 | ", "{ "))
+
+
+def test_device_dialplan_three_digit_rooms() -> None:
+    # The stock example rooms 101/102 with the default codes (assistant off):
+    # 10x is not the start of 1 + NXX..., so nothing waits.
+    opts = {"rooms": sbc.valid_rooms([{"ext": "101", "name": "Kitchen", "secret": "s1"},
+                                      {"ext": "102", "name": "Living Room", "secret": "s2"}]),
+            "trunk": _DIRECT}
+    check("3-digit rooms: the plan",
+          sbc.render_device_dialplan(opts)
+          == r"{ 0 | 10[12] | 3[1-6] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx"
+             r" | [25678]xxxxxxxxx" + _EXTRAS)
+    check("3-digit rooms: nothing waits", sbc.device_dialplan_waits(opts) == [])
+    # A room that is the start of a longer room waits for it.
+    check("3-digit rooms: 10 waits for 101",
+          _waits(_house(["10", "101", "71"])) == ["10"])
+
+
+def test_device_dialplan_misdial_helper() -> None:
+    # The helper lets a 10-digit number dialled without the 1 reach the
+    # dialplan's "dial a one first" answer (the _X. room pattern's LEN >= 7
+    # branch). It begins with a digit nothing else begins with, so it delays
+    # nothing and nothing delays it.
+    conf = sbc.render_extensions(_house(_NEW_ROOMS, _DIRECT))
+    check("helper: the misdial branch it relies on is in [rooms]",
+          "GotoIf($[${LEN(${EXTEN})} >= 7]?longnum)" in _ctx_body(conf, "rooms")
+          and "sw-dial-one-first" in _ctx_body(conf, "rooms"))
+    entries = sbc.device_dialplan_entries(_house(_NEW_ROOMS, _DIRECT))
+    helper = [r for k, r in entries if k == "helper"]
+    sets, open_ended = sbc._gs_positions(helper[0])
+    firsts = set().union(*(sbc._gs_positions(r)[0][0] for k, r in entries if k != "helper"))
+    check("helper: 10 digits, first digit free",
+          len(sets) == 10 and not open_ended and not (sets[0] & firsts)
+          and sets[0] == set("256"))
+    one = sbc.device_dialplan_entries(_house(["22", "52", "72", "82"], _DIRECT))
+    check("helper: a single free digit is a literal",
+          [r for k, r in one if k == "helper"] == ["6xxxxxxxxx"])
+    none = sbc.device_dialplan_entries(_house(["22", "52", "62", "72", "82"], _DIRECT))
+    check("helper: no free digit, no helper", not [r for k, r in none if k == "helper"])
+
+
+def test_device_dialplan_syntax_helpers() -> None:
+    check("gs: _1NXXNXXXXXX", sbc._gs_from_asterisk("_1NXXNXXXXXX") == "1[2-9]xx[2-9]xxxxxx")
+    check("gs: _9.", sbc._gs_from_asterisk("_9.") == "9x+")
+    check("gs: _*8Z.", sbc._gs_from_asterisk("_*8Z.") == "*8[1-9]x+")
+    check("gs: a literal passes through", sbc._gs_from_asterisk("411") == "411")
+    check("gs: the direct pattern is the one [rooms] emits",
+          f"exten = {sbc.DIRECT_DIAL_PATTERN},1,NoOp(Outbound"
+          in sbc.render_extensions(_house(_NEW_ROOMS, _DIRECT)))
+    sets, open_ended = sbc._gs_positions(r"\+x+")
+    check("positions: \\+x+", [set(s) for s in sets] == [{"+"}, set("0123456789")] and open_ended)
+    sets, open_ended = sbc._gs_positions("1[2-9]xx[2-9]xxxxxx")
+    check("positions: 1+10 is 11 fixed positions",
+          len(sets) == 11 and not open_ended and sets[1] == set("23456789"))
+    check("positions: a list", sbc._gs_positions("[256]x")[0][0] == set("256"))
+    p = lambda rule: sbc._gs_positions(rule)  # noqa: E731
+    check("starts longer: 41 is the start of 411", sbc._starts_longer(p("41")[0], *p("411")))
+    check("starts longer: 411 is not the start of 412 (same length)",
+          not sbc._starts_longer(p("411")[0], *p("41[1-2]")))
+    check("starts longer: 12 is the start of 1+10, 11 is not",
+          sbc._starts_longer(p("12")[0], *p("1[2-9]xx[2-9]xxxxxx"))
+          and not sbc._starts_longer(p("11")[0], *p("1[2-9]xx[2-9]xxxxxx")))
+    check("starts longer: an open-ended rule runs past its last position",
+          sbc._starts_longer(p("9911")[0], *p("9x+")))
+    for digits, want in (("1", "1"), ("12", "[12]"), ("123", "[1-3]"), ("1235", "[1235]"),
+                         ("256", "[256]"), ("123456789", "[1-9]")):
+        check(f"class: {digits} -> {want}", sbc._digit_class(digits) == want)
+    check("compress: a run", sbc._compress([str(n) for n in range(71, 80)]) == ["7[1-9]"])
+    check("compress: a gap is a list", sbc._compress(["71", "72", "73", "75"]) == ["7[1235]"])
+    check("compress: lengths kept apart and sorted",
+          sbc._compress(["102", "11", "101", "80"]) == ["11", "80", "10[12]"])
+
+
+def test_write_device_dialplan() -> None:
+    import os
+    import tempfile
+    run = Path(tempfile.mkdtemp())
+    orig, orig_umask = sbc.RUN_DIR, os.umask(0o077)
+    sbc.RUN_DIR = run
+    try:
+        _, lines = _logged(lambda: sbc.write_device_dialplan(_house(_NEW_ROOMS, _DIRECT)))
+        path = run / "device-dialplan.txt"
+        check("write: one newline-terminated line, the plan",
+              path.read_text() == _NEW_PLAN + "\n")
+        check("write: mode 0600 (root-only) whatever the umask", (path.stat().st_mode & 0o777) == 0o600)
+        check("write: no temp file left", sorted(p.name for p in run.iterdir())
+              == ["device-dialplan.txt"])
+        check("write: one INFO line naming both devices' settings, no warning",
+              lines == ["device dial plan for the gateway (Profile 1 Dial Plan, P4200) and "
+                        f"the cordless (Account 1 Dial Plan, P290): {_NEW_PLAN}"])
+        _, lines = _logged(lambda: sbc.write_device_dialplan(
+            _house(_OLD_ROOMS, _DIRECT, **_OLD_CODES)))
+        check("write: one WARNING per waiting number after the plan line",
+              len(lines) == 10 and lines[0].startswith("device dial plan for the gateway")
+              and all(l.startswith("WARNING: device dial plan: dialling ") for l in lines[1:]))
+        real_max = sbc.DEVICE_DIALPLAN_MAX
+        sbc.DEVICE_DIALPLAN_MAX = 20
+        try:
+            _, lines = _logged(lambda: sbc.write_device_dialplan(_house(_NEW_ROOMS, _DIRECT)))
+        finally:
+            sbc.DEVICE_DIALPLAN_MAX = real_max
+        check("write: an over-long plan is a WARNING and is still written",
+              any(l.startswith("WARNING: device dial plan is ") and "over the 20" in l
+                  for l in lines) and path.read_text() == _NEW_PLAN + "\n")
+        sbc.RUN_DIR = run / "missing"
+        _, lines = _logged(lambda: sbc.write_device_dialplan(_house(_NEW_ROOMS, _DIRECT)))
+        check("write: a failure is a WARNING, never an exception",
+              lines[-1].startswith("WARNING: could not write the device dial plan"))
+    finally:
+        sbc.RUN_DIR = orig
+        os.umask(orig_umask)
+        import shutil
+        shutil.rmtree(run, ignore_errors=True)
+    main_src = inspect.getsource(sbc.main)
+    check("write: main() writes it right after extensions.conf",
+          main_src.index('"extensions.conf"') < main_src.index("write_device_dialplan(opts)")
+          < main_src.index('"confbridge.conf"'))
+
+
+def test_comments_no_longer_describe_the_old_numbering() -> None:
+    # The emitted direct-dial comment and the outbound docstring used to name
+    # codes 41-46, rooms 12-19 and extension 20.
+    conf = sbc.render_extensions(_house(_NEW_ROOMS, _DIRECT))
+    comments = "\n".join(l for l in conf.splitlines() if l.lstrip().startswith(";"))
+    check("comments: the emitted outbound comment names no extension",
+          "extension 20" not in comments and "41" not in comments)
+    doc = sbc.render_outbound_rules.__doc__
+    check("comments: the outbound docstring names no numbering",
+          "41–46" not in doc and "12–19" not in doc)
 
 
 def test_the_standalone_runner_is_the_last_thing_in_this_file() -> None:

@@ -11,7 +11,7 @@
      secret: "provider-password"
      from_domain: sip.example.com
      outbound_caller_id: "12135550123"
-     inbound_ext: "19"        # ring one room, or "19,20", or "" for the whole house
+     inbound_ext: "79"        # ring one room, or "79,80", or "" for the whole house
      dial_prefix: "9"         # or set direct_dial: true to drop the prefix (below)
      registns: true
    ```
@@ -21,13 +21,16 @@
    cell), while your room extensions (2–6 digits) and feature codes still ring
    internally.
    The leading `1` is required (a bare 10-digit number won't dial out); that's what
-   keeps extension 20 and every feature code except `41` (which overlaps `411`,
-   see [Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay)) dialing instantly. `011` international and
-   `1-900` premium stay blocked, and **911 is not routed** (no E911 — use a cell for
-   emergencies). Don't try to disable the prefix by blanking `dial_prefix`; the
-   options form reverts a cleared field to its default, so use the `direct_dial`
-   toggle. On analog phones, extensions 12–19 send after a brief pause (or press
-   `#`) because they start with `1` like an outside number does.
+   keeps a room or feature code that does not begin with `1` from being the start
+   of an outside number. `011` international and `1-900` premium stay blocked,
+   and **911 is not routed** (no E911 — use a cell for emergencies). Don't try to
+   disable the prefix by blanking `dial_prefix`; the options form reverts a
+   cleared field to its default, so use the `direct_dial` toggle. An extension
+   `12`–`19` does begin like `1` + an area code, so the gateway and cordless hold
+   it for their no-key-entry timeout (or `#`), and the add-on logs a WARNING for
+   it at start. The devices' own dial plans decide when a number is sent; set
+   them to the plan the add-on logs at start
+   ([Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay)).
 5. **Inbound**: rings the `inbound_ext` room(s), or every room if blank. Outside
    calls ring with a **distinctive ring** on the WP826 cordless (an
    `Alert-Info: …;info=outsideline` tag; analog handsets ignore it).

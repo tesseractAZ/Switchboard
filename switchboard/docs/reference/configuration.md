@@ -36,14 +36,14 @@ unless noted; leaving it at its default is fine.
 | `cordless_battery_crit_pct` | `15` | Battery % (while discharging) that flags the cordless CRITICAL. Range 1–100. |
 | `cordless_battery_warn_pct` | `30` | Battery % that flags it low/degraded. Should be higher than the critical %. |
 | `cordless_cert_sha256` | `""` | SHA-256 fingerprint of the WP826's TLS certificate. When set, the monitor verifies the handset presents exactly that certificate **before** sending the login, a salted hash of the admin password that an impostor could crack offline or relay. Blank skips verification. See [*Pinning the cordless certificate*](wp826-cordless.md#pinning-the-cordless-certificate). |
-| `cordless_ext` | `19` | The extension the cordless registers as. When set, the device-health monitor takes the cordless's **current** IP from its live SIP registration and follows it automatically if DHCP moves the phone — so a changed lease no longer blinds battery/Wi-Fi/MOS monitoring. Its SIP registration is checked too (v0.119.0): not registered on two link-health samples in a row, read after a 360 s grace at start-up, reads `critical`, even with no IP to probe. Blank = use `cordless_ip` only, with no registration check. |
+| `cordless_ext` | `79` | The extension the cordless registers as. When set, the device-health monitor takes the cordless's **current** IP from its live SIP registration and follows it automatically if DHCP moves the phone — so a changed lease no longer blinds battery/Wi-Fi/MOS monitoring. Its SIP registration is checked too (v0.119.0): not registered on two link-health samples in a row, read after a 360 s grace at start-up, reads `critical`, even with no IP to probe. Blank = use `cordless_ip` only, with no registration check. |
 | `cordless_ip` | `""` | Fallback LAN address of the WP826 cordless (e.g. `192.168.1.71`). Only used if `cordless_ext` is blank or the cordless isn't registered — otherwise the monitor auto-follows the phone's live IP (see `cordless_ext` above). |
 | `cordless_password` | `""` | WP826 web-admin password; required for the deep battery/WiFi/MOS checks. Masked, never shown back. Without it the monitor still tracks reachability. |
 | `cordless_wifi_min_signal` | `2` | Lowest acceptable WiFi bars (0–5) before flagging a weak link. |
 | `device_health_alerts` | `true` | Notify when the cordless or gateway becomes unhealthy (and again on recovery). |
 | `device_health_enabled` | `true` | Watch the WP826 cordless (battery/WiFi/per-call MOS) and derive gateway health. Needs `cordless_password` for the deep checks. |
 | `device_health_interval` | `120` | Seconds between device-health polls. Range 30–86400. |
-| `gateway_ports` | `11,12,13,14,15,16,17,18` | Comma-separated extensions served by the wired GXW FXS ports, used to derive gateway health. |
+| `gateway_ports` | `71,72,73,74,75,76,77,78` | Comma-separated extensions served by the wired GXW FXS ports, used to derive gateway health. |
 | `link_health_alerts` | `true` | Notify when many phones lose registration at once (a shared-gateway or network outage), including a mass drop between polls (its card names any phones still down at that poll and is updated at the next), and when the outside line stops or resumes registering. With `wakeup_push_target` set, the outage and its recovery are also pushed to the phone (v0.119.0); the between-polls card is not. |
 | `link_health_enabled` | `true` | Poll every phone's registration + round-trip latency (RTT) between calls, published to sensors. |
 | `link_health_interval` | `300` | Seconds between link-health polls. Range 30–86400. |
@@ -52,8 +52,8 @@ unless noted; leaving it at its default is fine.
 
 | Option | Default | Notes |
 |--------|---------|-------|
-| `announce_enabled` | `true` | The announce feature on dial `46` (phone → Home Assistant speakers). It does not affect `POST /api/announce` (Home Assistant → handset, see [Announce onto a handset](paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone)), which `announce_token` governs. |
-| `announce_ext` | `46` | The extension to dial to record an announcement. 2–6 digits. |
+| `announce_enabled` | `true` | The announce feature on dial `36` (phone → Home Assistant speakers). It does not affect `POST /api/announce` (Home Assistant → handset, see [Announce onto a handset](paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone)), which `announce_token` governs. |
+| `announce_ext` | `36` | The extension to dial to record an announcement. 2–6 digits. |
 | `announce_players` | `[]` | Home Assistant `media_player` entity IDs an announcement plays on, e.g. `media_player.kitchen_speaker`. One per line. **Required for the feature to work:** while this list is empty, dialling the announce code answers "No speakers are set up for announcements" and hangs up. |
 | `announce_retry_attempts` | `2` | How many times a handset announcement (`POST /api/announce`) whose audio never played is **sent again** (see [Announce onto a handset](paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone)), once the phone reports itself registered and idle. Range 0–3; `0` turns retries off and leaves only the record. An announcement that did play is never replayed, whatever this is set to. |
 | `announce_token` | `""` | Optional shared secret required on the `/api/announce` HTTP endpoint (used to speak alerts onto a handset from Home Assistant / another add-on). **Blank disables LAN announce** — only the Supervisor can call it. Masked. |
@@ -74,10 +74,10 @@ unless noted; leaving it at its default is fine.
 
 | Option | Default | Notes |
 |--------|---------|-------|
-| `clock_enabled` / `clock_ext` | `true` / `41` | The talking clock and its dial code (2–6 digits). |
+| `clock_enabled` / `clock_ext` | `true` / `31` | The talking clock and its dial code (2–6 digits). |
 | `timezone` | `""` | Blank = auto-detect the Home Assistant timezone. Set an IANA name (e.g. `America/Phoenix`) only to override. |
 | `wakeup_calendar` | `""` | Optional HA `calendar.*` entity whose next event is read out. |
-| `wakeup_enabled` / `wakeup_ext` | `true` / `42` | Wake-up calls and the dial code. Off also stops the announcement verdicts and automatic retry ([Announce onto a handset](paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone)), which run in the same scheduler, and identical repeats are then not held back. |
+| `wakeup_enabled` / `wakeup_ext` | `true` / `32` | Wake-up calls and the dial code. Off also stops the announcement verdicts and automatic retry ([Announce onto a handset](paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone)), which run in the same scheduler, and identical repeats are then not held back. |
 | `wakeup_push_target` | `mobile_app_iphone` | Notify service (no `notify.` prefix) for the phone pushes: undelivered wake-ups and phone-system outages. An undelivered wake-up escalates to it as a critical alert that sounds through Do Not Disturb. A fleet outage ("phones down") and its recovery ("phones back") are ordinary pushes beside their cards, switched by `link_health_alerts` (v0.119.0). Empty pushes nothing: the wake-up falls back to a Home Assistant notification card, and the outage keeps its card. |
 | `wakeup_retry_seconds` | `90` | Seconds after a wake-up starts ringing before an unanswered call is rung a **second** time. At least `wakeup_ring_seconds` + 20 (one scheduler poll); a shorter value is raised to that and a WARNING naming both values is logged at every start. With a ring above 580 s every allowed retry is raised, which is expected. |
 | `wakeup_ring_seconds` | `60` | How long a wake-up rings before giving up. Range 10–600. |
@@ -89,15 +89,15 @@ unless noted; leaving it at its default is fine.
 
 | Option | Default | Notes |
 |--------|---------|-------|
-| `assistant_enabled` / `assistant_ext` | **`false`** / `47` | Local voice assistant — talk to Home Assistant's built-in conversation agent from a phone. Off by default; see [Local voice assistant](voice-operator.md#local-voice-assistant--dial-47). |
+| `assistant_enabled` / `assistant_ext` | **`false`** / `37` | Local voice assistant — talk to Home Assistant's built-in conversation agent from a phone. Off by default; see [Local voice assistant](voice-operator.md#local-voice-assistant--dial-37). |
 | `assistant_transcripts` | `true` | Keep the words people say to the voice features. On: the assistant's private diagnostic log (`/data/state/assistant.jsonl`, last 400 rows, never copied to the shared folder) records what was said and replied, and the add-on's log — shown by the Supervisor to Home Assistant administrators, kept about two days across a host reboot — quotes what the recognizer heard at the operator, wake-up, home-automation, status, announce, directory and assistant prompts. Off: both still record every timing, outcome and failure reason, with each utterance replaced by its length. If the setting cannot be read, the add-on's log leaves the words out. |
-| `automation_enabled` / `automation_ext` | `true` / `43` | Home-automation voice menu (control HA lights) and its dial code. |
+| `automation_enabled` / `automation_ext` | `true` / `33` | Home-automation voice menu (control HA lights) and its dial code. |
 | `directory_enabled` / `directory_ext` | `true` / `411` | Voice directory (like 411) and its dial code. |
 | `mwi_enabled` | `true` | **Dial-0 auto-clear only.** When on, a room that dials `0` has its own message-waiting indicator cleared. It does **not** switch the indicator feature off: the dashboard button, the console's `M` key, the NOTIFY templates and the boot-time replay all stay live either way. There is no voicemail and no missed-call detection in this system — the indicator is set by you (or another integration), never by a missed call. |
-| `page_enabled` / `page_ext` | `true` / `44` | All-call paging / intercom and its dial code. |
-| `status_enabled` / `status_ext` | `true` / `45` | Dial-a-status voice menu (live HA readings) and its dial code. |
+| `page_enabled` / `page_ext` | `true` / `34` | All-call paging / intercom and its dial code. |
+| `status_enabled` / `status_ext` | `true` / `35` | Dial-a-status voice menu (live HA readings) and its dial code. |
 | `status_power_battery` | `""` | `sensor` giving battery charge as a **percentage** — the menu says "the home battery is at N percent", so a sensor reporting kWh will be read out as if it were a percent. |
-| `status_power_grid` | `""` | Entity whose on/off state says whether utility power is present, spoken by the **power** branch of dial-`45`. Accepts `input_boolean`, `binary_sensor`, `sensor` or `switch`. |
+| `status_power_grid` | `""` | Entity whose on/off state says whether utility power is present, spoken by the **power** branch of dial-`35`. Accepts `input_boolean`, `binary_sensor`, `sensor` or `switch`. |
 | `status_power_runway` | `""` | `sensor` giving hours of runway remaining. |
 | `status_power_solar` | `""` | `sensor` giving the solar share of current load as a **percentage** — spoken as "solar is covering N percent of the load". |
 
@@ -109,7 +109,7 @@ system. When you enable it, see [Adding an outside line (SIP trunk)](sip-trunk.m
 | Sub-field | Default | Notes |
 |-----------|---------|-------|
 | `dial_prefix` | `9` | Digit(s) to dial first to reach an outside line (prefix mode). Ignored when `direct_dial` is on. |
-| `direct_dial` | `false` | Turn **on** to dial phone numbers with **no outside-line prefix** — dial **`1` + the 10-digit** US/Canada number (`12025550123`), like a cell phone. Extensions and feature codes still ring internally. A **leading `1` is required**: a bare 10-digit number is not routed. This is what keeps the feature codes (`41`–`47`, `411`) and any extension starting `2`–`9` from looking like the start of a phone number, which would stall their dialing on analog phones. Extensions starting `12` through `19` still overlap the outside-number pattern, and `41` waits for its own reason (the `411` overlap); see [Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay). `011` international and `1-900` premium stay blocked. **911 is not routed** (no E911). Overrides `dial_prefix`. |
+| `direct_dial` | `false` | Turn **on** to dial phone numbers with **no outside-line prefix** — dial **`1` + the 10-digit** US/Canada number (`12025550123`), like a cell phone. Extensions and feature codes still ring internally. A **leading `1` is required**: a bare 10-digit number is not routed. This is what keeps the feature codes (`31`–`37`, `411`) and any extension starting `2`–`9` from looking like the start of a phone number, which would stall their dialing on analog phones. An extension that could be the start of `1` + a 10-digit number (`12`–`19`, `120`–`199`, `1200`–`1999`, or a longer one whose fifth digit is `2`–`9`) still begins the outside-number pattern, so the gateway and cordless hold it for their no-key-entry timeout (or `#`); the start log's WARNING lists every room or code that waits that way. See [Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay). `011` international and `1-900` premium stay blocked. **911 is not routed** (no E911). Overrides `dial_prefix`. |
 | `enabled` | `false` | Turn the outside line on. **Required** when the group is present. |
 | `from_domain` | `""` | Outbound `From` domain (defaults to `provider_host`). |
 | `from_user` | `""` | Outbound `From` user (defaults to `username`). |
@@ -133,7 +133,7 @@ config folder, the one that holds custom prompts:
 Assistant releases; the Samba add-on shares it under both names), visible to
 the add-on as `/config/options-overlay.json`. It is a JSON object that is
 **deep-merged over the saved options at every start**. Dictionaries merge
-recursively (so `{"trunk": {"inbound_ext": "11,19"}}` refines the trunk without
+recursively (so `{"trunk": {"inbound_ext": "71,79"}}` refines the trunk without
 touching its credentials); scalars and lists replace.
 
 Because the overlay bypasses the add-on's schema, it is **type-checked against
@@ -182,7 +182,7 @@ The dial plan is the other half, and it does see the overlay: `switchboard-confi
 renders it from the merged options, so an overlay value for `operator.enabled`,
 `wakeup_enabled` or another speech-feature flag adds or removes that feature's
 dial code and contexts while its service keeps the saved setting. An overlay
-`{"wakeup_enabled": false}` removes dial `42` and the `[wakeup-deliver]` context
+`{"wakeup_enabled": false}` removes dial `32` and the `[wakeup-deliver]` context
 while the scheduler keeps placing the wake-ups already set into that missing
 context, and `{"wakeup_enabled": true}` over a saved `false` lets a caller set a
 wake-up that the idle scheduler never rings.

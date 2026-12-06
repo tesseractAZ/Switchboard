@@ -11,14 +11,17 @@
    `codecs: u-law only (no transcoding)` near the end, closing with
    `done: N room(s), trunk=…`), then Asterisk start.
 4. **Provision the gateway** ([Grandstream GXW4216 V2 provisioning](gxw4216-gateway.md)) so
-   each FXS port registers.
+   each FXS port registers, and replace its factory dial plan with the one the
+   add-on logs at start on the `device dial plan` line: the factory plan holds
+   every number for the 4-second no-key-entry timeout
+   ([Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay)).
 5. Open the **Switchboard** panel in the Home Assistant sidebar (Ingress) — each
    room flips to **Registered** as its port comes online.
 6. Pick up a phone and dial another room's extension. Done.
 
 ![The Switchboard dashboard in the Home Assistant sidebar](../img/dashboard.png)
 
-The dashboard also carries a **Lights panel**: every Home Assistant light the add-on can see, grouped by area, with on/off toggles — the same control the voice menu on `43` offers, for when you would rather tap than talk.
+The dashboard also carries a **Lights panel**: every Home Assistant light the add-on can see, grouped by area, with on/off toggles — the same control the voice menu on `33` offers, for when you would rather tap than talk.
 
 Changing options and restarting the add-on regenerates the nine Asterisk
 configuration files the add-on controls — **the add-on options (plus the optional

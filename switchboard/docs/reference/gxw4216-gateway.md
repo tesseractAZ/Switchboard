@@ -26,7 +26,7 @@ For each wired port, under **FXS Ports**:
 
 | Field | Value |
 |-------|-------|
-| **SIP User ID** | the extension, e.g. `11` |
+| **SIP User ID** | the extension, e.g. `72` |
 | **Authenticate ID** | the same extension |
 | **Authenticate Password** | the room's `secret` from the add-on options |
 | **Name** | the room label, e.g. `Kitchen` |
@@ -42,22 +42,27 @@ Save & **Apply**; reboot the gateway if ports don't register.
 > label varies by firmware. Without it the indicator still tracks in the
 > dashboard, but the dial tone won't stutter.
 
-## 7.3 Configuring the gateway from the CLI (reliable path)
+## 7.3 P-codes and the SSH shell
 
-The GXW's web UI works, but its **SSH command shell** is the authoritative,
-scriptable way to read and write settings — and, importantly, the **only** way to
-*confirm* a value. Grandstream's `export`/HTTP config views show the *firmware
-default* for many Profile-1 codes, not the committed value; only `get <n>` in the
-shell reflects what's actually running. The shell takes the **bare number**:
-`get 4200` reads the dial plan, while `get P4200` prints `(null)` whatever the
-value is.
+The GXW's **SSH command shell** reads and writes settings by P-code. It takes
+the **bare number**: `get 4200` reads the dial plan, while `get P4200` prints
+`(null)` whatever the value is.
+
+The shell is not proof of what is in effect. A `set` + `commit` from the shell
+has been seen not to reach the settings the gateway runs with: a dial plan and
+`P85` written that way were found not in effect months later, the gateway still
+running Grandstream's factory plan, so a shell `get` may show a value the
+gateway does not use. Where the shell and Grandstream's `export`/HTTP config
+views disagree (the views show the firmware default for many Profile-1 codes),
+do not assume the shell is right. Make changes in the web UI (or through the
+device's HTTP API), read them back there after a reboot, and check the
+behaviour itself: a room that rings the moment its last digit is dialled shows
+the dial plan is in effect.
 
 ```
 ssh admin@<gateway-ip>        # password = the GXW admin password
 > config                      # enter config mode
-CONFIG> get 4200              # read a value (authoritative; no "P")
-CONFIG> set 85 3              # change a value
-CONFIG> commit                # persist
+CONFIG> get 4200              # read a value (no "P")
 CONFIG> exit
 ```
 
@@ -71,8 +76,8 @@ them at the shell without the `P`):
 | `P57` | Codec preference | µ-law first |
 | `P72` | Use `#` as dial key | `1` (enabled) |
 | `P81` | **Unregister On Reboot** (Profile 1) | `1` — a gateway restart then leaves `Removed contact … due to request` in `/data/state/asterisk.log` (and in the Log tab at `info`, `debug` or `trace`); see [Troubleshooting](troubleshooting.md) |
-| `P85` | **No Key Entry Timeout** (global; seconds the gateway waits after the last digit before sending) | `3` — see [§7.4](#74-dial-plan--the-send-delay) |
-| `P4200`–`P4203` | **Dial Plan** (per profile; the FXS ports use Profile 1 = `P4200`) | see below |
+| `P85` | **No Key Entry Timeout** (global; seconds the gateway waits after the last digit before sending) | `4` (the factory value) — see [§7.4](#74-dial-plan--the-send-delay) |
+| `P4200`–`P4203` | **Dial Plan** (per profile; the FXS ports use Profile 1 = `P4200`) | see [§7.4](#74-dial-plan--the-send-delay) |
 | `P21929` | **Automatic Reboot** (global; `0` off, `1` daily, `2` weekly, `3` monthly) | `2` (weekly). Optional: every wired phone drops for about a minute at each scheduled reboot; see [Troubleshooting](troubleshooting.md) |
 | `P21930` | Automatic Reboot hour | `1` (01:00) |
 | `P21931` | Automatic Reboot day of the week (weekly schedule) | `1` (Monday) |
@@ -80,49 +85,77 @@ them at the shell without the `P`):
 
 ## 7.4 Dial plan & the send delay
 
-A dial plan that supports **prefix-free direct dial** (`direct_dial: true`, see [Adding an outside line (SIP trunk)](sip-trunk.md)) —
-2-digit rooms, feature codes, and `1` + 10-digit outside numbers — for the
-reference home's `11`–`20` extensions:
+The gateway, not Asterisk, decides when a number is complete. It sends the
+digits the moment they fully match a dial-plan entry that no other entry could
+still extend. A number that is also the start of a longer one waits for the
+**No Key Entry Timeout** (`P85`), or until `#` is pressed (`P72`); a rotary
+phone cannot press `#`.
+
+**Grandstream's factory plan, `{ x+ | \+x+ | *x+ | *xx*x+ }`, makes every number
+wait**: `x+` (one or more digits) can always take another digit, so every room
+and code sits out the full timeout. Replace it.
+
+At start the add-on logs the plan for its configured numbering on the
+`device dial plan` line and writes it to `/run/switchboard/device-dialplan.txt`.
+The plan lists exactly what the add-on answers: `0` (while the operator is on),
+every room, every feature code it emitted, `911` and `933`, and with the trunk
+on the outside-number entries. A WARNING follows for every number in it that
+would still wait because a longer entry begins with the same digits, such as a
+room `12`–`19` with direct dial on (the start of `1` + an area code) or a code
+`41` beside directory assistance on `411`, and for a plan longer than the 1,024
+characters the cordless's dial plan setting holds.
+
+The reference home (rooms `71`–`80`, feature codes `31`–`37`, the trunk on with
+`direct_dial: true`) uses:
 
 ```
-{ 0 | 1[1-9] | 20 | 4[1-7] | 411 | 911 | 933 | 1[2-9]xxxxxxxxx | \+x+ | *x+ | *xx*x+ }
+{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx | [256]xxxxxxxxx | \+x+ | *x+ | *xx*x+ }
 ```
 
-- `1[1-9]` = rooms 11–19; `20` = the softphone; `4[1-7]`/`411` = feature codes
-  (`47` is the voice assistant, added in 0.69.0); `911`/`933` are always
-  emitted by the add-on and must be dialable from the gateway or the spoken
-  emergency notice cannot be reached at all.
-- `1[2-9]xxxxxxxxx` = 1 + 10-digit direct dial. This **overlaps** rooms 12–19
-  (each is both a complete room *and* the start of an 11-digit number), so those
-  extensions send only after the **No Key Entry Timeout** (`P85`) — or immediately
-  if you press `#` (`P72` is enabled). Room 11, `20`, `0`, and feature codes
-  `42`–`47` are unambiguous and send instantly.
-- **`41` is the one feature code that is not instant.** With the talking clock on
-  `41` and directory assistance on `411`, `41` is both a complete code and the
-  first two digits of a longer one, so the gateway cannot know you are finished
-  and waits out `P85` exactly like rooms 12–19 (press `#` to send at once). `411`
-  itself is unambiguous once the third digit lands. If that pause on the clock
-  bothers you, move one of the two off the collision. Pick a code that is not
-  already taken — `47` belongs to the local voice assistant: with
-  `assistant_enabled` on, `clock_ext: 47` keeps the clock on `47` and switches the
-  assistant off entirely (a collided feature code is skipped with a log line, not
-  an error). `48` or `49` are free; or move `directory_ext` to something that
-  isn't a `41…` prefix.
-- **`P85 = 3` seconds** is the reference value: it trims that 12–19 pause from the
-  firmware default of 4 s while staying above a **rotary/pulse** phone's
-  inter-digit gap, so a slow rotary dial of a long number isn't cut off mid-number.
-  Dropping to 2 s risks that on rotary sets. It's a single global value (no
+- `0`, the rooms `7[1-9]` and `80`, the codes `3[1-7]`, and `411`, `911` and
+  `933` are each the start of no other entry, so each sends on its last digit:
+  `0` on the first, the rooms and codes on the second, the three-digit numbers
+  on the third. `911`/`933` are always emitted by the add-on and must be
+  dialable from the gateway, or the spoken emergency notice cannot be reached
+  at all.
+- `1[2-9]xx[2-9]xxxxxx` is `1` + a 10-digit number, the shape Asterisk routes in
+  direct mode (`_1NXXNXXXXXX`); it sends on the eleventh digit.
+- `[256]xxxxxxxxx` lets a 10-digit number dialled **without** the `1` still
+  reach Asterisk, which answers it with a prompt saying it needs a `1` in front.
+  It lists only the first digits from `2` to `9` that begin no other entry
+  (none of the rooms, codes, `0`, `1`, `4` or `9` begins with them), so it
+  delays nothing. A 10-digit number without the `1` that begins with any other
+  digit does not reach that prompt: if its first two or three digits are a
+  room, a code or an emergency number (`72…`, `33…`, `911…`), the gateway
+  sends those at once and the call goes there; otherwise the number matches
+  no entry of the plan.
+- `\+x+`, `*x+` and `*xx*x+` keep `+` numbers and star codes dialable from the
+  factory plan; they wait for the timeout or `#`.
+- **`P85 = 4` seconds**, the factory value, is the reference. With this plan
+  nothing waits for it except star codes, `+` numbers and misdials; it also
+  ends a number wherever the caller pauses between two digits for longer than
+  the timeout. A slow **rotary/pulse** dial of a long number can leave such a
+  pause, so the longer value is the safer one. It's a single global value (no
   per-port setting).
+
+Set the plan in the web UI, **Profiles → Profile 1 → Dial Plan** (`P4200`), or
+through the device's HTTP API, keep **Use # as Dial Key** on, and read the plan
+back in the web UI after a reboot (see [§7.3](#73-p-codes-and-the-ssh-shell)
+for why the SSH shell is not enough). The WP826 cordless takes the same plan on
+its Account 1 ([Dial plan](wp826-cordless.md#dial-plan)).
 
 For **pulse/rotary** phones, enable the **Pulse Dialing** option on that FXS port.
 
-If you're not using direct dial, a simpler prefix-mode plan works:
-`{ 1x | 20 | 4[1-7] | 411 | 911 | 933 | 0 | 9911 | 9933 | 9xxxxxxxxxx }` (dial
-`9` for an outside line; `911` and `933` are accepted both bare and prefixed, and
-both forms wait for `P85` because they also begin `9xxxxxxxxxx`).
-Here rooms `11`–`19` send instantly (nothing longer starts with `1`), but the
-`41`/`411` overlap above is unchanged — it comes from the feature codes
-themselves, not from direct dial.
+**Prefix mode** (`direct_dial: false`): Asterisk accepts anything after the
+prefix (`_9.` with the default `9`), so no entry can tell where an outside
+number ends. For the reference numbering with the default prefix the plan is
+`{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 9911 | 9933 | 9x+ | \+x+ | *x+ | *xx*x+ }`:
+rooms, codes and `0` still send on their last digit, as long as none begins
+with the prefix digit, while an outside number, the prefixed `9911`/`9933`,
+and `911` and `933` themselves (which also begin `9x+`) wait for the timeout
+or `#`; the start log warns about each of the four. With the trunk off the plan
+has no outside-number entries and no `[256]` helper. The start-log line gives
+the plan for your own prefix and numbering.
 
 ## 7.5 Verify
 

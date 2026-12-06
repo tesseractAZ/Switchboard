@@ -34,7 +34,7 @@ Env (bridged by the s6 run script from config.yaml):
   CORDLESS_CERT_SHA256     SHA-256 fingerprint the WP826's certificate must match;
                            '' -> unverified (previous behaviour)
                            (reachability + registration still covered by rtpmon)
-  GATEWAY_PORTS            comma ext range for the GXW ports (default '11,12,...,18')
+  GATEWAY_PORTS            comma ext range for the GXW ports (default '71,72,...,78')
   CORDLESS_BATTERY_CRIT    battery %% considered critical when discharging (default 15)
   CORDLESS_BATTERY_WARN    battery %% considered low when discharging (default 30)
   CORDLESS_WIFI_MIN        min acceptable Wi-Fi signal 0-5 (default 2)
@@ -50,7 +50,10 @@ Env read but not bridged (no add-on option sets them):
                            /data/state/cordless-mos.jsonl)
   SWITCHBOARD_DEVHEALTH_ALERTS  the alert-latch file (default
                            /data/state/devhealth-alerts.json; see load_alert_latches)
-The last three are path overrides, as SWITCHBOARD_LINK_OUTAGE is in rtpmon.
+  SWITCHBOARD_DEVICE_DIALPLAN  the dial plan the numbering needs (default
+                           /run/switchboard/device-dialplan.txt; see
+                           read_expected_dial_plan)
+The last four are path overrides, as SWITCHBOARD_LINK_OUTAGE is in rtpmon.
 """
 from __future__ import annotations
 
@@ -184,13 +187,18 @@ class _WP:
 
 
 def probe_cordless(ip: str, password: str, cert_pin: str = "",
-                   cordless_ext: str = "") -> dict:
+                   cordless_ext: str = "", dial_plan_cache: dict | None = None) -> dict:
     """Return a raw device-health snapshot for the WP826, best-effort. Keys:
     reachable(bool: TCP:443 open), api_ok(bool: logged in + read), and — when api_ok —
     battery_pct/charging/battery_health, wifi_connected/wifi_signal/wifi_ssid,
-    last_mos/last_mos_age_s/last_mos_ledger_tx, and rtp_judged (every scored
-    record, see judge_rtp_records). `cordless_ext` lets the matcher tell the
-    handset's own ledger legs from other phones'."""
+    last_mos/last_mos_age_s/last_mos_end_ts/last_mos_ledger_tx, rtp_judged
+    (every scored record, see judge_rtp_records) and dial_plan
+    (cordless_dial_plan's verdict). last_mos_end_ts, the newest call's own
+    end stamp (its stopTimeSecond, a float), is there exactly when
+    last_mos_age_s is, and is never published. `cordless_ext` lets the
+    matcher tell the handset's own ledger legs from other phones'.
+    `dial_plan_cache` is run()'s, for cordless_dial_plan (None: P290 is read
+    on every call)."""
     out = {"reachable": _tcp_open(ip, 443), "api_ok": False}
     if not password:
         return out
@@ -198,6 +206,12 @@ def probe_cordless(ip: str, password: str, cert_pin: str = "",
     if not wp.login():
         return out
     out["api_ok"] = True
+    # The handset's Account 1 dial plan against the one the numbering needs, on
+    # this poll's session (no second login). Only the verdict is kept; a failed
+    # read is 'unknown' and judges nothing (see cordless_dial_plan). Read first,
+    # so a slow read (up to the session's timeout) is over before the newest
+    # call's age is measured below, never between that age and its use.
+    out["dial_plan"] = cordless_dial_plan(wp, st=dial_plan_cache)
     bat = wp.get("/api-get_battery_status") or {}
     b = bat.get("battery") or {}
     if b:
@@ -230,6 +244,10 @@ def probe_cordless(ip: str, password: str, cert_pin: str = "",
         out["last_mos"] = last["mos"]    # the phone's own conversational MOS for its leg
         if last["age_s"] is not None:
             out["last_mos_age_s"] = last["age_s"]  # seconds since that call ended (for a recency gate)
+            # ...and when, by the handset's own stamp: run() tells one call
+            # from the next by it (see its call_end), not by the age against
+            # a later clock read.
+            out["last_mos_end_ts"] = float(last["stop_ts"])
         # What the PBX measured on that SAME leg, in the direction the score is about.
         out["last_mos_ledger_tx"] = last["ledger_tx"]
     return out
@@ -821,6 +839,132 @@ def _tcp_open(ip: str, port: int, timeout: float = 3.0) -> bool:
             return True
     except OSError:
         return False
+
+
+# --------------------------------------------------------------------------- #
+# The cordless's dial plan (Account 1, P290).
+# --------------------------------------------------------------------------- #
+# A Grandstream device sends the dialled digits as soon as they fully match a
+# fixed-length rule of its dial plan that no other rule could still extend; a
+# rule such as the factory `x+` matches every number and can always be
+# extended, so with it every number waits for the no-key-entry timer. The
+# handset registers on Account 1, whose dial plan is P290. switchboard-config
+# writes the plan the configured numbering needs to DEVICE_DIALPLAN_PATH, and
+# this compares the handset's plan with it. The result is a sensor attribute
+# and one log line; it never changes the health level or raises an alert.
+DEVICE_DIALPLAN_PATH = "/run/switchboard/device-dialplan.txt"
+DIAL_PLAN_PCODE = "290"
+# The cordless's dial plan setting holds at most 1024 characters, and
+# switchboard-config writes a longer plan all the same (with a WARNING), so the
+# bound sits well above that: a file larger than this is not read.
+DIAL_PLAN_MAX_BYTES = 64 * 1024
+DIAL_PLAN_VERDICTS = ("matches", "differs", "unknown")
+# Each P290 read is one more HTTPS request to the handset, a TLS handshake of
+# its own: read on every poll, 720 a day at 120 s. A 'matches' is therefore
+# read again only after this long, or at once when the plan the numbering
+# needs changes; a 'differs' or an 'unknown' is read again on the next poll
+# (cordless_dial_plan).
+DIAL_PLAN_REREAD_S = 3600
+DIAL_PLAN_DIFFERS = ("cordless dial plan (Account 1, P290) differs from the one this "
+                     "numbering needs — every number may wait for the no-key-entry "
+                     "timer; see the device dial plan line in the start log")
+
+
+def normalize_dial_plan(plan: str) -> str:
+    """`plan` with every whitespace character removed. Whitespace carries no
+    meaning in Grandstream's dial-plan syntax, so `{ 0 | 7[1-9] }` and
+    `{0|7[1-9]}` are the same plan."""
+    return "".join(str(plan).split())
+
+
+def read_expected_dial_plan(path: str | None = None) -> str | None:
+    """The plan the numbering needs, normalised (normalize_dial_plan), from
+    `path` (default: $SWITCHBOARD_DEVICE_DIALPLAN, else DEVICE_DIALPLAN_PATH).
+    None when there is no such file, or it is not a regular file, larger than
+    DIAL_PLAN_MAX_BYTES, not UTF-8 or blank. Never raises. Read by no-follow fd
+    (see _open_no_follow), so a link or a FIFO in its place reads as no file."""
+    p = path or os.environ.get("SWITCHBOARD_DEVICE_DIALPLAN") or DEVICE_DIALPLAN_PATH
+    try:
+        with os.fdopen(_open_no_follow(p, os.O_RDONLY), "rb") as fh:
+            raw = fh.read(DIAL_PLAN_MAX_BYTES + 1)
+        if len(raw) > DIAL_PLAN_MAX_BYTES:
+            return None
+        return normalize_dial_plan(raw.decode("utf-8")) or None
+    except (OSError, ValueError):
+        return None
+
+
+def read_device_dial_plan(wp) -> str | None:
+    """The Account 1 dial plan (P290) the handset reports, as it reports it,
+    read on `wp`'s logged-in session with the config_get call tools/wp826.mjs
+    makes. None when the read fails or its answer carries no P290 string.
+    Never raises."""
+    try:
+        got = wp.get(f"/config_get?pvalues={DIAL_PLAN_PCODE}&update_session=false")
+        configs = got.get("configs") if isinstance(got, dict) else None
+        for c in configs if isinstance(configs, list) else []:
+            if isinstance(c, dict) and str(c.get("pvalue")) == DIAL_PLAN_PCODE:
+                v = c.get("value")
+                return v if isinstance(v, str) else None
+    except Exception:  # noqa: BLE001 — this read must never cost the poll its cycle
+        return None
+    return None
+
+
+def dial_plan_verdict(expected: str | None, actual: str | None) -> str:
+    """'matches' or 'differs' when both plans are known (compared
+    whitespace-normalised), else 'unknown'. `expected` is already normalised
+    (read_expected_dial_plan)."""
+    if not expected or not isinstance(actual, str):
+        return "unknown"
+    return "matches" if normalize_dial_plan(actual) == expected else "differs"
+
+
+def cordless_dial_plan(wp, path: str | None = None, st: dict | None = None,
+                       now: float | None = None) -> str:
+    """dial_plan_verdict for the handset on `wp`'s session. With no expected
+    plan to compare with, the handset is not asked. Never raises.
+
+    `st` (None: P290 is read every time) holds the last 'matches' read,
+    {'expected', 'at'}: the normalised plan it was compared with and when, in
+    time.monotonic() seconds (`now`, default the current one). Against the
+    same plan and less than DIAL_PLAN_REREAD_S after it, 'matches' is given
+    again without asking the handset. Any other verdict, 'unknown' included,
+    leaves `st` empty, so the next call reads P290 again; run() empties it too
+    after a poll that read no 'matches' (no login, nothing probed)."""
+    try:
+        expected = read_expected_dial_plan(path)
+        t = time.monotonic() if now is None else now
+        at = st.get("at") if st else None
+        if (at is not None and expected is not None and st.get("expected") == expected
+                and t - at < DIAL_PLAN_REREAD_S):
+            return "matches"
+        if st is not None:
+            st.clear()
+        if expected is None:
+            return "unknown"
+        verdict = dial_plan_verdict(expected, read_device_dial_plan(wp))
+        if st is not None and verdict == "matches":
+            st.update(expected=expected, at=t)
+        return verdict
+    except Exception:  # noqa: BLE001 — as read_device_dial_plan
+        return "unknown"
+
+
+def dial_plan_warn(verdict: str | None, st: dict) -> bool:
+    """True when `verdict` should log the DIAL_PLAN_DIFFERS warning: the
+    first 'differs', and the first again only after a 'matches'. 'unknown'
+    (a failed read, no expected plan, no probe) neither logs nor re-arms, so
+    a handset that keeps the wrong plan is reported once however its reads
+    go. `st` carries {'warned'}."""
+    if verdict == "differs":
+        if st.get("warned"):
+            return False
+        st["warned"] = True
+        return True
+    if verdict == "matches":
+        st["warned"] = False
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -1433,6 +1577,11 @@ def _publish_cordless(level: str, reasons: list[str], snap: dict,
         # kept even though it now equals the state: consumers keyed on
         # attributes.health while the state was the battery %.
         "health": level,
+        # The handset's Account 1 dial plan against the one the numbering
+        # needs (cordless_dial_plan): matches, differs or unknown. Always
+        # present; the plan text itself is never published.
+        "dial_plan": (snap.get("dial_plan") if snap.get("dial_plan") in DIAL_PLAN_VERDICTS
+                      else "unknown"),
     }
     # last_mos_age_s was measured every cycle and never published: on
     # 2026-09-14 the sensor read 'ok' beside last_mos 2.2 with nothing to say
@@ -1839,7 +1988,7 @@ def run() -> None:
               "cordless certificate' in docs/reference/wp826-cordless.md) so "
               "a LAN impostor cannot capture the salted login hash, from which the admin "
               "password can be recovered offline.", flush=True)
-    gw_exts = [e.strip() for e in os.environ.get("GATEWAY_PORTS", "11,12,13,14,15,16,17,18").split(",") if e.strip()]
+    gw_exts = [e.strip() for e in os.environ.get("GATEWAY_PORTS", "71,72,73,74,75,76,77,78").split(",") if e.strip()]
     th = _thresholds()
     cst: dict = {}
     gst: dict = {}
@@ -1850,6 +1999,11 @@ def run() -> None:
     # outage began, by rollup time, for the gateway alert's cause (see
     # dropped_together).
     runs: dict = {"cordless": {}, "ports": {}, "fleet": {}}
+    # Whether the dial-plan warning is out (dial_plan_warn), and the last
+    # 'matches' read of P290, reused for up to DIAL_PLAN_REREAD_S
+    # (cordless_dial_plan).
+    dial_st: dict = {}
+    dial_read: dict = {}
     last_ip = None
     follow = f"auto-follow ext {cordless_ext}" if cordless_ext else "static"
     print(f"[devhealth] up: cordless={cordless_ip or '(disabled)'} ({follow}) "
@@ -1913,10 +2067,19 @@ def run() -> None:
         # at its last value exactly when the cordless had dropped off.
         if probe_ip or registered is not None:
             try:
-                snap = (probe_cordless(probe_ip, cordless_pw, cordless_cert_pin, cordless_ext)
+                snap = (probe_cordless(probe_ip, cordless_pw, cordless_cert_pin, cordless_ext,
+                                       dial_plan_cache=dial_read)
                         if probe_ip else {"reachable": None, "api_ok": False})
                 snap["sip_registered"] = registered
                 snap["sip_unregistered_samples"] = unregistered_samples
+                # A poll that read no 'matches' (no login, nothing probed, a
+                # failed read) leaves nothing to reuse: the next poll that
+                # logs in reads P290 again.
+                if snap.get("dial_plan") != "matches":
+                    dial_read.clear()
+                # Logged, never judged: classify_cordless does not read it.
+                if dial_plan_warn(snap.get("dial_plan"), dial_st):
+                    print(f"[devhealth] WARNING: {DIAL_PLAN_DIFFERS}", flush=True)
                 level, reasons = classify_cordless(snap, th, time.monotonic() - _started)
                 # An outstanding alert is neither raised nor cleared while
                 # registration is unknown (no usable rollup) and the alert
@@ -1948,11 +2111,19 @@ def run() -> None:
                 except Exception as e:
                     print(f"[devhealth] low-MOS capture error: {e}", flush=True)
                 # Identify the call the MOS verdict rests on by its END time, so
-                # a clear can be attributed. age_s grows for the SAME call every
-                # cycle, so the difference tells apart "a newer call was measured"
-                # from "the same old call finally aged out of mos_window".
-                _age = snap.get("last_mos_age_s")
-                call_end = (time.time() - _age) if isinstance(_age, (int, float)) else None
+                # a clear can be attributed: the SAME call keeps the same end
+                # every cycle while its age grows, so a later end tells "a newer
+                # call was measured" from "the same old call finally aged out of
+                # mos_window". The end is the handset's own stamp
+                # (last_mos_end_ts), never time.time() - last_mos_age_s: that
+                # second clock read came after the age was measured and after
+                # any request between (a P290 read placed after it, the
+                # publish, the low-MOS capture), so the same call's end moved
+                # later by however long those took, and one more second than on
+                # the cycle before read as a newer call: "recovered" for an
+                # alert that had only lapsed.
+                _end = snap.get("last_mos_end_ts")
+                call_end = float(_end) if _finite(_end) else None
                 prev_end = cst.get("mos_call_end")
                 # Judged on the reasons of the last unhealthy cycle: only a poor
                 # call can lapse without a new measurement (clear_is_fresh).

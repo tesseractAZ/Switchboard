@@ -21,6 +21,7 @@ Design notes
 
 from __future__ import annotations
 
+import collections
 import json
 import datetime
 import os
@@ -401,8 +402,9 @@ def render_pjsip(opts: dict) -> str:
         "tos_audio = ef",
         "cos_audio = 5",
         # Room phones are on the LAN. A request from, or a contact at, any other
-        # address is refused, so a room credential (the never-registered ext 20's
-        # included) is useless from outside even where the SIP port is reachable.
+        # address is refused, so a room credential, even one whose phone has
+        # never registered, is useless from outside even where the SIP port is
+        # reachable.
         # The trunk has its own endpoint and is not affected.
         "deny = 0.0.0.0/0.0.0.0",
         *(f"permit = {net}" for net in ROOM_NETS),
@@ -608,6 +610,72 @@ def render_trunk_pjsip(trunk: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 # extensions.conf  (dial plan)
 # --------------------------------------------------------------------------- #
+# Every house feature with a dial code, in the order its code is claimed: a
+# code an earlier feature already holds is refused to a later one. Each entry is
+# (feature, default code, enabled by default); the defaults are config.yaml's
+# (test_feature_code_defaults_match_config_yaml).
+FEATURE_CODES = (
+    ("clock", "31", True),
+    ("wakeup", "32", True),
+    ("page", "34", True),
+    ("automation", "33", True),
+    ("assistant", "37", False),
+    ("status", "35", True),
+    ("announce", "36", True),
+    ("directory", "411", True),
+)
+DEFAULT_CODE = {name: code for name, code, _ in FEATURE_CODES}
+
+# How a refused code is reported: (what the clash is called, what is disabled).
+_CODE_REFUSAL = {
+    "clock": ("collides with a room ext", "talking clock disabled"),
+    "wakeup": ("collides with a room/clock ext", "dial code disabled"),
+    "page": ("collides with a reserved/room ext", "page dial code disabled"),
+}
+_CODE_REFUSAL_DEFAULT = ("collides with a reserved/room ext", "dial code disabled")
+
+# One feature's dial-code decision (see feature_codes).
+FeatureCode = collections.namedtuple("FeatureCode", "on ext emitted refusal")
+
+
+def feature_codes(opts: dict, exts: list, emergency: "set | frozenset") -> dict:
+    """Which feature dial codes the [rooms] context carries, as {feature:
+    FeatureCode(on, ext, emitted, refusal)} in FEATURE_CODES order.
+
+    The one place these decisions are made: render_extensions emits exactly the
+    codes marked ``emitted`` and logs every ``refusal``, and the device dial plan
+    (device_dialplan_entries) lists exactly the same codes.
+
+    An enabled code is refused when it is not 2-6 digits, is an emergency
+    number, or is already claimed: by a room, the operator's 0, an ENABLED
+    clock or wake-up code (even one that was itself refused), or an earlier
+    feature's emitted code. A disabled clock or wake-up reserves nothing, so
+    another feature may reuse its code. ``refusal`` is the log line for an
+    enabled code that was refused, else "". With no rooms nothing is emitted
+    and nothing is reported."""
+    out = {}
+    reserved = set(exts) | {"0"} | set(emergency)
+    for name, default, default_on in FEATURE_CODES:
+        on = bool(opts.get(f"{name}_enabled", default_on))
+        ext = str(opts.get(f"{name}_ext", default) or default).strip()
+        clash, disabled = _CODE_REFUSAL.get(name, _CODE_REFUSAL_DEFAULT)
+        refusal = ""
+        if not re.fullmatch(r"[0-9]{2,6}", ext):
+            refusal = f"{name}: invalid {name}_ext {ext!r}; {disabled}"
+        elif ext in emergency:
+            refusal = f"{name}: {name}_ext {ext} is an emergency number; {disabled}"
+        elif ext in reserved:
+            refusal = f"{name}: {name}_ext {ext} {clash}; {disabled}"
+        live = on and bool(exts)
+        emitted = live and not refusal
+        out[name] = FeatureCode(on, ext, emitted, refusal if live else "")
+        # The clock and wake-up codes are reserved whenever the feature is on;
+        # every later code only once it is emitted.
+        if emitted or (on and name in ("clock", "wakeup")):
+            reserved.add(ext)
+    return out
+
+
 def render_sw_room_context(joined: str) -> list[str]:
     """[sw-room], a Gosub target: which room is calling, if any.
 
@@ -644,9 +712,10 @@ _INHOUSE_GUARD = [
 def render_operator_context(joined: str, automation_on: bool = False,
                             mwi_on: bool = True, trunk_on: bool = False,
                             wakeup_on: bool = False, clock_route: bool = False,
-                            clock_ext: str = "41", status_on: bool = False,
+                            clock_ext: str = DEFAULT_CODE["clock"], status_on: bool = False,
                             directory_on: bool = False, announce_on: bool = False,
-                            page_route: bool = False, page_ext: str = "44") -> list[str]:
+                            page_route: bool = False,
+                            page_ext: str = DEFAULT_CODE["page"]) -> list[str]:
     """The [operator] context: dial 0 -> AGI voice operator -> validated Dial.
 
     The AGI only *sets* OP_RESULT/OP_TARGET; the dialplan does the Dial, and only
@@ -1119,6 +1188,10 @@ def _generated_header() -> str:
 # with the trunk on in prefix mode, their prefixed forms (render_outbound_rules).
 EMERGENCY_NUMBERS = ("911", "933")
 
+# The one outbound pattern of direct-dial mode: 1 + a 10-digit NANP number
+# (render_outbound_rules). The device dial plan carries its translation.
+DIRECT_DIAL_PATTERN = "_1NXXNXXXXXX"
+
 
 def dial_prefix(trunk: dict) -> str:
     """The outside-line prefix render_extensions uses: "" in direct-dial mode,
@@ -1203,14 +1276,17 @@ def render_outbound_rules(prefix: str, caller_id: str) -> list:
     * DIRECT mode (``prefix`` == ""): no outside-line prefix, but a leading **1**
       is REQUIRED — outside numbers are NANP 11-digit ``_1NXXNXXXXXX`` (1 + area +
       number), dialed as-is. This is more specific than ``_X.`` for a full number
-      yet never matches a 2–3-digit extension/feature code, so short internal
-      targets still ring. Requiring the 1 (vs also allowing a bare 10-digit
-      ``_NXXNXXXXXX``) is deliberate: a bare-10 pattern makes feature codes 41–46
-      and any extension starting 2–9 look like the *start* of a phone number,
-      which stalls their dialing on analog phones (the gateway must wait out the
-      inter-digit timer). With 1-required, only extensions that start with 1
-      (12–19) overlap the outbound pattern. 011 international and 1-900 premium
-      are blocked (more specific, denied first). There is deliberately NO catch-all
+      yet never matches an extension or feature code (2-6 digits), so short
+      internal targets still ring. Requiring the 1 (vs also allowing a bare
+      10-digit ``_NXXNXXXXXX``) is deliberate: a bare-10 pattern makes every
+      extension and feature code that starts with 2–9 the *start* of a possible
+      phone number, and a phone device whose dial plan carries that pattern must
+      wait out its inter-digit timer before sending one. With 1-required, only a
+      number that begins with 1 and then 2–9 can be the start of an outside
+      number; the device dial plan (device_dialplan_entries) mirrors this pattern
+      and device_dialplan_waits names every number that is the start of one.
+      011 international and 1-900 premium are blocked (more specific, denied
+      first). There is deliberately NO catch-all
       outbound rule, so a mis-dial — a bare 10-digit number, a 7-digit fragment, or
       911 (E911 unconfigured) — falls through ``_X.`` → "not a room" → Congestion,
       never the trunk.
@@ -1239,11 +1315,11 @@ def render_outbound_rules(prefix: str, caller_id: str) -> list:
             " same = n,Hangup()",
             "",
             ";; ----- Outbound via SIP trunk — 1 + 10-digit NANP (leading 1 req.) -----",
-            ";; More specific than _X. for a full number; never matches a 2-3 digit",
-            ";; extension/feature code, so internal dialing is unaffected. A bare",
-            ";; 10-digit number is NOT routed (add the 1) — that is what keeps the",
-            ";; feature codes and extension 20 dialing instantly.",
-            "exten = _1NXXNXXXXXX,1,NoOp(Outbound ${EXTEN})",
+            ";; More specific than _X. for a full number; never matches an extension",
+            ";; or feature code (2-6 digits), so internal dialing is unaffected. A",
+            ";; bare 10-digit number is NOT routed (add the 1), so no extension or",
+            ";; feature code that starts with 2-9 is the start of an outside number.",
+            f"exten = {DIRECT_DIAL_PATTERN},1,NoOp(Outbound ${{EXTEN}})",
             " same = n,Set(SW_TAG=outbound)",
         ] + _outbound_dial_body("${EXTEN}", caller_id)
 
@@ -1598,196 +1674,124 @@ def render_extensions(opts: dict) -> str:
             "",
         ]
 
-    # Talking clock — dial the code, hear the local time. A literal extension
-    # out-prioritizes the _X. room pattern. Skipped if it collides with a room.
-    clock_on = bool(opts.get("clock_enabled", True))
-    clock_ext = str(opts.get("clock_ext", "41") or "41").strip()
-    clock_emitted = False  # did the inline [rooms] clock dial code actually get emitted?
-    if clock_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", clock_ext):
-            log(f"clock: invalid clock_ext {clock_ext!r}; talking clock disabled")
-        elif clock_ext in emergency:
-            log(f"clock: clock_ext {clock_ext} is an emergency number; talking clock disabled")
-        elif clock_ext in exts:
-            log(f"clock: clock_ext {clock_ext} collides with a room ext; talking clock disabled")
-        else:
-            # Old-style speaking clock that LOOPS until the caller hangs up:
-            #   "At the sound of the tone, the time will be <HH MM SS>" <tone>
-            # spoken in 24-hour (military) form including seconds. The H:M:S
-            # readout is an AGI (switchboard-clock.agi -> clock_speak) rather
-            # than SayUnixTime, whose 24h format is quirky (M says "o'clock" for
-            # :00 and S support varies). The loop is in the dialplan, so a hangup
-            # simply destroys the channel and ends it (the trailing Hangup is a
-            # belt-and-braces for a clean fall-through that never happens).
-            parts += [
-                f"exten = {clock_ext},1,NoOp(Talking clock)",
-                " same = n,Set(SW_TAG=clock)",
-                " same = n,Answer()",
-                " same = n,Set(CHANNEL(language)=en)",
-                " same = n,Wait(1)",
-                f" same = n(loop),Playback({prompt('sw-at-sound-tone')})",
-                # The AGI sounds the tone itself, ON the second it announced
-                # (v0.106.2) and sets SW_CLOCK_TONE when it has. The Playback
-                # below is only the fallback for an AGI that could not run, so
-                # the caller still hears a tone rather than silence.
-                " same = n,Set(SW_CLOCK_TONE=)",
-                " same = n,AGI(switchboard-clock.agi)",
-                f" same = n,ExecIf($[\"${{SW_CLOCK_TONE}}\" != \"1\"]?Playback({prompt('sw-tone')}))",
-                " same = n,Wait(2)",
-                " same = n,Goto(loop)",
-                " same = n,Hangup()",
-                "",
-            ]
-            clock_emitted = True
+    # Which feature dial codes [rooms] carries, decided once (feature_codes):
+    # each is a literal extension, which out-prioritizes the _X. room pattern,
+    # and a code that is invalid, an emergency number, or already claimed by a
+    # room, the operator or an earlier feature is refused with a log line. The
+    # device dial plan lists exactly the codes emitted here.
+    codes = feature_codes(opts, exts, emergency)
+    for code in codes.values():
+        if code.refusal:
+            log(code.refusal)
 
-    # Wake-up calls — dial the code to set/change/cancel by voice. Literal
-    # extension; skipped if it collides with a room or the clock.
-    wakeup_on = bool(opts.get("wakeup_enabled", True))
-    wakeup_ext = str(opts.get("wakeup_ext", "42") or "42").strip()
-    if wakeup_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", wakeup_ext):
-            log(f"wakeup: invalid wakeup_ext {wakeup_ext!r}; dial code disabled")
-        elif wakeup_ext in emergency:
-            log(f"wakeup: wakeup_ext {wakeup_ext} is an emergency number; dial code disabled")
-        elif wakeup_ext in exts or (clock_on and wakeup_ext == clock_ext):
-            log(f"wakeup: wakeup_ext {wakeup_ext} collides with a room/clock ext; dial code disabled")
-        else:
-            parts += [
-                f"exten = {wakeup_ext},1,NoOp(Wake-up call)",
-                " same = n,Goto(wakeup,s,1)",
-                "",
-            ]
+    # Talking clock — dial the code, hear the local time.
+    clock_on, clock_ext = codes["clock"].on, codes["clock"].ext
+    clock_emitted = codes["clock"].emitted  # did the inline [rooms] clock dial code get emitted?
+    if clock_emitted:
+        # Old-style speaking clock that LOOPS until the caller hangs up:
+        #   "At the sound of the tone, the time will be <HH MM SS>" <tone>
+        # spoken in 24-hour (military) form including seconds. The H:M:S
+        # readout is an AGI (switchboard-clock.agi -> clock_speak) rather
+        # than SayUnixTime, whose 24h format is quirky (M says "o'clock" for
+        # :00 and S support varies). The loop is in the dialplan, so a hangup
+        # simply destroys the channel and ends it (the trailing Hangup is a
+        # belt-and-braces for a clean fall-through that never happens).
+        parts += [
+            f"exten = {clock_ext},1,NoOp(Talking clock)",
+            " same = n,Set(SW_TAG=clock)",
+            " same = n,Answer()",
+            " same = n,Set(CHANNEL(language)=en)",
+            " same = n,Wait(1)",
+            f" same = n(loop),Playback({prompt('sw-at-sound-tone')})",
+            # The AGI sounds the tone itself, ON the second it announced
+            # (v0.106.2) and sets SW_CLOCK_TONE when it has. The Playback
+            # below is only the fallback for an AGI that could not run, so
+            # the caller still hears a tone rather than silence.
+            " same = n,Set(SW_CLOCK_TONE=)",
+            " same = n,AGI(switchboard-clock.agi)",
+            f" same = n,ExecIf($[\"${{SW_CLOCK_TONE}}\" != \"1\"]?Playback({prompt('sw-tone')}))",
+            " same = n,Wait(2)",
+            " same = n,Goto(loop)",
+            " same = n,Hangup()",
+            "",
+        ]
 
-    # The set of literal dial codes already claimed, so each new feature code is
-    # checked against rooms, '0' (operator), the ENABLED clock/wakeup codes, AND any
-    # earlier feature code — never silently shadowing or being shadowed. A disabled
-    # clock/wakeup doesn't reserve its ext, so another feature may reuse it.
-    reserved = set(exts) | {"0"} | emergency
-    if clock_on:
-        reserved.add(clock_ext)
-    if wakeup_on:
-        reserved.add(wakeup_ext)
-
-    def _clash(code: str) -> str:
-        """Why a feature code was refused, for its log line."""
-        return ("is an emergency number" if code in emergency
-                else "collides with a reserved/room ext")
+    # Wake-up calls — dial the code to set/change/cancel by voice.
+    wakeup_on, wakeup_ext = codes["wakeup"].on, codes["wakeup"].ext
+    if codes["wakeup"].emitted:
+        parts += [
+            f"exten = {wakeup_ext},1,NoOp(Wake-up call)",
+            " same = n,Goto(wakeup,s,1)",
+            "",
+        ]
 
     # Page intercom — a phone dialing this pages the whole house duplex (Page's
-    # 'd' flag = everyone can talk back). Literal extension; skipped on collision.
-    page_on = bool(opts.get("page_enabled", True))
-    page_ext = str(opts.get("page_ext", "44") or "44").strip()
-    page_emitted = False  # did the inline [rooms] page dial code actually get emitted?
-    if page_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", page_ext):
-            log(f"page: invalid page_ext {page_ext!r}; page dial code disabled")
-        elif page_ext in reserved:
-            log(f"page: page_ext {page_ext} {_clash(page_ext)}; page dial code disabled")
-        else:
-            # Ring every room duplex. Ringing the dialer's own (now busy) line is
-            # harmless. Channels are PJSIP endpoints, joined with '&'.
-            peers = "&".join(f"PJSIP/{e}" for e in exts)
-            parts += [
-                f"exten = {page_ext},1,NoOp(Page)",
-            ] + _INHOUSE_GUARD + [
-                " same = n,Set(SW_TAG=page)",
-                f' same = n,Set(PAGEPEERS={peers})',
-                " same = n,Page(${PAGEPEERS},d)",
-                " same = n,Hangup()",
-                " same = n(refused),Hangup()",
-                "",
-            ]
-            reserved.add(page_ext)
-            page_emitted = True
+    # 'd' flag = everyone can talk back).
+    page_on, page_ext = codes["page"].on, codes["page"].ext
+    page_emitted = codes["page"].emitted  # did the inline [rooms] page dial code get emitted?
+    if page_emitted:
+        # Ring every room duplex. Ringing the dialer's own (now busy) line is
+        # harmless. Channels are PJSIP endpoints, joined with '&'.
+        peers = "&".join(f"PJSIP/{e}" for e in exts)
+        parts += [
+            f"exten = {page_ext},1,NoOp(Page)",
+        ] + _INHOUSE_GUARD + [
+            " same = n,Set(SW_TAG=page)",
+            f' same = n,Set(PAGEPEERS={peers})',
+            " same = n,Page(${PAGEPEERS},d)",
+            " same = n,Hangup()",
+            " same = n(refused),Hangup()",
+            "",
+        ]
 
     # Voice home automation — a phone dialing this enters the lights flow.
-    # Literal extension; skipped on collision with rooms/0/clock/wakeup/page.
-    automation_on = bool(opts.get("automation_enabled", True))
-    automation_ext = str(opts.get("automation_ext", "43") or "43").strip()
-    if automation_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", automation_ext):
-            log(f"automation: invalid automation_ext {automation_ext!r}; dial code disabled")
-        elif automation_ext in reserved:
-            log(f"automation: automation_ext {automation_ext} {_clash(automation_ext)}; dial code disabled")
-        else:
-            parts += [
-                f"exten = {automation_ext},1,NoOp(Automation)",
-                " same = n,Goto(automation,s,1)",
-                "",
-            ]
-            reserved.add(automation_ext)
+    automation_on = codes["automation"].on
+    if codes["automation"].emitted:
+        parts += [
+            f"exten = {codes['automation'].ext},1,NoOp(Automation)",
+            " same = n,Goto(automation,s,1)",
+            "",
+        ]
 
     # Local voice assistant — a phone dialing this talks to Home Assistant's
-    # built-in conversation agent. Default OFF; same collision rules as the rest.
-    assistant_on = bool(opts.get("assistant_enabled", False))
-    assistant_ext = str(opts.get("assistant_ext", "47") or "47").strip()
-    assistant_emitted = False
-    if assistant_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", assistant_ext):
-            log(f"assistant: invalid assistant_ext {assistant_ext!r}; dial code disabled")
-        elif assistant_ext in reserved:
-            log(f"assistant: assistant_ext {assistant_ext} {_clash(assistant_ext)}; dial code disabled")
-        else:
-            parts += [
-                f"exten = {assistant_ext},1,NoOp(Assistant)",
-                " same = n,Goto(assistant,s,1)",
-                "",
-            ]
-            reserved.add(assistant_ext)
-            assistant_emitted = True
+    # built-in conversation agent. Default OFF.
+    assistant_emitted = codes["assistant"].emitted
+    if assistant_emitted:
+        parts += [
+            f"exten = {codes['assistant'].ext},1,NoOp(Assistant)",
+            " same = n,Goto(assistant,s,1)",
+            "",
+        ]
 
     # Dial-a-status voice menu — a phone dialing this hears a menu and can ask for
-    # live power / weather / house status. Literal ext; skipped on collision.
-    status_on = bool(opts.get("status_enabled", True))
-    status_ext = str(opts.get("status_ext", "45") or "45").strip()
-    if status_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", status_ext):
-            log(f"status: invalid status_ext {status_ext!r}; dial code disabled")
-        elif status_ext in reserved:
-            log(f"status: status_ext {status_ext} {_clash(status_ext)}; dial code disabled")
-        else:
-            parts += [
-                f"exten = {status_ext},1,NoOp(Status menu)",
-                " same = n,Goto(status,s,1)",
-                "",
-            ]
-            reserved.add(status_ext)
+    # live power / weather / house status.
+    status_on = codes["status"].on
+    if codes["status"].emitted:
+        parts += [
+            f"exten = {codes['status'].ext},1,NoOp(Status menu)",
+            " same = n,Goto(status,s,1)",
+            "",
+        ]
 
     # Phone -> HA speaker announce — dialing this records a short message and plays
-    # it out to the configured media players. Literal ext; skipped on collision.
-    announce_on = bool(opts.get("announce_enabled", True))
-    announce_ext = str(opts.get("announce_ext", "46") or "46").strip()
-    if announce_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", announce_ext):
-            log(f"announce: invalid announce_ext {announce_ext!r}; dial code disabled")
-        elif announce_ext in reserved:
-            log(f"announce: announce_ext {announce_ext} {_clash(announce_ext)}; dial code disabled")
-        else:
-            parts += [
-                f"exten = {announce_ext},1,NoOp(Announce)",
-                " same = n,Goto(announce,s,1)",
-                "",
-            ]
-            reserved.add(announce_ext)
+    # it out to the configured media players.
+    announce_on = codes["announce"].on
+    if codes["announce"].emitted:
+        parts += [
+            f"exten = {codes['announce'].ext},1,NoOp(Announce)",
+            " same = n,Goto(announce,s,1)",
+            "",
+        ]
 
     # Directory assistance — dial the code, say a room name, hear its extension,
-    # and get connected (411-style, fully internal). Literal ext; skipped on
-    # collision. Default 411 (3 digits) never collides with the 2-digit rooms /
-    # feature codes.
-    directory_on = bool(opts.get("directory_enabled", True))
-    directory_ext = str(opts.get("directory_ext", "411") or "411").strip()
-    if directory_on and exts:
-        if not re.fullmatch(r"[0-9]{2,6}", directory_ext):
-            log(f"directory: invalid directory_ext {directory_ext!r}; dial code disabled")
-        elif directory_ext in reserved:
-            log(f"directory: directory_ext {directory_ext} {_clash(directory_ext)}; dial code disabled")
-        else:
-            parts += [
-                f"exten = {directory_ext},1,NoOp(Directory assistance)",
-                " same = n,Goto(directory,s,1)",
-                "",
-            ]
-            reserved.add(directory_ext)
+    # and get connected (411-style, fully internal).
+    directory_on = codes["directory"].on
+    if codes["directory"].emitted:
+        parts += [
+            f"exten = {codes['directory'].ext},1,NoOp(Directory assistance)",
+            " same = n,Goto(directory,s,1)",
+            "",
+        ]
 
     if exts:
         joined = "|".join(exts)
@@ -1905,8 +1909,8 @@ def render_extensions(opts: dict) -> str:
     # they'd land in this inbound context and never match a phone's dialed number.)
     if trunk.get("enabled") and exts:
         # Where an incoming call rings: a comma-separated list of configured room
-        # exts (trunk.inbound_ext, e.g. "19,20" = cordless + iPhone), a single ext
-        # ("19"), or empty = every room. Each listed ext must pass the same
+        # exts (trunk.inbound_ext, e.g. "79,80"), a single ext ("79"), or empty =
+        # every room. Each listed ext must pass the same
         # validation as rooms and be a known room; a bad token is dropped + logged
         # so a typo never silently drops the call, and a fully-invalid list falls
         # back to ringing the whole house.
@@ -2011,6 +2015,271 @@ def render_extensions(opts: dict) -> str:
     parts += render_sw_room_context("|".join(exts))
     parts += render_rtpqos_context()
     return "\n".join(parts) + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# The device dial plan: the Grandstream dial plan the phone devices need.
+#
+# A Grandstream device (the GXW FXS gateway, the WP826 cordless) sends the
+# dialled digits as soon as they fully match a fixed-length rule of its dial
+# plan that no other rule could still extend; a number that is the start of a
+# longer rule waits for the device's no-key-entry timer, or #, which a rotary
+# phone cannot dial. The factory plan's `x+` matches every number and can always
+# be extended, so with it every number waits. The plan rendered here lists
+# exactly what the [rooms] context answers: the operator's 0, every room, every
+# emitted feature code, the emergency numbers and the outside-number patterns.
+# Grandstream syntax: x = any digit, [1-9] a range, [256] a list, a trailing +
+# = the previous element one or more times, | between rules, \+ a literal +.
+#
+# write_device_dialplan writes it to /run/switchboard/device-dialplan.txt and
+# logs it. The devices do not read that file: the plan belongs in their own
+# settings (gateway Profile 1 Dial Plan, P4200; cordless Account 1 Dial Plan,
+# P290).
+# --------------------------------------------------------------------------- #
+# The most characters the WP826 cordless's dial plan setting holds.
+DEVICE_DIALPLAN_MAX = 1024
+# Kept from Grandstream's factory plan: +numbers and star codes. Each begins
+# with + or *, so none is the start of a number that begins with a digit.
+DEVICE_DIALPLAN_EXTRAS = (r"\+x+", "*x+", "*xx*x+")
+# What each kind of entry is, for the overlap warning.
+_DEVICE_KIND = {"operator": "the operator", "room": "a room", "code": "a feature code",
+                "emergency": "an emergency number", "outside": "outside numbers"}
+_DIGITS = frozenset("0123456789")
+
+
+def _gs_from_asterisk(pattern: str) -> str:
+    """An Asterisk extension pattern in Grandstream dial-plan syntax:
+    ``_1NXXNXXXXXX`` -> ``1[2-9]xx[2-9]xxxxxx``, ``_9.`` -> ``9x+``. X, Z and N
+    become x, [1-9] and [2-9]; a trailing ``.`` (one or more of anything)
+    becomes ``x+`` (one or more digits); digits, ``*``, ``#`` and ``[...]``
+    classes are kept. A literal extension (no leading _) is returned as is."""
+    if not pattern.startswith("_"):
+        return pattern
+    out, body, i = [], pattern[1:], 0
+    while i < len(body):
+        ch = body[i]
+        if ch in "Xx":
+            out.append("x")
+        elif ch in "Zz":
+            out.append("[1-9]")
+        elif ch in "Nn":
+            out.append("[2-9]")
+        elif ch == ".":
+            out.append("x+")
+        elif ch == "[":
+            j = body.index("]", i)
+            out.append(body[i:j + 1])
+            i = j
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _gs_positions(rule: str) -> tuple:
+    """A Grandstream rule as (one set of characters per position, open-ended):
+    ``9x+`` -> ([{"9"}, {"0".."9"}], True), where open-ended means the last
+    position may repeat. Reads what this file writes: digits, * and #, x,
+    [..] lists and ranges, \\+ and a trailing +."""
+    sets, i = [], 0
+    while i < len(rule):
+        ch = rule[i]
+        if ch == "\\":
+            sets.append(frozenset(rule[i + 1]))
+            i += 2
+            continue
+        if ch == "+":
+            if i != len(rule) - 1 or not sets:
+                raise ValueError(f"unsupported dial-plan rule {rule!r}")
+            return sets, True
+        if ch == "x":
+            sets.append(_DIGITS)
+        elif ch == "[":
+            j = rule.index("]", i)
+            body, members, k = rule[i + 1:j], set(), 0
+            while k < len(body):
+                if k + 2 < len(body) and body[k + 1] == "-":
+                    members |= {chr(c) for c in range(ord(body[k]), ord(body[k + 2]) + 1)}
+                    k += 3
+                else:
+                    members.add(body[k])
+                    k += 1
+            sets.append(frozenset(members))
+            i = j
+        else:
+            sets.append(frozenset(ch))
+        i += 1
+    return sets, False
+
+
+def _digit_class(digits) -> str:
+    """A set of digits as one dial-plan position: one digit as itself, a
+    contiguous run of three or more as a range ([1-9]), anything else as a
+    list ([13], [256])."""
+    ds = sorted(set(digits))
+    if len(ds) == 1:
+        return ds[0]
+    if len(ds) >= 3 and ord(ds[-1]) - ord(ds[0]) == len(ds) - 1:
+        return f"[{ds[0]}-{ds[-1]}]"
+    return "[" + "".join(ds) + "]"
+
+
+def _compress(numbers: list) -> list:
+    """Same-length numbers that differ only in the last digit, as one rule:
+    71..79 -> 7[1-9], 32 and 35 -> 3[25]. Sorted by length, then number."""
+    groups: dict = {}
+    for num in sorted(set(numbers), key=lambda n: (len(n), n)):
+        groups.setdefault((len(num), num[:-1]), []).append(num[-1])
+    return [stem + _digit_class(last) for (_, stem), last in groups.items()]
+
+
+def device_dialplan_entries(opts: dict) -> list:
+    """[(kind, rule)] — every number a phone can dial from [rooms], one entry
+    per number, in plan order: the operator, the rooms, the feature codes, the
+    emergency numbers, the outside-number pattern, the misdial helper.
+
+    Built from the same decisions render_extensions makes (feature_codes,
+    emergency_exts, dial_prefix), so it lists exactly what that dialplan
+    answers. A number listed twice (a room kept on an emergency number) is
+    listed once, under its first kind.
+
+    * operator: 0, when the operator is on.
+    * room / code: every room extension; every EMITTED feature code (a disabled,
+      invalid or collided code is not dialable and is left out).
+    * emergency: 911 and 933, and in prefix mode with the trunk on their
+      prefixed forms (render_emergency_notices, render_outbound_rules).
+    * outside, with the trunk on: in direct mode DIRECT_DIAL_PATTERN
+      (1[2-9]xx[2-9]xxxxxx); in prefix mode the ``_<prefix>.`` pattern
+      (<prefix>x+). The blocked destinations get no rule of their own: in
+      prefix mode <prefix>x+ already matches them, and in direct mode a 1-900
+      number matches the 1 + 10-digit rule, so the dialplan still refuses them.
+    * helper, direct mode only: [<free>]xxxxxxxxx, a 10-digit number without
+      the 1, so that it still reaches the dialplan's "dial a one first" answer.
+      <free> is every digit 2-9 that begins no other entry, so the helper is the
+      start of nothing else and nothing else is the start of it; with no free
+      digit there is no helper.
+
+    With no rooms the [rooms] context answers nothing, and the list is empty."""
+    rooms = opts.get("rooms", []) or []
+    trunk = opts.get("trunk", {}) or {}
+    exts = [r["ext"] for r in rooms]
+    if not exts:
+        return []
+    emergency = emergency_exts(opts)
+    codes = feature_codes(opts, exts, emergency)
+    raw = []
+    if bool((opts.get("operator") or {}).get("enabled", True)):
+        raw.append(("operator", "0"))
+    raw += [("room", e) for e in exts]
+    raw += [("code", c.ext) for c in codes.values() if c.emitted]
+    raw += [("emergency", n) for n in sorted(emergency, key=lambda n: (len(n), n))]
+    out, seen = [], set()
+    for kind, rule in raw:
+        if rule not in seen:
+            seen.add(rule)
+            out.append((kind, rule))
+    if trunk.get("enabled"):
+        prefix = dial_prefix(trunk)
+        out.append(("outside", _gs_from_asterisk(
+            DIRECT_DIAL_PATTERN if prefix == "" else f"_{prefix}.")))
+        if prefix == "":
+            used = set().union(*(_gs_positions(rule)[0][0] for _, rule in out))
+            free = [d for d in "23456789" if d not in used]
+            if free:
+                out.append(("helper", _digit_class(free) + "x" * 9))
+    return out
+
+
+def render_device_dialplan(opts: dict) -> str:
+    """The device dial plan as one Grandstream string, '{ a | b | c }'.
+
+    Order: the operator, the rooms, the feature codes, the emergency numbers
+    (each group sorted by length then number, same-length numbers that differ
+    only in the last digit merged by _compress), then the outside pattern, the
+    misdial helper and DEVICE_DIALPLAN_EXTRAS. Rooms 71-80, every feature code
+    on at its default and the trunk on in direct-dial mode give
+    { 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx |
+    [256]xxxxxxxxx | \\+x+ | *x+ | *xx*x+ }."""
+    entries = device_dialplan_entries(opts)
+    rules = []
+    for kind in ("operator", "room", "code", "emergency"):
+        rules += _compress([r for k, r in entries if k == kind])
+    rules += [r for k, r in entries if k in ("outside", "helper")]
+    rules += DEVICE_DIALPLAN_EXTRAS
+    return "{ " + " | ".join(rules) + " }"
+
+
+def _starts_longer(a: list, b: list, b_open: bool) -> bool:
+    """Can a number that fully matches the fixed-length rule `a` (positions
+    from _gs_positions) be the start of a longer number matching `b`? `b` must
+    be able to run longer than `a`, and share a character with `a` at every
+    one of `a`'s positions (an open-ended `b` repeats its last position)."""
+    if not (b_open or len(b) > len(a)):
+        return False
+    return all(a[i] & (b[i] if i < len(b) else b[-1]) for i in range(len(a)))
+
+
+def device_dialplan_waits(opts: dict) -> list:
+    """One WARNING line for every fixed-length number in the device dial plan
+    that is the start of a longer entry, so that the device waits for its timer
+    (or #) before sending it.
+
+    Each entry (the extras and the misdial helper excepted) is read as one set
+    of characters per position. Entry A waits when some other entry B can be
+    longer than A and, at every position of A, A's set and B's set share a
+    character (_starts_longer). In direct-dial mode a room or code that could
+    be the start of 1 + a 10-digit number waits for 1[2-9]xx[2-9]xxxxxx: one
+    that begins 1 and then 2-9 (12-19, 120-199, 1200-1999), and a longer one
+    only when its fifth digit is 2-9 too (12345 waits, 12010 does not). A code
+    that a longer code begins with waits for that code. An open-ended entry
+    (<prefix>x+) always waits for the timer and is not reported. Changes
+    nothing; render_extensions is the same whatever this finds."""
+    entries = [(k, r, *_gs_positions(r)) for k, r in device_dialplan_entries(opts)
+               if k != "helper"]
+    out = []
+    for kind, rule, sets, open_ended in entries:
+        if open_ended:
+            continue
+        longer = []
+        for kind2, rule2, sets2, open2 in entries:
+            if rule2 != rule and _starts_longer(sets, sets2, open2):
+                longer.append(f"{_DEVICE_KIND[kind2]} {rule2}" if kind2 == "outside"
+                              else rule2)
+        if longer:
+            fix = ("; give it a number nothing longer begins with"
+                   if kind in ("room", "code") else "")
+            out.append(f"WARNING: device dial plan: dialling {rule} ({_DEVICE_KIND[kind]}) "
+                       f"waits for the device's no-key-entry timer (or #): a longer entry "
+                       f"can start with the same digits ({', '.join(longer)}){fix}")
+    return out
+
+
+def write_device_dialplan(opts: dict) -> None:
+    """Write the device dial plan to /run/switchboard/device-dialplan.txt (one
+    line, 0600, atomically) and log it once, with a WARNING for every number
+    that waits (device_dialplan_waits) and for a plan over DEVICE_DIALPLAN_MAX
+    characters (written all the same).
+
+    Never raises: this runs inside the boot-critical init oneshot, and the file
+    only informs the device-health poller; Asterisk does not read it."""
+    try:
+        plan = render_device_dialplan(opts)
+        log("device dial plan for the gateway (Profile 1 Dial Plan, P4200) and the "
+            f"cordless (Account 1 Dial Plan, P290): {plan}")
+        for line in device_dialplan_waits(opts):
+            log(line)
+        if len(plan) > DEVICE_DIALPLAN_MAX:
+            log(f"WARNING: device dial plan is {len(plan)} characters, over the "
+                f"{DEVICE_DIALPLAN_MAX} the cordless's dial plan setting holds")
+        path = RUN_DIR / "device-dialplan.txt"
+        tmp = path.with_suffix(".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            os.fchmod(fh.fileno(), 0o600)  # root-only: its one reader, devhealth, runs as root
+            fh.write(plan + "\n")
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001 — never fail the boot over this file
+        log(f"WARNING: could not write the device dial plan ({exc!r})")
 
 
 # --------------------------------------------------------------------------- #
@@ -2668,7 +2937,7 @@ def ensure_state_dir() -> None:
 
     The wake-up store (wakeup/store.py) and the MWI store (webui/mwi_store.py) are
     written by BOTH the root services (wakeup-scheduler, webui) AND asterisk-user
-    processes — the dial-42 wake-up AGI and the dialplan's
+    processes — the wake-up AGI and the dialplan's
     ``System(/usr/bin/switchboard-mwi clear ...)``. Asterisk runs as the ``asterisk`` user,
     so those processes must be able to create the flock ``.lock`` and atomic-rename
     temp files NEXT TO the JSON (an os.replace needs write on the containing dir).
@@ -2815,10 +3084,10 @@ def ensure_state_dir() -> None:
     try:
         mode = STATE_DIR.stat().st_mode
         if not (STATE_DIR.is_dir() and (mode & 0o020)):
-            log(f"ERROR: /data/state not group-writable (mode {oct(mode)}); dial-42 "
-                "wake-up + dial-0 MWI-clear may fail with permission denied")
+            log(f"ERROR: /data/state not group-writable (mode {oct(mode)}); the "
+                "wake-up AGI + dial-0 MWI-clear may fail with permission denied")
     except OSError:
-        log("ERROR: /data/state missing after setup; dial-42 wake-up + dial-0 "
+        log("ERROR: /data/state missing after setup; the wake-up AGI + dial-0 "
             "MWI-clear may fail with permission denied")
 
 
@@ -3331,7 +3600,7 @@ def check_gateway_ports(opts: dict) -> list:
     `gateway_ports` names the FXS extensions the health monitors treat as "the
     wired gateway". Nothing validated it against the actual rooms, so the 1xx
     numbering the docs themselves suggest (rooms 101/102 with the default
-    gateway_ports 11-18) leaves the two health features quietly inert: gateway
+    gateway_ports 71-78) leaves the two health features quietly inert: gateway
     health sees zero of its ports in the fleet and stays "ok" forever, and
     wired link health has nothing to take a median of and reads "unknown".
     Both look healthy, which is the worst possible failure for a monitor."""
@@ -3366,7 +3635,7 @@ def write_features_runtime(opts: dict) -> None:
         "callqos": {
             "alerts": bool(opts.get("call_quality_alerts", True)),
         },
-        # The dial-47 assistant's ledger policy. It MUST arrive here and not via
+        # The voice assistant's ledger policy. It MUST arrive here and not via
         # an env export: Asterisk forks the AGI, not s6, so a run-script export
         # cannot reach it, and /run/switchboard/options-effective.json is 0600
         # root-only while the AGI runs as the asterisk user. features.json (0640
@@ -3441,7 +3710,7 @@ def main() -> None:
     ASTERISK_ETC.mkdir(parents=True, exist_ok=True)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     write_effective_options(effective)
-    # Make /data/state asterisk-writable BEFORE Asterisk starts, so the dial-42
+    # Make /data/state asterisk-writable BEFORE Asterisk starts, so the
     # wake-up AGI and the dialplan's MWI-clear (both run as the asterisk user) can
     # write their JSON stores instead of crashing with EPERM.
     ensure_state_dir()
@@ -3464,6 +3733,8 @@ def main() -> None:
 
     write(ASTERISK_ETC / "pjsip.conf", render_pjsip(opts))
     write(ASTERISK_ETC / "extensions.conf", render_extensions(opts))
+    # What the phone devices' own dial plans must hold for this numbering.
+    write_device_dialplan(opts)
     write(ASTERISK_ETC / "confbridge.conf", render_confbridge())
     write(ASTERISK_ETC / "modules.conf", render_modules(opts))
     write(ASTERISK_ETC / "pjsip_notify.conf", render_pjsip_notify())

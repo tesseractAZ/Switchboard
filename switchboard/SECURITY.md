@@ -239,7 +239,7 @@ Announce moved off `Playback` in v0.57.0 so that it has a hangup extension and
 therefore a quality record; the target is no less fixed for it. Every extension
 the web app or console sends is checked against the configured room set before
 the call. A wake-up's room is checked when it is set (the web app and the console
-take it from the configured room set; dial 42 uses the calling phone's own
+take it from the configured room set; dial 32 uses the calling phone's own
 extension), and the scheduler rings it only when Asterisk lists it as an idle
 PJSIP endpoint. So an origination can only ever ring an internal phone. It cannot
 be steered into an outside call even with the privilege. Hang up refuses

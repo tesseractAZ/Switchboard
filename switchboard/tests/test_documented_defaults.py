@@ -13,6 +13,11 @@ short guide Home Assistant's Documentation tab shows, is checked too: any table
 of its own headed `| Option | Default |` is held to the same schema, since that
 is the page most readers see.
 
+A row may document two options at once (the configuration reference's
+"clock_enabled / clock_ext" row, defaults "true / 31"), and each option in it is
+checked against its own default. Before 0.130.0 such rows were skipped, so a
+stale feature-code default there passed.
+
 The bind assertions at the bottom are separate: they pin a SECURITY default
 rather than merely a consistent one.
 """
@@ -44,6 +49,11 @@ DOCS_PENDING = {}
 # The header of a table whose rows are `| \`option\` | default | ... |`.
 _OPTION_TABLE = re.compile(r"^\|\s*(?:Option|Sub-field)\s*\|\s*Default\s*\|", re.I)
 
+# An option row: one backticked name, or several joined by "/" (a combined row,
+# `| \`clock_enabled\` / \`clock_ext\` | \`true\` / \`31\` |`), then the default cell.
+_OPTION_ROW = re.compile(
+    r"^\|\s*(`[a-z0-9_]+`(?:\s*/\s*`[a-z0-9_]+`)*)\s*\|\s*(.*?)\s*\|")
+
 
 def _config_options():
     """The `options:` block of config.yaml as {name: literal-as-written}.
@@ -63,11 +73,26 @@ def _config_options():
     return out
 
 
+def _split_combined(names: list, cell: str) -> list:
+    """[(option, default)] for one row naming `names`. A combined row's default
+    cell holds one value per option, joined the same way (`true` / `31`); each
+    option gets its own. When the counts differ the row cannot be paired up, so
+    every option gets the whole cell, which fails the comparison rather than
+    being skipped."""
+    if len(names) == 1:
+        return [(names[0], cell)]
+    parts = [p.strip() for p in re.split(r"\s+/\s+", cell)]
+    if len(parts) != len(names):
+        return [(n, cell) for n in names]
+    return list(zip(names, parts))
+
+
 def _option_rows(path: Path, headed_only: bool):
     """[(option, default-cell)] from the `| \\`name\\` | default | ... |` rows of
-    `path`. With `headed_only`, only rows of a table whose header is
-    `| Option | Default |` (or `| Sub-field | Default |`) count, so a guide's
-    feature-code or sensor table is not mistaken for a list of defaults."""
+    `path`, and from combined rows that name several options. With
+    `headed_only`, only rows of a table whose header is `| Option | Default |`
+    (or `| Sub-field | Default |`) count, so a guide's feature-code or sensor
+    table is not mistaken for a list of defaults."""
     rows, in_table = [], not headed_only
     for line in path.read_text(encoding="utf-8").split("\n"):
         if headed_only:
@@ -76,9 +101,9 @@ def _option_rows(path: Path, headed_only: bool):
                 continue
             if not line.startswith("|"):
                 in_table = False
-        m = re.match(r"^\|\s*`([a-z0-9_]+)`\s*\|\s*(.*?)\s*\|", line)
+        m = _OPTION_ROW.match(line)
         if m and in_table:
-            rows.append((m.group(1), m.group(2)))
+            rows += _split_combined(re.findall(r"`([a-z0-9_]+)`", m.group(1)), m.group(2))
     return rows
 
 
@@ -99,7 +124,11 @@ def _every_documented_default():
 
 
 def _norm(v: str) -> str:
-    v = v.strip().strip("`").strip()
+    v = v.strip()
+    # Bold emphasis around a value (**`false`**) is presentation, not the value.
+    while len(v) >= 4 and v.startswith("**") and v.endswith("**"):
+        v = v[2:-2].strip()
+    v = v.strip("`").strip()
     if v in ('""', "''"):
         return ""
     if v and v[0] in "\"'" and v[-1] == v[0]:
@@ -112,7 +141,9 @@ def test_both_files_parse():
     cfg, doc = _config_options(), _documented_defaults()
     assert len(cfg) > 40, f"config.yaml options block parsed to {len(cfg)} entries"
     assert len(doc) > 30, f"{DOCS.name} tables parsed to {len(doc)} entries"
-    for expected in ("console_bind", "console_web_bind", "wakeup_ring_seconds"):
+    # The last four are read from combined rows (`a_enabled` / `a_ext`).
+    for expected in ("console_bind", "console_web_bind", "wakeup_ring_seconds",
+                     "clock_ext", "wakeup_ext", "assistant_enabled", "directory_ext"):
         assert expected in cfg, f"{expected} missing from the config parse"
         assert expected in doc, f"{expected} missing from the {DOCS.name} parse"
 
@@ -126,6 +157,27 @@ def test_a_guide_table_is_read_only_under_an_option_header(tmp_path):
                     "| `wakeup_ring_seconds` | `45` | ring time |\n\nprose\n"
                     "| `console_bind` | `x` | not in a table with a header |\n")
     assert _option_rows(page, headed_only=True) == [("wakeup_ring_seconds", "`45`")]
+
+
+def test_a_combined_row_checks_each_option_it_names(tmp_path):
+    """A row naming two options holds two defaults, one per option, in order.
+    Such rows used to be skipped whole, so a stale code in one passed."""
+    page = tmp_path / "configuration.md"
+    page.write_text(
+        "| Option | Default | Notes |\n|---|---|---|\n"
+        "| `clock_enabled` / `clock_ext` | `true` / `31` | the clock |\n"
+        "| `assistant_enabled` / `assistant_ext` | **`false`** / `37` | off |\n"
+        "| `page_enabled` / `page_ext` | `true` | one value for two options |\n"
+        "| `log_level` | `info` | a single row, unchanged |\n")
+    rows = _option_rows(page, headed_only=False)
+    assert rows == [("clock_enabled", "`true`"), ("clock_ext", "`31`"),
+                    ("assistant_enabled", "**`false`**"), ("assistant_ext", "`37`"),
+                    ("page_enabled", "`true`"), ("page_ext", "`true`"),
+                    ("log_level", "`info`")]
+    # The bold default compares as its value, and the unpaired row fails for
+    # the option whose default it does not give.
+    assert _norm("**`false`**") == _norm("false")
+    assert _norm("`true`") != _norm('"34"')
 
 
 def test_every_documented_default_matches_config_yaml():

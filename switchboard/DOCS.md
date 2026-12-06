@@ -68,13 +68,13 @@ has only `operator.enabled`.
 |-----:|--------------|
 | a room's extension | Rings that room. |
 | `0` | **Operator.** Say a room, an extension, or a feature ("wake me up", "lights", "what time is it", "weather", "directory", "announce", "page everyone"). |
-| `41` | **Talking clock.** |
-| `42` | **Wake-up call.** Set or cancel one by speaking the time. |
-| `43` | **Lights.** A voice menu for your Home Assistant lights. |
-| `44` | **Page all.** A house-wide intercom. |
-| `45` | **Dial-a-status.** Live readings on request: power, weather, house. |
-| `46` | **Announce.** Speak a message out of your Home Assistant speakers. |
-| `47` | **Local voice assistant.** Ask Home Assistant anything. *Off by default* (`assistant_enabled`). |
+| `31` | **Talking clock.** |
+| `32` | **Wake-up call.** Set or cancel one by speaking the time. |
+| `33` | **Lights.** A voice menu for your Home Assistant lights. |
+| `34` | **Page all.** A house-wide intercom. |
+| `35` | **Dial-a-status.** Live readings on request: power, weather, house. |
+| `36` | **Announce.** Speak a message out of your Home Assistant speakers. |
+| `37` | **Local voice assistant.** Ask Home Assistant anything. *Off by default* (`assistant_enabled`). |
 | `411` | **Directory assistance.** Say a name, or "list". |
 | `911`, `933` | Not carried. Answered with a spoken notice that emergency calls cannot be made from these phones. |
 | `9` + number | Outside line, only when the trunk is enabled. With `direct_dial` on, dial `1` + the 10-digit number instead, with no prefix. International (`011`) and premium (`1-900`) numbers are blocked. |
@@ -84,8 +84,8 @@ has only `operator.enabled`.
 Keep `0` for the operator, keep clear of the feature codes, and, with a trunk in
 prefix mode, of extensions that start with its prefix digit. The shipped
 placeholder rooms use `101` and `102`; the `gateway_ports` default
-(`11`–`18`) and `cordless_ext` default (`19`) assume wired ports on `11`–`18` and
-the cordless on `19`, so set those two options to match your own scheme. A
+(`71`–`78`) and `cordless_ext` default (`79`) assume wired ports on `71`–`78` and
+the cordless on `79`, so set those two options to match your own scheme. A
 feature code that collides with a room or another code is skipped at start, with
 a log line. `911` and `933` (and, with a trunk in prefix mode, the prefix
 followed by either) always play the emergency notice: since 0.124.0 a feature
@@ -93,9 +93,9 @@ code set to one of them is skipped at start, with a log line saying it is an
 emergency number. A room numbered that way gets a warning instead: its phone
 still works, but dialling its number plays the notice, so renumber it.
 
-**`41` pauses before it connects.** Because `411` starts with the same two
-digits, the gateway waits out its no-key-entry timeout before sending `41`.
-Pressing `#` sends it at once when the gateway's `#` dial key is enabled.
+**Set the gateway's and cordless's dial plans.** Grandstream's factory plan
+holds every number for the no-key-entry timeout. At start the add-on logs a
+plan for its numbering (`device dial plan`) and warns of any number that waits.
 
 Full details: [Extensions & feature codes](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/extensions.md)
 · [dial plan & send delay](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/gxw4216-gateway.md#74-dial-plan--the-send-delay).
@@ -122,9 +122,9 @@ per start.
 
 ### Wake-up calls
 
-Dial `42` (or say "wake me up" to the operator) and, after the beep, say a time:
+Dial `32` (or say "wake me up" to the operator) and, after the beep, say a time:
 "seven thirty", "quarter past six", "nineteen thirty", "noon". The time is set
-straight away and read back. If it is wrong, dial `42` again: you hear the time
+straight away and read back. If it is wrong, dial `32` again: you hear the time
 that is set and can say a new one, or say "cancel" to remove it. Each room
 holds **one** wake-up; setting a new one replaces it.
 The dashboard (the **Wake** box and **Set** on a room card) and the console
@@ -141,21 +141,21 @@ a wake-up from the ringing room's own phone counts as a snooze: no second ring
 and no alert. A room that stays busy or offline through the 10-minute grace
 window is skipped, with a Home Assistant notification.
 
-Full details: [Wake-up calls](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/wake-ups-and-clock.md#wake-up-calls--dial-42).
+Full details: [Wake-up calls](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/wake-ups-and-clock.md#wake-up-calls--dial-32).
 
 ### The talking clock
 
-Dial `41` (or ask the operator "what time is it") for an old-style speaking
+Dial `31` (or ask the operator "what time is it") for an old-style speaking
 clock: "At the sound of the tone, the time will be …", then the time as a
 24-hour hours-minutes-seconds readout and a tone, looping until you hang up.
 The tone sounds **on** the second just announced. The time follows the
 `timezone` option, or Home Assistant's timezone when that is blank.
 
-Full details: [Talking clock](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/wake-ups-and-clock.md#talking-clock--dial-41).
+Full details: [Talking clock](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/wake-ups-and-clock.md#talking-clock--dial-31).
 
 ### The operator — dial `0`
 
-Say a **room name** ("Kitchen") or a **spoken extension** ("one four") to be
+Say a **room name** ("Kitchen") or a **spoken extension** ("seven four") to be
 connected, or name a feature: "wake me up", "lights", "what time is it",
 "weather" or "power", "directory" or "list the rooms", "announce", "page
 everyone". A name it keeps missing can be given extra spoken aliases with
@@ -175,13 +175,13 @@ Full details: [The voice operator](https://github.com/tesseractAZ/Switchboard/bl
 - **Directory (`411`).** Say a room name to be connected, or "list" to hear
   every room and its extension. It speaks the room and extension before
   connecting, which is your cue to hang up if it guessed wrong.
-- **Lights (`43`).** A guided menu: it asks for a room, then a light, says
+- **Lights (`33`).** A guided menu: it asks for a room, then a light, says
   whether it is on or off, and asks you to say "turn on", "turn off" or
   "cancel". Say "list" at any step to hear the choices.
-- **Dial-a-status (`45`).** Say "power" (or battery, solar, grid), "weather"
+- **Dial-a-status (`35`).** Say "power" (or battery, solar, grid), "weather"
   or "house". It asks "anything else?" after each answer; say "goodbye" to
   leave. The power readings come from the `status_power_*` options.
-- **Voice assistant (`47`, off by default).** Set `assistant_enabled: true`,
+- **Voice assistant (`37`, off by default).** Set `assistant_enabled: true`,
   then say a whole command or question in plain language. The words go to Home
   Assistant's built-in conversation agent and the reply is spoken back; say
   "no" or "goodbye" to finish. Speech recognition and the voice both run on the
@@ -189,26 +189,26 @@ Full details: [The voice operator](https://github.com/tesseractAZ/Switchboard/bl
   the words people say to the voice features, or only their length.
 
 Full details: [Directory](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#directory-assistance--dial-411)
-· [Lights](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#home-automation-voice-menu--dial-43-or-say-lights-to-the-operator)
-· [Dial-a-status](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#dial-a-status--dial-45)
-· [Voice assistant](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#local-voice-assistant--dial-47).
+· [Lights](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#home-automation-voice-menu--dial-33-or-say-lights-to-the-operator)
+· [Dial-a-status](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#dial-a-status--dial-35)
+· [Voice assistant](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/voice-operator.md#local-voice-assistant--dial-37).
 
 ### Paging
 
-Dial `44` from a room phone to ring **every room phone at once** into a
+Dial `34` from a room phone to ring **every room phone at once** into a
 house-wide intercom. It is duplex: anyone who picks up can talk back. The
 **Page all** button on the dashboard and **P** in the console (confirm with
 **Y**) also page the whole house.
 
-Full details: [Page all](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/paging-and-announcements.md#page-all--dial-44).
+Full details: [Page all](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/paging-and-announcements.md#page-all--dial-34).
 
 ### Announcements
 
-- **Phone to speakers (`46`).** Dial `46`, speak your message after the beep,
+- **Phone to speakers (`36`).** Dial `36`, speak your message after the beep,
   and it plays out of the Home Assistant speakers listed in `announce_players`,
   with a station chime before and after. The message is transcribed and
   re-spoken on the box.
-  While `announce_players` is empty, dialling `46` answers "No speakers are set
+  While `announce_players` is empty, dialling `36` answers "No speakers are set
   up for announcements" and hangs up.
 - **Home Assistant to a phone.** An automation (or another add-on) can speak
   onto a room handset with
@@ -232,7 +232,7 @@ Full details: [Page all](https://github.com/tesseractAZ/Switchboard/blob/main/sw
   house. The same audio sent to the same phone within five minutes is not
   played twice.
 
-Full details: [Announcements](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/paging-and-announcements.md#announcements--dial-46-phone--home-assistant-speakers)
+Full details: [Announcements](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/paging-and-announcements.md#announcements--dial-36-phone--home-assistant-speakers)
 · [Announce onto a handset](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/paging-and-announcements.md#announce-onto-a-handset--post-apiannounceext-home-assistant--phone).
 
 ### The dashboard
@@ -370,7 +370,7 @@ on the second it names.
 | `sw-connecting` | Operator | "Connecting you now." |
 | `sw-dial-one-first` | A long number that cannot be dialled, such as 10 digits without the `1` | "That number needs a one in front. For a long-distance call, dial one, the area code, and the number." |
 | `sw-didnt-catch` | Operator | "Sorry, I didn't catch that. Who would you like to reach?" |
-| `sw-endtone` | The end of an operator call, a wake-up (`42`) call, or a directory (`411`) call that ends without dialling a room | Tone: the end-of-call tone |
+| `sw-endtone` | The end of an operator call, a wake-up (`32`) call, or a directory (`411`) call that ends without dialling a room | Tone: the end-of-call tone |
 | `sw-goodbye` | Operator, directory, wake-up and the voice features | "Goodbye." |
 | `sw-greeting` | Operator | "Operator. Say a room name, or ask for the time, weather, directory, or lights." |
 | `sw-hours-and` | Talking clock | "hours, and" |
@@ -383,7 +383,7 @@ on the second it names.
 | `sw-time-is` | Not played by anything | (shipped, unused) |
 | `sw-tone` | Talking clock | Tone: the time signal |
 | `sw-unavailable` | Operator | "That room isn't available right now." |
-| `sw-wakeup-ask` | Wake-up (`42`) | "What time would you like your wake-up call?" |
+| `sw-wakeup-ask` | Wake-up (`32`) | "What time would you like your wake-up call?" |
 | `sw-wakeup-cancelled` | Wake-up | "Your wake-up call has been cancelled." |
 | `sw-wakeup-change` | Wake-up, when one is already set | "To set a new time, say it now. To cancel, say cancel." |
 | `sw-wakeup-didnt-catch` | Wake-up | "Sorry, I didn't catch that. What time would you like your wake-up call?" |
@@ -404,8 +404,8 @@ the options people change most often; all of them, with their limits, are in the
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `rooms` | 2 placeholders | One entry per phone: `ext` (2–6 digits, unique), `name`, and `secret`, the SIP password its gateway port uses. Replace the `change-me-…` secrets. A room with an invalid `ext` or `secret` is skipped at start, with a log line. |
-| `gateway_ports` | `11,12,13,14,15,16,17,18` | The extensions on the wired gateway ports, used to derive gateway health. |
-| `cordless_ext` | `19` | The extension the WP826 cordless registers as. |
+| `gateway_ports` | `71,72,73,74,75,76,77,78` | The extensions on the wired gateway ports, used to derive gateway health. |
+| `cordless_ext` | `79` | The extension the WP826 cordless registers as. |
 | `cordless_password` | `""` | The WP826's web-admin password, needed for its battery and Wi-Fi checks. |
 | `timezone` | `""` | Blank follows Home Assistant's timezone; set an IANA name (such as `America/Phoenix`) only to override it. |
 | `operator_synonyms` | `[]` | Extra spoken names for a room: `ext` plus a list of `phrases`. |
@@ -415,10 +415,10 @@ the options people change most often; all of them, with their limits, are in the
 | `wakeup_scene` | `""` | A `scene.*` activated when a wake-up is answered. `wakeup_scenes` sets one per room. |
 | `wakeup_weather` | `true` | Speak a short local forecast during the wake-up. |
 | `wakeup_calendar` | `""` | A `calendar.*` entity whose next event in the coming 18 hours is read out. |
-| `announce_players` | `[]` | The `media_player` entities dial-`46` announcements play on. Required for `46` to work. |
+| `announce_players` | `[]` | The `media_player` entities dial-`36` announcements play on. Required for `36` to work. |
 | `announce_token` | `""` | Shared secret for `POST /api/announce` from the LAN. Blank: only the Supervisor can call it. |
 | `announce_retry_attempts` | `2` | How many times a handset announcement that never played is sent again (0–3; `0` turns it off). |
-| `assistant_enabled` | `false` | The local voice assistant on `47`. |
+| `assistant_enabled` | `false` | The local voice assistant on `37`. |
 | `console_users` | `[]` | Accounts (`username`, `password`) for the SSH console and the standalone web terminal. While it is empty, SSH refuses every login and the standalone web terminal does not start. |
 | `console_bind` | `0.0.0.0` | The interface the SSH console listens on; `127.0.0.1` keeps it on the Home Assistant host. An upgraded install keeps the value it had saved. |
 | `console_web_bind` | `127.0.0.1` | The interface the standalone web terminal (port 8100) listens on. |

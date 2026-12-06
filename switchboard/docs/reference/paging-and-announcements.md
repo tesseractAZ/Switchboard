@@ -1,6 +1,6 @@
 # Paging & announcements
 
-## Page all — dial `44`
+## Page all — dial `34`
 
 Dial the paging code to talk out of **every configured room phone at once** — a
 house-wide intercom, duplex, so anyone paged can answer back.
@@ -8,7 +8,7 @@ house-wide intercom, duplex, so anyone paged can answer back.
 Paging has **two implementations**, and which one you get depends on where you
 start it:
 
-- **Dialing `44`** runs Asterisk's `Page()` application against every room
+- **Dialing `34`** runs Asterisk's `Page()` application against every room
   endpoint at once. `Page()` assembles its own conference.
 - **The dashboard's and console's page buttons** instead Originate each phone
   into the add-on's `[page]` dialplan context, which answers the line and joins
@@ -17,11 +17,11 @@ start it:
 
 Those ConfBridge profiles (in the generated `confbridge.conf`: no music-on-hold,
 no join/leave name announcements, no "you are the only person in this
-conference") therefore shape the **dashboard/console** page only — the dial-`44`
+conference") therefore shape the **dashboard/console** page only — the dial-`34`
 path does not read them, so the two can behave slightly differently on prompts
 and tones.
 
-## Announcements — dial `46` (phone → Home Assistant speakers)
+## Announcements — dial `36` (phone → Home Assistant speakers)
 
 Dial the announce code, speak your message after the beep, and it plays out your
 configured Home Assistant `media_player` speakers (`announce_players`), bracketed
@@ -214,7 +214,7 @@ Body:   {"text": "Dinner is ready"}     # spoken on-box (espeak-ng), or
   two cases were written as `originate-error` and `originate-refused`, the same
   two names the wake-up call uses for its own failures and with no clip on
   either, so an announce failure could not be joined to the announcement it
-  belonged to. (The wake-up rows are unchanged; [Wake-up calls](wake-ups-and-clock.md#wake-up-calls--dial-42) still lists them.)
+  belonged to. (The wake-up rows are unchanged; [Wake-up calls](wake-ups-and-clock.md#wake-up-calls--dial-32) still lists them.)
 - **...and when the pre-flight check could not answer.** Before placing the call
   the add-on asks Asterisk whether the handset is registered, and if the answer
   is "no contact" the call is skipped and recorded `unreachable`. If that

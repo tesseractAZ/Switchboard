@@ -322,6 +322,81 @@ def configured_room_exts(opts: dict) -> set:
     return {str(r.get("ext")) for r in (opts.get("rooms") or []) if r.get("ext") is not None}
 
 
+# --------------------------------------------------------------------------- #
+# The wake-up dial code the dashboard names (v0.130.0).
+#
+# The empty "Wake-up calls" list used to say "dial 42" whatever the options
+# said, so a house that had renumbered its feature codes, or switched wake-up
+# calls off, was told to dial a number that answers something else or nothing.
+# It now names the code the dialplan answers, and no code when there is none.
+#
+# The rule below is switchboard-config's wake-up dial-code rule restated. That
+# script is the boot oneshot, not an importable module, and the codes it emits
+# are written only into extensions.conf, so the web UI derives the answer from
+# the same input: options-effective.json, written by the boot that wrote the
+# dialplan. The two fallbacks are switchboard-config's defaults for these keys
+# (config.yaml's); the Supervisor writes every config.yaml default into
+# options.json, so they apply only to an options file without the key.
+# tests/test_webui.py renders the dialplan for the same options and holds the
+# two answers equal.
+# --------------------------------------------------------------------------- #
+_WAKEUP_EXT_FALLBACK = "32"
+_CLOCK_EXT_FALLBACK = "31"
+_EMERGENCY_NUMBERS = ("911", "933")
+_DIAL_CODE_RE = re.compile(r"[0-9]{2,6}")
+_SECRET_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _dialplan_room_exts(opts: dict) -> set:
+    """The room extensions switchboard-config's valid_rooms() keeps: 2-6 digits,
+    not all zeros, with a secret pjsip.conf can carry whole (not blank, no
+    control character, no ';', no leading or trailing whitespace). Pure."""
+    out = set()
+    for room in opts.get("rooms") or []:
+        if not isinstance(room, dict):
+            continue
+        ext = str(room.get("ext", "")).strip()
+        sec = str(room.get("secret", ""))
+        if (_DIAL_CODE_RE.fullmatch(ext) and set(ext) != {"0"}
+                and sec.strip() and sec == sec.strip() and ";" not in sec
+                and not _SECRET_CONTROL_RE.search(sec)):
+            out.add(ext)
+    return out
+
+
+def _emergency_dial_codes(opts: dict) -> set:
+    """switchboard-config's emergency_exts(): 911 and 933, plus their
+    dial-prefixed forms when the trunk is on in prefix mode (an invalid
+    dial_prefix reads as "9", as it does there). Pure."""
+    trunk = opts.get("trunk") or {}
+    nums = set(_EMERGENCY_NUMBERS)
+    if trunk.get("enabled") and not bool(trunk.get("direct_dial", False)):
+        raw = str(trunk.get("dial_prefix", "9") or "9").strip()
+        prefix = raw if re.fullmatch(r"[0-9*#]+", raw) else "9"
+        nums |= {prefix + n for n in _EMERGENCY_NUMBERS}
+    return nums
+
+
+def wakeup_dial_code(opts: dict) -> str:
+    """The extension a phone dials to set a wake-up by voice, or "" when the
+    dialplan answers none: wake-up calls switched off, no valid room, or a code
+    switchboard-config refuses (not 2-6 digits, an emergency number, a room's
+    extension, or the code of the enabled talking clock). Pure."""
+    if not bool(opts.get("wakeup_enabled", True)):
+        return ""
+    exts = _dialplan_room_exts(opts)
+    if not exts:
+        return ""
+    code = str(opts.get("wakeup_ext", _WAKEUP_EXT_FALLBACK) or _WAKEUP_EXT_FALLBACK).strip()
+    if (not _DIAL_CODE_RE.fullmatch(code) or code in _emergency_dial_codes(opts)
+            or code in exts):
+        return ""
+    clock_ext = str(opts.get("clock_ext", _CLOCK_EXT_FALLBACK) or _CLOCK_EXT_FALLBACK).strip()
+    if bool(opts.get("clock_enabled", True)) and code == clock_ext:
+        return ""
+    return code
+
+
 def channels_by_ext(channels: list) -> dict:
     """Map each room ext to its active channel name (the longest-running leg, so a
     room in a real call wins over a momentary ring leg). Powers the per-room
@@ -1495,6 +1570,9 @@ def api_status() -> JSONResponse:
             "rooms": rooms,
             "calls": summary["calls"],
             "wakeups": wakeups_list(rooms_by_ext),
+            # The code the empty wake-up list tells a phone to dial; "" when the
+            # dialplan answers none, and the page then names no code.
+            "wakeup_code": wakeup_dial_code(opts),
             # ★ No host (v0.119.4). This carried trunk.provider_host to every
             # browser that opened the panel, readable in its developer tools
             # whatever the page drew. A provider's host is usually a regional
@@ -2473,8 +2551,12 @@ async function refresh() {
     const wakeEl = document.getElementById('wakeups');
     const wk = data.wakeups || [];
     if (!wk.length) {
-      wakeEl.innerHTML = '<div class="muted">No wake-ups set. Use the Wake time box on a line above, ' +
-        'or dial 42 from a phone and say a time.</div>';
+      // The dial code is the one the dialplan answers (wakeup_code from the
+      // options); with none (wake-up calls off, or the code refused at boot)
+      // the line names no number.
+      const wkCode = String(data.wakeup_code || '');
+      wakeEl.innerHTML = '<div class="muted">No wake-ups set. Use the Wake time box on a line above' +
+        (wkCode ? ', or dial ' + esc(wkCode) + ' from a phone and say a time.' : '.') + '</div>';
     } else {
       wakeEl.innerHTML = '<ul class="wakelist">' + wk.map(w => {
         const day = wakeDay(w.target_epoch);
