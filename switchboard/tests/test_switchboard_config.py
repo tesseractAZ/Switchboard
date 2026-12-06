@@ -3330,7 +3330,7 @@ def test_write_device_dialplan() -> None:
         path = run / "device-dialplan.txt"
         check("write: one newline-terminated line, the plan",
               path.read_text() == _NEW_PLAN + "\n")
-        check("write: mode 0644 whatever the umask", (path.stat().st_mode & 0o777) == 0o644)
+        check("write: mode 0600 (root-only) whatever the umask", (path.stat().st_mode & 0o777) == 0o600)
         check("write: no temp file left", sorted(p.name for p in run.iterdir())
               == ["device-dialplan.txt"])
         check("write: one INFO line naming both devices' settings, no warning",

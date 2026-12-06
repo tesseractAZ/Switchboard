@@ -2256,7 +2256,7 @@ def device_dialplan_waits(opts: dict) -> list:
 
 def write_device_dialplan(opts: dict) -> None:
     """Write the device dial plan to /run/switchboard/device-dialplan.txt (one
-    line, 0644, atomically) and log it once, with a WARNING for every number
+    line, 0600, atomically) and log it once, with a WARNING for every number
     that waits (device_dialplan_waits) and for a plan over DEVICE_DIALPLAN_MAX
     characters (written all the same).
 
@@ -2273,9 +2273,9 @@ def write_device_dialplan(opts: dict) -> None:
                 f"{DEVICE_DIALPLAN_MAX} the cordless's dial plan setting holds")
         path = RUN_DIR / "device-dialplan.txt"
         tmp = path.with_suffix(".tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
-            os.fchmod(fh.fileno(), 0o644)  # pin the mode against umask
+            os.fchmod(fh.fileno(), 0o600)  # root-only: its one reader, devhealth, runs as root
             fh.write(plan + "\n")
         os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 — never fail the boot over this file
