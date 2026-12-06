@@ -31,12 +31,21 @@ number that begins a longer one.**
   cordless's setting holds. The plan follows the options: a change to the
   rooms, the codes or the trunk changes it. The Asterisk dialplan generated for
   the same options is unchanged apart from comments.
-- **The cordless check compares its dial plan.** On each poll that logs in
-  while that file holds a plan, the device-health monitor reads the handset's
-  `P290` and compares it with the plan, ignoring whitespace. `sensor.switchboard_cordless_health` gains a
-  `dial_plan` attribute: `matches`, `differs` or `unknown`. The first `differs`
-  logs one WARNING, logged again only after a `matches`. It never changes the
-  health level and raises no alert.
+- **The cordless check compares its dial plan.** While that file holds a
+  plan, the device-health monitor reads the handset's `P290` first on a poll's
+  own login and compares it with the plan, ignoring whitespace. A `matches` is
+  read again after an hour, or on the next poll once the plan changes; a
+  `differs`, an `unknown` or a poll that could not log in is read again on the
+  next poll. `sensor.switchboard_cordless_health` gains a `dial_plan`
+  attribute: `matches`, `differs` or `unknown`. The first `differs` logs one
+  WARNING, logged again only after a `matches`. It never changes the health
+  level and raises no alert.
+- **A cordless call-quality alert that only aged out says so.** A poor-call
+  alert that cleared because its call left the 15-minute window could be
+  posted as "Cordless recovered — back to normal." instead of "alert lapsed"
+  when a request to the handset or the Home Assistant publish on that poll was
+  slow. The monitor now tells one call from the next by the handset's own end
+  time for the call, so the same call is never taken for a newer one.
 - **New reference numbering and defaults.** The reference home moves to numbers
   that nothing longer begins with: rooms `71`–`78` on the gateway's eight
   ports, the cordless on `79`, a softphone on `80`, and the feature codes clock
@@ -51,12 +60,26 @@ number that begins a longer one.**
 - **The operator and directory assistance understand spoken tens.**
   "Seventy-one", "seventy one", "seventyone" and "extension seventy two" reach
   rooms `71` and `72`, as "seven one" does, and "eighty" reaches `80`. A tens
-  word followed by a unit is one number, never 70 then 1. Extensions of three
-  to six digits said digit by digit ("one zero one") resolve too. A spoken
-  number that is not a room still never routes. When two spoken numbers are
-  both rooms, the first one said wins; the choice used to vary from run to run.
-  "Twenty one" with a room `20` and no room `21` used to connect `20`; it now
-  matches no number, and the room names decide.
+  word followed by a unit is one number, never 70 then 1, when a space, a
+  hyphen or a dash joins them. Across sentence or clause punctuation (`.` `,`
+  `?` `!` `;` `:` or an ellipsis) a tens word never takes the unit, so
+  "Seventy. Seven one." reaches `71` and "Eighty, eight-zero." `80`, as on
+  0.129.0. Extensions of three to six digits said digit by digit ("one zero
+  one") resolve too. Digits said one after another are read together wherever
+  they fall: "Three, or seven one?" reaches `71`, where 0.129.0 joined the
+  first two digits of the reply (`37`). A digit before a tens or teen word
+  reads as one three-digit number when that number is a room ("one twenty"
+  reaches `120`). A spoken number that is not a room still never routes. When
+  two spoken numbers are both rooms, the first one said wins, even when a later
+  one is repeated or said another way ("Eleven, eleven. Or twelve." connects
+  `11`); the choice used to vary from run to run.
+- **A number that is not a room re-prompts.** A reply made only of number
+  words that names no room is no longer scored against the room names:
+  "Seventy." used to reach a room named "Basement", "forty" one named "Foyer",
+  and "twenty one" with a room `20` and no room `21` connected `20`. Such a
+  reply now re-prompts. A room whose name or synonym holds every word said
+  still connects ("two" for "Bedroom Two"), and a room name said with the
+  number decides ("seventy kitchen" reaches the Kitchen).
 - **The dashboard's wake-up hint names the configured code.** The empty
   wake-up list said "dial 42" whatever the options said. It now names the code
   the dialplan answers (`wakeup_code` in `/api/status`), and no code when

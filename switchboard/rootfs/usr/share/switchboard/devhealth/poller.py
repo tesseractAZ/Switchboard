@@ -187,14 +187,18 @@ class _WP:
 
 
 def probe_cordless(ip: str, password: str, cert_pin: str = "",
-                   cordless_ext: str = "") -> dict:
+                   cordless_ext: str = "", dial_plan_cache: dict | None = None) -> dict:
     """Return a raw device-health snapshot for the WP826, best-effort. Keys:
     reachable(bool: TCP:443 open), api_ok(bool: logged in + read), and — when api_ok —
     battery_pct/charging/battery_health, wifi_connected/wifi_signal/wifi_ssid,
-    last_mos/last_mos_age_s/last_mos_ledger_tx, rtp_judged (every scored
-    record, see judge_rtp_records) and dial_plan (cordless_dial_plan's
-    verdict). `cordless_ext` lets the matcher tell the handset's own ledger
-    legs from other phones'."""
+    last_mos/last_mos_age_s/last_mos_end_ts/last_mos_ledger_tx, rtp_judged
+    (every scored record, see judge_rtp_records) and dial_plan
+    (cordless_dial_plan's verdict). last_mos_end_ts, the newest call's own
+    end stamp (its stopTimeSecond, a float), is there exactly when
+    last_mos_age_s is, and is never published. `cordless_ext` lets the
+    matcher tell the handset's own ledger legs from other phones'.
+    `dial_plan_cache` is run()'s, for cordless_dial_plan (None: P290 is read
+    on every call)."""
     out = {"reachable": _tcp_open(ip, 443), "api_ok": False}
     if not password:
         return out
@@ -202,6 +206,12 @@ def probe_cordless(ip: str, password: str, cert_pin: str = "",
     if not wp.login():
         return out
     out["api_ok"] = True
+    # The handset's Account 1 dial plan against the one the numbering needs, on
+    # this poll's session (no second login). Only the verdict is kept; a failed
+    # read is 'unknown' and judges nothing (see cordless_dial_plan). Read first,
+    # so a slow read (up to the session's timeout) is over before the newest
+    # call's age is measured below, never between that age and its use.
+    out["dial_plan"] = cordless_dial_plan(wp, st=dial_plan_cache)
     bat = wp.get("/api-get_battery_status") or {}
     b = bat.get("battery") or {}
     if b:
@@ -234,12 +244,12 @@ def probe_cordless(ip: str, password: str, cert_pin: str = "",
         out["last_mos"] = last["mos"]    # the phone's own conversational MOS for its leg
         if last["age_s"] is not None:
             out["last_mos_age_s"] = last["age_s"]  # seconds since that call ended (for a recency gate)
+            # ...and when, by the handset's own stamp: run() tells one call
+            # from the next by it (see its call_end), not by the age against
+            # a later clock read.
+            out["last_mos_end_ts"] = float(last["stop_ts"])
         # What the PBX measured on that SAME leg, in the direction the score is about.
         out["last_mos_ledger_tx"] = last["ledger_tx"]
-    # The handset's Account 1 dial plan against the one the numbering needs, on
-    # this poll's session (no second login). Only the verdict is kept; a failed
-    # read is 'unknown' and judges nothing (see cordless_dial_plan).
-    out["dial_plan"] = cordless_dial_plan(wp)
     return out
 
 
@@ -849,6 +859,12 @@ DIAL_PLAN_PCODE = "290"
 # bound sits well above that: a file larger than this is not read.
 DIAL_PLAN_MAX_BYTES = 64 * 1024
 DIAL_PLAN_VERDICTS = ("matches", "differs", "unknown")
+# Each P290 read is one more HTTPS request to the handset, a TLS handshake of
+# its own: read on every poll, 720 a day at 120 s. A 'matches' is therefore
+# read again only after this long, or at once when the plan the numbering
+# needs changes; a 'differs' or an 'unknown' is read again on the next poll
+# (cordless_dial_plan).
+DIAL_PLAN_REREAD_S = 3600
 DIAL_PLAN_DIFFERS = ("cordless dial plan (Account 1, P290) differs from the one this "
                      "numbering needs — every number may wait for the no-key-entry "
                      "timer; see the device dial plan line in the start log")
@@ -904,14 +920,33 @@ def dial_plan_verdict(expected: str | None, actual: str | None) -> str:
     return "matches" if normalize_dial_plan(actual) == expected else "differs"
 
 
-def cordless_dial_plan(wp, path: str | None = None) -> str:
+def cordless_dial_plan(wp, path: str | None = None, st: dict | None = None,
+                       now: float | None = None) -> str:
     """dial_plan_verdict for the handset on `wp`'s session. With no expected
-    plan to compare with, the handset is not asked. Never raises."""
+    plan to compare with, the handset is not asked. Never raises.
+
+    `st` (None: P290 is read every time) holds the last 'matches' read,
+    {'expected', 'at'}: the normalised plan it was compared with and when, in
+    time.monotonic() seconds (`now`, default the current one). Against the
+    same plan and less than DIAL_PLAN_REREAD_S after it, 'matches' is given
+    again without asking the handset. Any other verdict, 'unknown' included,
+    leaves `st` empty, so the next call reads P290 again; run() empties it too
+    after a poll that read no 'matches' (no login, nothing probed)."""
     try:
         expected = read_expected_dial_plan(path)
+        t = time.monotonic() if now is None else now
+        at = st.get("at") if st else None
+        if (at is not None and expected is not None and st.get("expected") == expected
+                and t - at < DIAL_PLAN_REREAD_S):
+            return "matches"
+        if st is not None:
+            st.clear()
         if expected is None:
             return "unknown"
-        return dial_plan_verdict(expected, read_device_dial_plan(wp))
+        verdict = dial_plan_verdict(expected, read_device_dial_plan(wp))
+        if st is not None and verdict == "matches":
+            st.update(expected=expected, at=t)
+        return verdict
     except Exception:  # noqa: BLE001 — as read_device_dial_plan
         return "unknown"
 
@@ -1964,8 +1999,11 @@ def run() -> None:
     # outage began, by rollup time, for the gateway alert's cause (see
     # dropped_together).
     runs: dict = {"cordless": {}, "ports": {}, "fleet": {}}
-    # Whether the dial-plan warning is out (dial_plan_warn).
+    # Whether the dial-plan warning is out (dial_plan_warn), and the last
+    # 'matches' read of P290, reused for up to DIAL_PLAN_REREAD_S
+    # (cordless_dial_plan).
     dial_st: dict = {}
+    dial_read: dict = {}
     last_ip = None
     follow = f"auto-follow ext {cordless_ext}" if cordless_ext else "static"
     print(f"[devhealth] up: cordless={cordless_ip or '(disabled)'} ({follow}) "
@@ -2029,10 +2067,16 @@ def run() -> None:
         # at its last value exactly when the cordless had dropped off.
         if probe_ip or registered is not None:
             try:
-                snap = (probe_cordless(probe_ip, cordless_pw, cordless_cert_pin, cordless_ext)
+                snap = (probe_cordless(probe_ip, cordless_pw, cordless_cert_pin, cordless_ext,
+                                       dial_plan_cache=dial_read)
                         if probe_ip else {"reachable": None, "api_ok": False})
                 snap["sip_registered"] = registered
                 snap["sip_unregistered_samples"] = unregistered_samples
+                # A poll that read no 'matches' (no login, nothing probed, a
+                # failed read) leaves nothing to reuse: the next poll that
+                # logs in reads P290 again.
+                if snap.get("dial_plan") != "matches":
+                    dial_read.clear()
                 # Logged, never judged: classify_cordless does not read it.
                 if dial_plan_warn(snap.get("dial_plan"), dial_st):
                     print(f"[devhealth] WARNING: {DIAL_PLAN_DIFFERS}", flush=True)
@@ -2067,11 +2111,19 @@ def run() -> None:
                 except Exception as e:
                     print(f"[devhealth] low-MOS capture error: {e}", flush=True)
                 # Identify the call the MOS verdict rests on by its END time, so
-                # a clear can be attributed. age_s grows for the SAME call every
-                # cycle, so the difference tells apart "a newer call was measured"
-                # from "the same old call finally aged out of mos_window".
-                _age = snap.get("last_mos_age_s")
-                call_end = (time.time() - _age) if isinstance(_age, (int, float)) else None
+                # a clear can be attributed: the SAME call keeps the same end
+                # every cycle while its age grows, so a later end tells "a newer
+                # call was measured" from "the same old call finally aged out of
+                # mos_window". The end is the handset's own stamp
+                # (last_mos_end_ts), never time.time() - last_mos_age_s: that
+                # second clock read came after the age was measured and after
+                # any request between (a P290 read placed after it, the
+                # publish, the low-MOS capture), so the same call's end moved
+                # later by however long those took, and one more second than on
+                # the cycle before read as a newer call: "recovered" for an
+                # alert that had only lapsed.
+                _end = snap.get("last_mos_end_ts")
+                call_end = float(_end) if _finite(_end) else None
                 prev_end = cst.get("mos_call_end")
                 # Judged on the reasons of the last unhealthy cycle: only a poor
                 # call can lapse without a new measurement (clear_is_fresh).

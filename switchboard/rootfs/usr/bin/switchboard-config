@@ -2227,11 +2227,13 @@ def device_dialplan_waits(opts: dict) -> list:
     Each entry (the extras and the misdial helper excepted) is read as one set
     of characters per position. Entry A waits when some other entry B can be
     longer than A and, at every position of A, A's set and B's set share a
-    character (_starts_longer). In direct-dial mode a room whose number begins
-    1 and then 2-9 waits for 1[2-9]xx[2-9]xxxxxx, and a code that a longer code
-    begins with waits for that code. An open-ended entry (<prefix>x+) always
-    waits for the timer and is not reported. Changes nothing; render_extensions
-    is the same whatever this finds."""
+    character (_starts_longer). In direct-dial mode a room or code that could
+    be the start of 1 + a 10-digit number waits for 1[2-9]xx[2-9]xxxxxx: one
+    that begins 1 and then 2-9 (12-19, 120-199, 1200-1999), and a longer one
+    only when its fifth digit is 2-9 too (12345 waits, 12010 does not). A code
+    that a longer code begins with waits for that code. An open-ended entry
+    (<prefix>x+) always waits for the timer and is not reported. Changes
+    nothing; render_extensions is the same whatever this finds."""
     entries = [(k, r, *_gs_positions(r)) for k, r in device_dialplan_entries(opts)
                if k != "helper"]
     out = []

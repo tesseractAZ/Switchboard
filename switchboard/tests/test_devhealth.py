@@ -1004,18 +1004,18 @@ def test_run_loop_judges_freshness_before_clearing_the_cordless_alert() -> None:
     now = _t.time()
     # Cycle 1 and 2: the same poor call, 100 s old -> arms the alert.
     # Cycle 3: identical call, now 1000 s old -> outside mos_window (900) -> ok,
-    # with NO newer measurement.
+    # with NO newer measurement. The same call carries the same end stamp
+    # (last_mos_end_ts, the handset's stopTimeSecond) on every cycle.
+    end = float(int(now) - 100)
     snaps = [
         {"reachable": True, "api_ok": True, "battery_pct": 80, "wifi_connected": True,
-         "wifi_signal": 4, "last_mos": 2.2, "last_mos_ledger_tx": "impaired", "last_mos_age_s": 100},
-        {"reachable": True, "api_ok": True, "battery_pct": 80, "wifi_connected": True,
-         "wifi_signal": 4, "last_mos": 2.2, "last_mos_ledger_tx": "impaired", "last_mos_age_s": 220},
-        {"reachable": True, "api_ok": True, "battery_pct": 80, "wifi_connected": True,
-         "wifi_signal": 4, "last_mos": 2.2, "last_mos_ledger_tx": "impaired", "last_mos_age_s": 1000},
+         "wifi_signal": 4, "last_mos": 2.2, "last_mos_ledger_tx": "impaired", "last_mos_age_s": age,
+         "last_mos_end_ts": end}
+        for age in (100, 220, 1000)
     ]
     calls = {"n": 0, "sleeps": 0}
 
-    def _probe(ip, pw, pin, cordless_ext=""):
+    def _probe(ip, pw, pin, cordless_ext="", **_kw):
         i = min(calls["n"], len(snaps) - 1)
         calls["n"] += 1
         return dict(snaps[i])
@@ -1169,30 +1169,52 @@ def _handset(stop, mos):
 
 
 def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
-                    expected_plan=None, dial_plan=None, password="x", calls=None):
+                    expected_plan=None, dial_plan=None, password="x", calls=None,
+                    clock=None, interval=30, took=None, login_ok=None):
     """Run the REAL poll loop -- probe_cordless, the ledger read, the judgement,
     classify, publish, capture and the alert state machine -- against a fake
     handset API. Returns (cordless publishes, notifications, capture rows, path).
 
     `expected_plan`, when given, is the text of the run's device-dialplan.txt
-    (None: no such file). `dial_plan(cycle)` is the handset's answer to the
+    (None: no such file), or `expected_plan(cycle)` that text from that
+    cycle's login on. `dial_plan(cycle)` is the handset's answer to the
     config_get read on that cycle (None: no answer), or raises; without it the
     read gets no answer. `calls`, a list, receives each request the fake
-    handset gets as (cycle, "login") or (cycle, path)."""
+    handset gets as (cycle, "login") or (cycle, path). `login_ok(cycle)`
+    says whether that cycle's login succeeds (default: every one does).
+    `records` is the handset's rtpStatus, or `records(cycle)` that cycle's.
+
+    `clock`, a _Clock, is the loop's time.time and time.monotonic, moved only
+    by its sleep (`interval` seconds, the run's DEVICE_HEALTH_INTERVAL) and by
+    `took(cycle, what)`: the seconds a request takes, `what` being "login" or
+    the path for the handset, the entity id for a Home Assistant publish.
+    Without a clock the loop reads the real one, and its sleep returns at
+    once."""
     import types
     led = tmp_path / "callqos.jsonl"
     led.write_text("".join(json.dumps(lg) + "\n" for lg in legs))
     cap = tmp_path / "state" / "cordless-mos.jsonl"
     plan_file = tmp_path / "device-dialplan.txt"
-    if expected_plan is not None:
+    if expected_plan is not None and not callable(expected_plan):
         plan_file.write_text(expected_plan)
     sets, notes = [], []
-    ha = types.ModuleType("ha_client")
-    ha.set_state = lambda eid, state, attrs=None: sets.append((eid, state, dict(attrs or {}))) or True
-    ha.notify = lambda msg, title=None, notification_id=None: notes.append((title or "", msg)) or True
-    ha.get_state = lambda eid: None
     n = {"c": 0}
     log = calls if calls is not None else []
+    assert took is None or clock is not None, "took needs a clock to move"
+
+    def _took(what):
+        s = took(n["c"], what) if took is not None else 0
+        if s:
+            clock.mono += s
+
+    def _set_state(eid, state, attrs=None):
+        _took(eid)
+        sets.append((eid, state, dict(attrs or {})))
+        return True
+    ha = types.ModuleType("ha_client")
+    ha.set_state = _set_state
+    ha.notify = lambda msg, title=None, notification_id=None: notes.append((title or "", msg)) or True
+    ha.get_state = lambda eid: None
 
     class _WP:
         def __init__(self, ip, password, user="admin", timeout=6.0, cert_pin=""):
@@ -1200,17 +1222,27 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
 
         def login(self):
             log.append((n["c"], "login"))
+            _took("login")
+            if callable(expected_plan):
+                text = expected_plan(n["c"])
+                if text is None:
+                    plan_file.unlink(missing_ok=True)
+                else:
+                    plan_file.write_text(text)
+            if login_ok is not None and not login_ok(n["c"]):
+                return False
             self.sid = "sid-sentinel-5f0c"
             return True
 
         def get(self, path):
             log.append((n["c"], path))
+            _took(path)
             if path.startswith("/api-get_battery_status"):
                 return {"battery": {"capacity": "100", "status": "Charging", "health": "Good"}}
             if path.startswith("/api-wifi_status_get"):
                 return {"status": {"connected": True, "signal": 4, "connection": {"ssid": "test"}}}
             if path.startswith("/api-get_rtp_status"):
-                return {"rtpStatus": records}
+                return {"rtpStatus": records(n["c"]) if callable(records) else records}
             if path.startswith("/config_get") and dial_plan is not None:
                 return dial_plan(n["c"])
             return None
@@ -1218,14 +1250,17 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
     class _Stop(Exception):
         pass
 
-    def _sleep(_s):
+    def _sleep(s):
         n["c"] += 1
         if n["c"] >= cycles:
             raise _Stop()
+        if clock is not None:
+            clock.mono += s
 
     saved = {k: getattr(dh, k) for k in ("_WP", "_tcp_open")}
     saved_seen = dict(dh._capture_seen)
-    real_sleep, real_ha = dh.time.sleep, sys.modules.get("ha_client")
+    real_time = dh.time
+    real_sleep, real_ha = real_time.sleep, sys.modules.get("ha_client")
     real_env = dict(os.environ)
     try:
         for k in ("CORDLESS_EXT", "DEVICE_HEALTH_ALERTS", "CORDLESS_MOS_MIN", "CORDLESS_MOS_WINDOW_S"):
@@ -1234,7 +1269,8 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
         # session's shared one, an alert one test left out was restored by
         # the next test's run() as already out, and its own never fired.
         os.environ.update({"CORDLESS_IP": "192.0.2.1", "CORDLESS_PASSWORD": password,
-                           "DEVICE_HEALTH_INTERVAL": "30", "SWITCHBOARD_CALLQOS": str(led),
+                           "DEVICE_HEALTH_INTERVAL": str(interval),
+                           "SWITCHBOARD_CALLQOS": str(led),
                            "SWITCHBOARD_CORDLESS_MOS_LOG": str(cap),
                            "SWITCHBOARD_DEVHEALTH_ALERTS": str(tmp_path / "devhealth-alerts.json"),
                            # Its own, so the host's file never reaches a test.
@@ -1245,7 +1281,15 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
         dh._WP = _WP
         dh._tcp_open = lambda ip, port, timeout=3.0: True
         sys.modules["ha_client"] = ha
-        dh.time.sleep = _sleep
+        if clock is None:
+            real_time.sleep = _sleep
+        else:
+            fake_time = types.ModuleType("time")
+            fake_time.__dict__.update({k: v for k, v in vars(real_time).items()
+                                       if not k.startswith("__")})
+            fake_time.time, fake_time.monotonic = clock.time, clock.monotonic
+            fake_time.sleep = _sleep
+            dh.time = fake_time
         try:
             dh.run()
         except _Stop:
@@ -1255,7 +1299,8 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
             setattr(dh, k, v)
         dh._capture_seen.clear()
         dh._capture_seen.update(saved_seen)
-        dh.time.sleep = real_sleep
+        dh.time = real_time
+        real_time.sleep = real_sleep
         if real_ha is None:
             sys.modules.pop("ha_client", None)
         else:
@@ -1782,7 +1827,7 @@ def test_the_real_loop_raises_nothing_for_the_cordless_without_a_rollup() -> Non
 def test_unknown_registration_neither_clears_nor_raises_a_registration_alert() -> None:
     """The LAN probe alone cannot say the cordless can ring again: while the
     rollup is unusable an outstanding registration alert is held."""
-    def probe(ip, pw, pin, cordless_ext=""):
+    def probe(ip, pw, pin, cordless_ext="", **_kw):
         return dict(_HEALTHY_SNAP)
 
     def drive(cycles):
@@ -1814,7 +1859,7 @@ def test_a_blind_cycle_neither_unlocks_a_false_all_clear_nor_counts_toward_an_al
     env = {"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"}
     calls = {"n": 0}
 
-    def probe(ip, pw, pin, cordless_ext=""):
+    def probe(ip, pw, pin, cordless_ext="", **_kw):
         c = calls["n"]
         calls["n"] += 1
         return {"reachable": False, "api_ok": False} if c == 4 else dict(_HEALTHY_SNAP)
@@ -1970,7 +2015,7 @@ def test_only_a_registration_loss_skips_the_two_cycle_gate() -> None:
     def flaky(bad):
         calls = {"n": 0}
 
-        def probe(ip, pw, pin, cordless_ext=""):
+        def probe(ip, pw, pin, cordless_ext="", **_kw):
             c = calls["n"]
             calls["n"] += 1
             return {"reachable": False, "api_ok": False} if c in bad else dict(_HEALTHY_SNAP)
@@ -2116,7 +2161,7 @@ def _phased_cordless(phases, interval=200, period=None, cycles=None):
                 "never_registered_exts": [],
                 "other_rtt_ms": {} if down else {"19": 9.1}}
 
-    def probe(ip, pw, pin, cordless_ext=""):
+    def probe(ip, pw, pin, cordless_ext="", **_kw):
         p = phase()
         if p == "unreach":
             return {"reachable": False, "api_ok": False}
@@ -2229,7 +2274,7 @@ def test_an_open_cordless_alert_is_not_cleared_while_the_rollup_has_it_unregiste
     that shows it registered."""
     calls = {"n": 0}
 
-    def probe(ip, pw, pin, cordless_ext=""):
+    def probe(ip, pw, pin, cordless_ext="", **_kw):
         c = calls["n"]
         calls["n"] += 1
         return {"reachable": False, "api_ok": False} if c in (10, 11) else dict(_HEALTHY_SNAP)
@@ -3106,7 +3151,8 @@ def test_a_poor_call_alert_that_lapses_after_a_restart_says_it_lapsed() -> None:
             newer = newer_at is not None and now >= clk1.start_wall + newer_at
             end = clk1.start_wall + newer_at if newer else stop
             return {**_HEALTHY_SNAP, "last_mos": 4.4 if newer else 2.2,
-                    "last_mos_age_s": int(now - end), "last_mos_ledger_tx": "impaired"}
+                    "last_mos_age_s": int(now - end), "last_mos_end_ts": end,
+                    "last_mos_ledger_tx": "impaired"}
         env = {"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"}
         tl1, tl2 = [], []
         clk = clk1
@@ -3121,8 +3167,8 @@ def test_a_poor_call_alert_that_lapses_after_a_restart_says_it_lapsed() -> None:
     first, saved, second, stop = lives()
     check("lapse: precondition — run 1 raises the poor-call 'degraded' and leaves it out",
           first == [(3, _CL_DEG)])
-    check(f"lapse: the call it rests on is saved with it ({saved})",
-          isinstance(saved.get("call_end"), (int, float)) and abs(saved["call_end"] - stop) <= 1.5)
+    check(f"lapse: the call it rests on is saved with it, by its own end stamp ({saved})",
+          isinstance(saved.get("call_end"), (int, float)) and saved["call_end"] == stop)
     check(f"lapse: the restarted process's first read finds it aged out: 'alert lapsed', not "
           f"'recovered' ({second})", second == [(0, _CL_LAPSED)])
     _f, _s, second, _stop = lives(newer_at=1000)
@@ -3929,11 +3975,13 @@ def test_the_dial_plan_warning_is_logged_once_per_difference() -> None:
     check("warn: unknown first, then differs logs", warns(["unknown", "differs"]) == [False, True])
 
 
-def _drive_plan(tmp_path, answers, expected=_PLAN + "\n", password="x"):
+def _drive_plan(tmp_path, answers, expected=_PLAN + "\n", password="x", **kw):
     """_drive_cordless for len(answers) cycles, the handset's P290 answer on
     cycle c being answers[c] (raised when it is an exception), with no calls
-    on the handset. Returns (cordless publishes, notifications, the requests
-    the handset got, stdout)."""
+    on the handset. `expected` is _drive_cordless's expected_plan, and `kw`
+    the rest of its arguments (a clock, its interval, login_ok). Returns
+    (cordless publishes, notifications, the requests the handset got,
+    stdout)."""
     import contextlib
     import io
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -3948,8 +3996,13 @@ def _drive_plan(tmp_path, answers, expected=_PLAN + "\n", password="x"):
     with contextlib.redirect_stdout(out):
         cordless, notes, _rows, _cap = _drive_cordless(
             tmp_path, [], {}, cycles=len(answers), expected_plan=expected,
-            dial_plan=dial_plan, password=password, calls=calls)
+            dial_plan=dial_plan, password=password, calls=calls, **kw)
     return cordless, notes, calls, out.getvalue()
+
+
+def _p290_reads(calls):
+    """The cycles on which the handset was asked for P290."""
+    return [c for c, what in calls if what.startswith("/config_get")]
 
 
 def _plans(cordless):
@@ -3967,15 +4020,20 @@ def test_a_cordless_on_the_needed_plan_reads_matches(tmp_path) -> None:
     check("matches: the health is untouched",
           _health(cordless) == [("ok", [], True)] * 3 and notes == [])
     reads = [(c, what) for c, what in calls if what.startswith("/config_get")]
-    check("matches: one login per poll, and the P290 read on that poll's session",
-          [c for c, what in calls if what == "login"] == [0, 1, 2]
-          and reads == [(c, "/config_get?pvalues=290&update_session=false") for c in range(3)])
+    check("matches: one login per poll, and the P290 read on the first poll's own session "
+          f"({reads})", [c for c, what in calls if what == "login"] == [0, 1, 2]
+          and [what for c, what in calls if c == 0][:2]
+          == ["login", "/config_get?pvalues=290&update_session=false"])
+    check("matches: ...whose 'matches' the next two polls reuse, inside the hour",
+          reads == [(0, "/config_get?pvalues=290&update_session=false")])
 
 
 def test_a_cordless_on_another_plan_reads_differs_and_is_logged_once(tmp_path) -> None:
     good, _n, _c, _o = _drive_plan(tmp_path / "needed", [_p290(_PLAN)] * 4)
-    cordless, notes, _calls, out = _drive_plan(tmp_path / "factory", [_p290(_FACTORY)] * 4)
+    cordless, notes, calls, out = _drive_plan(tmp_path / "factory", [_p290(_FACTORY)] * 4)
     check("differs: published on every cycle", _plans(cordless) == ["differs"] * 4)
+    check(f"differs: read again on every poll, never reused ({_p290_reads(calls)})",
+          _p290_reads(calls) == [0, 1, 2, 3])
     check(f"differs: one warning for four polls ({out.count(_DIAL_WARNING)})",
           out.count(_DIAL_WARNING) == 1)
     check("differs: it says what it costs and where to look",
@@ -3987,9 +4045,12 @@ def test_a_cordless_on_another_plan_reads_differs_and_is_logged_once(tmp_path) -
 
 
 def test_the_warning_comes_back_only_after_the_plan_matched(tmp_path) -> None:
+    """An hour a poll, so every poll reads P290 (a 'matches' is reused only
+    inside the hour)."""
     f, m = _p290(_FACTORY), _p290(_PLAN)
-    cordless, notes, _calls, out = _drive_plan(
-        tmp_path, [f, None, RuntimeError("reset"), f, m, f, f])
+    cordless, notes, calls, out = _drive_plan(
+        tmp_path, [f, None, RuntimeError("reset"), f, m, f, f], clock=_Clock(), interval=3600)
+    check("again: precondition — every poll read P290", _p290_reads(calls) == list(range(7)))
     check("again: the verdicts",
           _plans(cordless) == ["differs", "unknown", "unknown", "differs", "matches",
                                "differs", "differs"])
@@ -4059,8 +4120,11 @@ def test_the_sensor_carries_the_verdict_and_nothing_else_new(tmp_path) -> None:
 
 def test_the_p290_read_goes_through_the_polls_own_session(monkeypatch, tmp_path) -> None:
     """Through the real _WP and its request layer: one /access and one
-    /dologin per poll, then the reads, the P290 read last, on the same sid and
-    cookie, with the Referer and Origin the handset requires."""
+    /dologin per poll, then the reads, the P290 read first, on the same sid and
+    cookie, with the Referer and Origin the handset requires. First, so a slow
+    P290 read (up to the session's 6 s timeout) is over before the RTP read
+    and the newest call's age: it cannot sit between that age and anything
+    the loop does with it."""
     sent: list = []
 
     class FakeResp:
@@ -4111,17 +4175,255 @@ def test_the_p290_read_goes_through_the_polls_own_session(monkeypatch, tmp_path)
     check("session: the handset's plan matches", snap.get("dial_plan") == "matches")
     check("session: one login",
           paths.count("/cgi-bin/access") == 1 and paths.count("/cgi-bin/dologin") == 1)
-    check(f"session: the P290 read last, once, on the login's sid ({paths})",
-          [p for p in paths if p.startswith("/cgi-bin/config_get")]
-          == ["/cgi-bin/config_get?pvalues=290&update_session=false&sid=S1"]
-          and paths[-1].startswith("/cgi-bin/config_get"))
-    method, _p, headers = sent[-1]
+    plan_read = "/cgi-bin/config_get?pvalues=290&update_session=false&sid=S1"
+    check(f"session: the P290 read once, on the login's sid ({paths})",
+          [p for p in paths if p.startswith("/cgi-bin/config_get")] == [plan_read])
+    rtp_read = [i for i, p in enumerate(paths) if p.startswith("/cgi-bin/api-get_rtp_status")]
+    check(f"session: ...first after the login, before the battery, Wi-Fi and RTP reads ({paths})",
+          paths.index(plan_read) == paths.index("/cgi-bin/dologin") + 1
+          and rtp_read and paths.index(plan_read) < rtp_read[0]
+          and all(p.startswith("/cgi-bin/api-") for p in paths[paths.index(plan_read) + 1:]))
+    method, _p, headers = sent[paths.index(plan_read)]
     check("session: a GET with the Referer, Origin and cookie the handset requires",
           method == "GET" and headers.get("Referer") == "https://192.0.2.1/"
           and headers.get("Origin") == "https://192.0.2.1"
           and headers.get("Cookie") == "session=abc")
     check("session: the plan text is not kept in the snapshot",
           all(v != _PLAN for v in snap.values()))
+
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.0 review: a lapse is told from a recovery by the newest call's own end
+# stamp, and the P290 read is throttled. run() rebuilt the call's end as
+# time.time() - last_mos_age_s, a second clock read taken after the probe; a
+# P290 read after the age, or a slow Home Assistant publish, moved that end
+# more than a second later than the same call's end on the cycle before, and
+# a poor call that merely aged out was reported as "recovered".
+# --------------------------------------------------------------------------- #
+def _poor_call_lapse(tmp_path, took=None, expected=None, answer=None, newer=False, cycles=3):
+    """A corroborated poor call through the real loop (_drive_cordless) on a
+    _Clock, 30 s a cycle. The handset's record says it ended 850 s before the
+    first read (stopTimeSecond, a whole second, as the handset gives it), so
+    cycles 0 and 1 read it inside mos_window (900 s) and raise 'degraded',
+    and cycle 2 reads it 910 s old: nothing new was measured, so that clear
+    is a lapse. With `newer`, a good call that ended 10 s before cycle 2 is on
+    the handset from cycle 2, and that clear is a recovery. `took` and
+    `expected` are _drive_cordless's, and `answer` the handset's P290 answer
+    on every cycle. Returns (cordless publishes, notification titles, the
+    handset's requests, the poor call's end stamp, the alert-latch file)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    clk = _Clock()
+    stop = int(clk.start_wall) - 850
+    good = stop + 900
+    legs = [_live_leg(stop - 1, loss_tx_pct=2.5)] + ([_live_leg(good - 1)] if newer else [])
+
+    def records(c):
+        recs = {"record0": _handset(stop, "2.2")}
+        if newer and c >= 2:
+            recs["record1"] = _handset(good, "4.4")
+        return recs
+    calls: list = []
+    cordless, notes, _rows, _cap = _drive_cordless(
+        tmp_path, legs, records, cycles=cycles, clock=clk, took=took, expected_plan=expected,
+        dial_plan=(lambda _c: answer) if answer is not None else None, calls=calls)
+    return cordless, [t for t, _m in notes], calls, stop, tmp_path / "devhealth-alerts.json"
+
+
+def test_a_poor_call_that_ages_out_is_a_lapse_however_slow_the_p290_read(tmp_path) -> None:
+    """The handset's plan differs, so P290 is read on every poll, and on the
+    clearing cycle the read takes longer than on the cycle before."""
+    plan = _PLAN + "\n"
+    cordless, titles, calls, _stop, _latch = _poor_call_lapse(
+        tmp_path / "fast", expected=plan, answer=_p290(_FACTORY))
+    check(f"P290 slow: precondition — with every read as fast, the alert lapses ({titles})",
+          titles == [_CL_DEG, _CL_LAPSED])
+    check("P290 slow: precondition — the poor call is published on the alert's cycles, "
+          "then ages out", [st for st, _a in cordless] == ["degraded", "degraded", "ok"])
+    for slow in (1.5, 2.5, 6.0):
+        cordless, titles, calls, _stop, _latch = _poor_call_lapse(
+            tmp_path / f"slow-{slow}", expected=plan, answer=_p290(_FACTORY),
+            took=lambda c, what, s=slow: s if c == 2 and what.startswith("/config_get") else 0)
+        check(f"P290 slow ({slow} s): precondition — read on the clearing cycle",
+              _p290_reads(calls) == [0, 1, 2])
+        check(f"P290 slow ({slow} s): the clear is still 'alert lapsed', not 'recovered' "
+              f"({titles})", titles == [_CL_DEG, _CL_LAPSED])
+    cordless, titles, _calls, _stop, _latch = _poor_call_lapse(
+        tmp_path / "newer", expected=plan, answer=_p290(_FACTORY), newer=True,
+        took=lambda c, what: 6.0 if c == 2 and what.startswith("/config_get") else 0)
+    check(f"P290 slow: control — a newer good call is still a recovery ({titles})",
+          titles == [_CL_DEG, _CL_OK])
+
+
+def test_a_poor_call_that_ages_out_is_a_lapse_however_slow_the_publish(tmp_path) -> None:
+    """No plan file, so P290 is never read; the cordless's Home Assistant
+    publish, which comes before the alert state machine, is the slow step."""
+    def slow_publish(s):
+        return lambda c, what: s if c == 2 and what == "sensor.switchboard_cordless_health" else 0
+    for slow in (1.5, 2.5, 10.0):
+        cordless, titles, calls, _stop, _latch = _poor_call_lapse(
+            tmp_path / f"slow-{slow}", took=slow_publish(slow))
+        check(f"publish slow ({slow} s): precondition — no P290 read",
+              _p290_reads(calls) == [])
+        check(f"publish slow ({slow} s): the clear is still 'alert lapsed' ({titles})",
+              titles == [_CL_DEG, _CL_LAPSED])
+    _c, titles, _calls, _stop, _latch = _poor_call_lapse(
+        tmp_path / "newer", took=slow_publish(10.0), newer=True)
+    check(f"publish slow: control — a newer good call is still a recovery ({titles})",
+          titles == [_CL_DEG, _CL_OK])
+
+
+def test_the_alert_rests_on_the_calls_own_end_stamp_which_is_never_published(tmp_path) -> None:
+    cordless, titles, _calls, stop, latch = _poor_call_lapse(
+        tmp_path, cycles=2, took=lambda c, what: 3.0 if what == "sensor.switchboard_cordless_health" else 0)
+    check(f"end stamp: precondition — the alert is out ({titles})", titles == [_CL_DEG])
+    saved = _saved(latch)["cordless"]
+    check(f"end stamp: the latch keeps the handset's own stamp for the call ({saved}, {stop})",
+          saved.get("call_end") == float(stop))
+    check("end stamp: last_mos_age_s is still published, as before",
+          [a.get("last_mos_age_s") for _st, a in cordless] == [850, 883])
+    check("end stamp: the stamp itself is not published",
+          not any("last_mos_end_ts" in a for _st, a in cordless))
+
+
+def test_the_snapshot_carries_the_newest_calls_end_beside_its_age(monkeypatch, tmp_path) -> None:
+    """probe_cordless gives last_mos_end_ts, the newest call's stopTimeSecond,
+    exactly when it gives that call's age."""
+    handset = {"records": {}}
+
+    class _WP:
+        def __init__(self, *a, **k):
+            pass
+
+        def login(self):
+            return True
+
+        def get(self, path):
+            if path.startswith("/api-get_rtp_status"):
+                return {"rtpStatus": handset["records"]}
+            return None
+    led = tmp_path / "callqos.jsonl"
+    stop = int(time.time()) - 200
+    led.write_text("".join(json.dumps(lg) + "\n" for lg in (_live_leg(stop - 1), _live_leg(30))))
+    monkeypatch.setattr(dh, "_WP", _WP)
+    monkeypatch.setattr(dh, "_tcp_open", lambda ip, port, timeout=3.0: True)
+    monkeypatch.setenv("SWITCHBOARD_CALLQOS", str(led))
+    monkeypatch.setenv("SWITCHBOARD_DEVICE_DIALPLAN", str(tmp_path / "no-plan.txt"))
+    handset["records"] = {"r": _handset(stop, "4.4")}
+    before = time.time()
+    snap = dh.probe_cordless("192.0.2.1", "x")
+    after = time.time()
+    check(f"snapshot: the call's end, as the handset stamped it ({snap.get('last_mos_end_ts')})",
+          snap.get("last_mos_end_ts") == float(stop)
+          and isinstance(snap.get("last_mos_end_ts"), float))
+    check("snapshot: ...beside its age",
+          int(before - stop) <= snap.get("last_mos_age_s", -1) <= int(after - stop))
+    handset["records"] = {}
+    snap = dh.probe_cordless("192.0.2.1", "x")
+    check("snapshot: no call yet — neither",
+          "last_mos_end_ts" not in snap and "last_mos_age_s" not in snap)
+    handset["records"] = {"r": {"moscq": "4.4"}}
+    snap = dh.probe_cordless("192.0.2.1", "x")
+    check("snapshot: a call with no stop time — its score, and neither",
+          snap.get("last_mos") == 4.4 and "last_mos_end_ts" not in snap
+          and "last_mos_age_s" not in snap)
+
+
+def test_the_dial_plan_cache_holds_only_a_matches_read_and_only_for_an_hour(tmp_path) -> None:
+    p = tmp_path / "device-dialplan.txt"
+    p.write_text(_PLAN + "\n")
+    cdp, st = dh.cordless_dial_plan, {}
+    check("cache: an hour", dh.DIAL_PLAN_REREAD_S == 3600)
+    wp = _PlanSession(_p290(_PLAN))
+    check("cache: the first call reads", cdp(wp, str(p), st, now=100.0) == "matches"
+          and len(wp.paths) == 1)
+    check(f"cache: ...and keeps the plan it compared and when ({st})",
+          st == {"expected": dh.normalize_dial_plan(_PLAN), "at": 100.0})
+    check("cache: reused just inside the hour, the handset not asked",
+          cdp(wp, str(p), st, now=100.0 + 3599.9) == "matches" and len(wp.paths) == 1
+          and st["at"] == 100.0)
+    check("cache: read again at the hour", cdp(wp, str(p), st, now=3700.0) == "matches"
+          and len(wp.paths) == 2 and st["at"] == 3700.0)
+    p.write_text(_PLAN.replace(" ", "") + "\n")
+    check("cache: whitespace alone in the plan file is the same plan",
+          cdp(wp, str(p), st, now=3701.0) == "matches" and len(wp.paths) == 2)
+    p.write_text(_FACTORY + "\n")
+    check("cache: another plan in the file is read at once, and what differs is not kept",
+          cdp(wp, str(p), st, now=3702.0) == "differs" and len(wp.paths) == 3 and st == {})
+    p.write_text(_PLAN + "\n")
+    check("cache: a failed read is unknown and keeps nothing",
+          cdp(_PlanSession(OSError("reset")), str(p), st, now=3703.0) == "unknown" and st == {})
+    st.update(expected=dh.normalize_dial_plan(_PLAN), at=3704.0)
+    wp = _PlanSession(_p290(_PLAN))
+    check("cache: no plan file is unknown, the handset not asked, the cache emptied",
+          cdp(wp, str(tmp_path / "none.txt"), st, now=3705.0) == "unknown"
+          and wp.paths == [] and st == {})
+    wp = _PlanSession(_p290(_PLAN))
+    check("cache: without one, every call reads",
+          [cdp(wp, str(p)) for _i in range(3)] == ["matches"] * 3 and len(wp.paths) == 3)
+
+
+def test_a_matching_dial_plan_is_reused_for_an_hour_then_read_again(tmp_path) -> None:
+    """At the default 120 s a poll, a handset that matches is asked for P290
+    once an hour, not on every poll."""
+    m, f = _p290(_PLAN), _p290(_FACTORY)
+    cordless, notes, calls, out = _drive_plan(tmp_path / "steady", [m] * 32,
+                                              clock=_Clock(), interval=120)
+    check("hourly: matches on every poll", _plans(cordless) == ["matches"] * 32)
+    check("hourly: a login on every poll",
+          [c for c, what in calls if what == "login"] == list(range(32)))
+    check(f"hourly: P290 read at the start and again 3600 s later ({_p290_reads(calls)})",
+          _p290_reads(calls) == [0, 30])
+    check("hourly: no warning, health untouched",
+          "WARNING" not in out and notes == [] and _health(cordless) == [("ok", [], True)] * 32)
+    # The handset's plan is changed after it matched: the hourly read finds it.
+    cordless, notes, calls, out = _drive_plan(tmp_path / "changed", [m, f, f, f, f],
+                                              clock=_Clock(), interval=1200)
+    check("hourly: a plan changed on the handset reads matches until the hourly read",
+          _plans(cordless) == ["matches", "matches", "matches", "differs", "differs"])
+    check(f"hourly: ...read at 0 s and 3600 s, then every poll while it differs "
+          f"({_p290_reads(calls)})", _p290_reads(calls) == [0, 3, 4])
+    check(f"hourly: ...and warned once ({out.count(_DIAL_WARNING)})",
+          out.count(_DIAL_WARNING) == 1 and notes == [])
+
+
+def test_the_dial_plan_is_read_again_at_once_when_the_needed_plan_changes(tmp_path) -> None:
+    spaced = _PLAN.replace(" | ", "|\n")             # the same plan, other whitespace
+    other = _PLAN.replace("| 80 ", "| 80 | 81 ")    # another numbering's plan
+    check("plan change: precondition — the same plan, and another",
+          dh.normalize_dial_plan(spaced) == dh.normalize_dial_plan(_PLAN)
+          and dh.normalize_dial_plan(other) != dh.normalize_dial_plan(_PLAN))
+    plans = [_PLAN, _PLAN, spaced, other, other]
+    cordless, notes, calls, out = _drive_plan(
+        tmp_path, [_p290(_PLAN)] * 5, expected=lambda c: plans[c] + "\n",
+        clock=_Clock(), interval=120)
+    check("plan change: the handset keeps the old plan, which no longer matches",
+          _plans(cordless) == ["matches", "matches", "matches", "differs", "differs"])
+    check(f"plan change: whitespace alone is no change; another plan is read at once "
+          f"({_p290_reads(calls)})", _p290_reads(calls) == [0, 3, 4])
+    check("plan change: one warning", out.count(_DIAL_WARNING) == 1 and notes == [])
+
+
+def test_a_dial_plan_that_did_not_match_is_read_again_on_the_next_poll(tmp_path) -> None:
+    m = _p290(_PLAN)
+    cordless, _n, calls, out = _drive_plan(tmp_path / "unknown", [None, RuntimeError("reset"), m, m],
+                                           clock=_Clock(), interval=120)
+    check("not matched: no answer and an error are read again on the next poll",
+          _plans(cordless) == ["unknown", "unknown", "matches", "matches"]
+          and _p290_reads(calls) == [0, 1, 2])
+    cordless, _n, calls, out = _drive_plan(tmp_path / "failed", [m, m, RuntimeError("reset"), m, m],
+                                           clock=_Clock(), interval=1800)
+    check(f"not matched: a failed hourly read is 'unknown', not the old 'matches', and is "
+          f"read again on the next poll ({_plans(cordless)}, {_p290_reads(calls)})",
+          _plans(cordless) == ["matches", "matches", "unknown", "matches", "matches"]
+          and _p290_reads(calls) == [0, 2, 3])
+    cordless, _n, calls, out = _drive_plan(tmp_path / "login", [m] * 4, clock=_Clock(),
+                                           interval=120, login_ok=lambda c: c != 1)
+    check(f"not matched: after a poll that could not log in, the next login reads P290 "
+          f"({_plans(cordless)}, {_p290_reads(calls)})",
+          _plans(cordless) == ["matches", "unknown", "matches", "matches"]
+          and _p290_reads(calls) == [0, 2])
+    check("not matched: no warning from any of it", "WARNING" not in out)
 
 
 if __name__ == "__main__":

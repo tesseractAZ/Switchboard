@@ -12,7 +12,10 @@ Resolution order:
      number words is read.
   2. A room name / synonym, scored by token-overlap AND fuzzy ratio (max of the
      two), so filler ("uh, the living room please") and light misrecognition
-     ("kitchin" -> Kitchen) still resolve.
+     ("kitchin" -> Kitchen) still resolve. A transcript made only of number
+     words that names no room is not scored against names at all ("Seventy."
+     never fuzzes into "Basement"), unless every word said is a word of one
+     room's name or synonym ("two" for a room called "Bedroom Two").
 
 Anti-misroute: if the top two candidates are within `margin` of each other and
 both clear `threshold`, the result is AMBIGUOUS and we return None so the
@@ -64,11 +67,41 @@ _GLUED_TENS = re.compile(
     r"(one|two|three|four|five|six|seven|eight|nine|[1-9])")
 
 
+# Sentence and clause punctuation (and an ellipsis) between two number words is
+# a break: a tens word never takes a unit across it, so "Seventy. Seven one." is
+# 70, then 7 1, never 77 then 1. A hyphen joins like a space ("seventy-one"); so
+# do the Unicode dashes U+2010..U+2015 and the minus sign U+2212, which the
+# catch-all substitution below turns into spaces with every other character.
+_BREAK = "."
+_CLAUSE_PUNCT = re.compile(r"[.,?!;:\u2026]+")
+
+
 def normalize(text: str) -> list[str]:
     """Lowercase, drop punctuation, split, and remove filler words."""
     text = (text or "").lower()
     text = re.sub(r"[^a-z0-9 ]+", " ", text)
     return [t for t in text.split() if t and t not in FILLER]
+
+
+def _number_tokens(text: str) -> list[str]:
+    """normalize() for the number path: the same words, with a _BREAK token
+    where sentence or clause punctuation stood between two of them.
+
+    "Seventy. Seven one." -> ["seventy", ".", "seven", "one", "."]
+    "Seventy-one, please." -> ["seventy", "one", "."]
+    Filler words go as in normalize(), and adjacent breaks collapse into one
+    ("Seventy, uh, one" -> ["seventy", ".", "one"])."""
+    text = (text or "").lower()
+    text = _CLAUSE_PUNCT.sub(f" {_BREAK} ", text)
+    text = re.sub(r"[^a-z0-9. ]+", " ", text)  # every "." left is a break
+    out: list[str] = []
+    for tok in text.split():
+        if tok == _BREAK:
+            if out and out[-1] != _BREAK:
+                out.append(_BREAK)
+        elif tok not in FILLER:
+            out.append(tok)
+    return out
 
 
 def _unit(tok: str) -> str | None:
@@ -99,19 +132,26 @@ def _number_runs(toks: list[str]) -> list[list[str]]:
     """Split the tokens into runs of consecutive number tokens, each run a list
     of digit groups in spoken order. A non-number word ends a run and is never
     part of one (FILLER words are already gone, so "seventy uh one" is one run).
-    A tens word folds in the unit that directly follows it:
+    A tens word folds in the unit that directly follows it, unless a _BREAK
+    (sentence or clause punctuation, from _number_tokens) stands between them.
+    A break does not end a run, so digits said one by one still join across a
+    comma ("One, four." -> 14):
 
-      "seventy one"      -> [["71"]]
-      "seven one"        -> [["7", "1"]]
-      "one twenty"       -> [["1", "20"]]
-      "seventy kitchen"  -> [["70"]]          (the name word stays a word)
-      "eleven or twelve" -> [["11"], ["12"]]
+      "seventy one"        -> [["71"]]
+      "seven one"          -> [["7", "1"]]
+      "one twenty"         -> [["1", "20"]]
+      "seventy kitchen"    -> [["70"]]          (the name word stays a word)
+      "eleven or twelve"   -> [["11"], ["12"]]
+      "seventy . seven one" -> [["70", "7", "1"]] (no fold across the break)
     """
     runs: list[list[str]] = []
     cur: list[str] = []
     i = 0
     while i < len(toks):
         tok = toks[i]
+        if tok == _BREAK:
+            i += 1
+            continue
         group = _number_group(tok)
         if group is None:
             if cur:
@@ -131,34 +171,72 @@ def _number_runs(toks: list[str]) -> list[list[str]]:
     return runs
 
 
+def _run_readings(run: list[str]) -> list[str]:
+    """The numbers one run of number words can be read as, in the order they
+    are tried: the whole run joined, then, left to right, each multi-digit group
+    on its own and each stretch of digits said one by one, joined (followed by
+    those digits on their own).
+
+      ["7", "1"]       -> ["71", "7", "1"]
+      ["1", "20"]      -> ["120", "1", "20"]
+      ["72", "76"]     -> ["7276", "72", "76"]
+      ["7", "1", "73"] -> ["7173", "71", "7", "1", "73"]
+    """
+    out = ["".join(run)]
+    i = 0
+    while i < len(run):
+        if len(run[i]) > 1:
+            out.append(run[i])
+            i += 1
+            continue
+        j = i
+        while j < len(run) and len(run[j]) == 1:
+            j += 1
+        if j - i > 1:
+            out.append("".join(run[i:j]))
+        out += run[i:j]
+        i = j
+    return list(dict.fromkeys(out))  # drop repeats, keep the order
+
+
 def _spoken_ext(toks: list[str], valid: set[str]) -> str | None:
     """Pull an extension number out of the tokens, if one was clearly spoken.
 
+    ``toks`` comes from _number_tokens (or normalize, which has no breaks).
     Candidates are tried in this order, and the first that is a configured
     extension wins (so a number that is not a real room never routes):
 
-      1. each whole run of number words, its groups joined in spoken order:
-         "seven one" -> 71, "one zero one" -> 101, "seventy one" -> 71,
-         "one twenty" -> 120 (a digit then a tens word reads as a 3-digit
-         number, the way room numbers are said);
-      2. each group on its own, in spoken order: "fourteen", "76", "twenty",
-         "seventy one" (one group, so never 70 or 1 on their own);
-      3. the first two lone digits anywhere in the utterance, joined:
+      1. run by run, in spoken order (see _run_readings):
+         a. the whole run, its groups joined in spoken order: "seven one" ->
+            71, "one zero one" -> 101, "seventy one" -> 71, "one twenty" ->
+            120 (a digit then a tens word reads as a 3-digit number, the way
+            room numbers are said);
+         b. then each number inside it, left to right: a group on its own
+            ("fourteen", "76", "twenty", "seventy one" -- one group, so never
+            70 or 1 on their own), or a stretch of digits said one by one
+            ("seven one" in "seven one seventy three" -> 71);
+      2. last, the first two lone digits anywhere in the utterance, joined:
          "seven ... one" -> 71.
 
     So "one twenty" reaches 120 when 120 is a room, and otherwise falls back to
-    its single groups (20 when 20 is a room). The order is fixed, so when two
-    spoken numbers are both rooms ("eleven fourteen") the first one said wins."""
+    its single groups (20 when 20 is a room). Every reading of a run is tried
+    before any reading of the next run, so when two spoken numbers are both
+    rooms ("eleven fourteen", "Eleven, eleven. Or twelve.") the first one said
+    wins."""
     runs = _number_runs(toks)
-    groups = [g for run in runs for g in run]
-    singles = [g for g in groups if len(g) == 1]
-    ordered = ["".join(run) for run in runs] + groups
-    if len(singles) >= 2:  # "one one" / "1 4" -> "11" / "14"
+    ordered = [c for run in runs for c in _run_readings(run)]
+    singles = [g for run in runs for g in run if len(g) == 1]
+    if len(singles) >= 2:  # "seven ... one" -> "71"
         ordered.append(singles[0] + singles[1])
     for c in ordered:
         if c in valid:
             return c
     return None
+
+
+def _all_number_words(toks: list[str]) -> bool:
+    """True when every token (filler already dropped) stands for a number."""
+    return bool(toks) and all(_number_group(t) is not None for t in toks)
 
 
 def _candidate_phrases(rooms: list[dict], synonyms: dict | None) -> dict[str, list[list[str]]]:
@@ -292,16 +370,25 @@ def match(transcript: str, rooms: list[dict], synonyms: dict | None = None,
     valid = {str(r.get("ext", "")).strip() for r in rooms if str(r.get("ext", "")).strip()}
     toks = normalize(transcript)
 
-    ext = _spoken_ext(toks, valid)
+    ext = _spoken_ext(_number_tokens(transcript), valid)
     if ext:
         return ext, 1.0, "number"
     if not toks:
         return None, 0.0, "empty"
 
+    candidates = _candidate_phrases(rooms, synonyms)
+    # Only number words, and they name no room: the caller said a number, so do
+    # not fuzz it into a name ("Seventy." -> "Basement", "forty" -> "Foyer").
+    # A room whose name or synonym holds every word said still gets scored, so
+    # "two" can reach "Bedroom Two" and "twelve" a room called "Twelve".
+    if _all_number_words(toks) and not any(
+            set(toks) <= set(p) for phrases in candidates.values() for p in phrases):
+        return None, 0.0, "nomatch"
+
     spoken = " ".join(toks)
     scored = sorted(
         ((ext, max((_score(toks, spoken, p) for p in phrases), default=0.0))
-         for ext, phrases in _candidate_phrases(rooms, synonyms).items()),
+         for ext, phrases in candidates.items()),
         key=lambda kv: kv[1], reverse=True,
     )
     if not scored or scored[0][1] < threshold:

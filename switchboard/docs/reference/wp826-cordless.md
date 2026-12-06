@@ -60,9 +60,13 @@ in its web UI:
 - **Key as Send**: `#`;
 - **No Key Entry Timeout**: 4 s.
 
-On every cordless poll that logs in (it needs `cordless_password`) while
-`/run/switchboard/device-dialplan.txt` holds a plan, the device-health monitor
-reads `P290` and compares it, ignoring whitespace, with that plan.
+While `/run/switchboard/device-dialplan.txt` holds a plan, the device-health
+monitor reads `P290` on a cordless poll's own login (it needs
+`cordless_password`) and compares it, ignoring whitespace, with that plan. A
+`matches` is reused by the polls that follow and read again after an hour, or
+on the next poll once that plan changes, so a plan changed on the handset
+after it matched shows within the hour. Anything else (`differs`, `unknown`,
+or a poll that could not log in) is read again on the next poll.
 `sensor.switchboard_cordless_health` carries the result as `dial_plan`:
 `matches`, `differs`, or `unknown` when there is no reading (no login, a failed
 read, or no plan file). The
