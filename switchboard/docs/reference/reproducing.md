@@ -52,10 +52,12 @@ your LAN — swapping the Home Assistant host does **not** touch them, so their
 settings survive. You only need to reconfigure them if you replace *those*
 devices, in which case:
 
-- **GXW** — re-apply Profile-1 and the per-port SIP credentials via the SSH shell
-  ([Configuring the gateway from the CLI](gxw4216-gateway.md#73-configuring-the-gateway-from-the-cli-reliable-path)); the reference
-  dial plan and `P85 = 3` send delay are in [Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay).
-- **WP826** — re-register it as its extension and, for the phonebook / distinctive
+- **GXW** — re-apply Profile-1 and the per-port SIP credentials in its web UI,
+  and read them back after a reboot (a write from the SSH shell has been seen not
+  to take effect: [P-codes and the SSH shell](gxw4216-gateway.md#73-p-codes-and-the-ssh-shell)); the reference
+  dial plan and `P85 = 4` send delay are in [Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay).
+- **WP826** — re-register it as its extension on Account 1, set its dial plan
+  ([Dial plan](wp826-cordless.md#dial-plan)) and, for the phonebook / distinctive
   ring / ringtone / speed-dial extras, re-run the tools in
   [`tools/`](../../../tools/) (`wp826.mjs`, `wp826-pcodes.md`).
 

@@ -1,7 +1,75 @@
 # Changelog
 
-Recent releases. Releases up to 0.118.0 are in the
+Recent releases. Releases up to 0.119.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.0
+
+**Rooms and feature codes can ring on their last digit: the add-on prints the
+dial plan the gateway and the cordless need, and the reference numbering has no
+number that begins a longer one.**
+
+- **Why every number waited.** A Grandstream device (the GXW gateway, the WP826
+  cordless) sends the dialled digits as soon as they fully match a dial-plan
+  entry that no other entry could still extend. A number that could still grow
+  waits for the No Key Entry Timeout (4 s by default) or `#`, which a rotary
+  phone cannot dial. Both reference devices were running Grandstream's factory
+  plan, `{ x+ | \+x+ | *x+ | *xx*x+ }`, whose `x+` can always take another
+  digit, so every number waited for the timer. A dial plan and a 3-second
+  timeout written earlier from the gateway's SSH shell were not in effect.
+- **The add-on prints the plan its numbering needs.** At start it logs a
+  `device dial plan` line for the gateway (Profile 1 Dial Plan, `P4200`) and
+  the cordless (Account 1 Dial Plan, `P290`), and writes the same plan to
+  `/run/switchboard/device-dialplan.txt`. The plan lists exactly what the
+  dialplan answers: `0`, every room, every feature code in use, `911` and
+  `933`, and with the trunk on the outside numbers (`1[2-9]xx[2-9]xxxxxx` in
+  direct-dial mode, the prefix followed by `x+` in prefix mode). In direct-dial
+  mode one more entry, a 10-digit number beginning with a digit nothing else
+  uses, lets a number dialled without the `1` still reach the "needs a one in
+  front" prompt. A WARNING names every room or code that waits because a longer
+  number begins with it, and a plan longer than the 1,024 characters the
+  cordless's setting holds. The plan follows the options: a change to the
+  rooms, the codes or the trunk changes it. The Asterisk dialplan generated for
+  the same options is unchanged apart from comments.
+- **The cordless check compares its dial plan.** On each poll that logs in
+  while that file holds a plan, the device-health monitor reads the handset's
+  `P290` and compares it with the plan, ignoring whitespace. `sensor.switchboard_cordless_health` gains a
+  `dial_plan` attribute: `matches`, `differs` or `unknown`. The first `differs`
+  logs one WARNING, logged again only after a `matches`. It never changes the
+  health level and raises no alert.
+- **New reference numbering and defaults.** The reference home moves to numbers
+  that nothing longer begins with: rooms `71`–`78` on the gateway's eight
+  ports, the cordless on `79`, a softphone on `80`, and the feature codes clock
+  `31`, wake-up `32`, lights `33`, page `34`, status `35`, announce `36` and
+  voice assistant `37` (still off by default). `0`, `411`, `911` and `933` are
+  unchanged. The option defaults follow: `clock_ext` to `assistant_ext` are
+  `31`–`37` (were `41`–`47`), `gateway_ports` is `71`–`78` (was `11`–`18`) and
+  `cordless_ext` is `79` (was `19`). Values already stored in an install's
+  options are kept, so an existing install keeps its numbers. Under the old
+  numbering `41` (the start of `411`) and, with direct dial on, rooms `12`–`19`
+  (the start of `1` + an area code) still wait, and the start log names them.
+- **The operator and directory assistance understand spoken tens.**
+  "Seventy-one", "seventy one", "seventyone" and "extension seventy two" reach
+  rooms `71` and `72`, as "seven one" does, and "eighty" reaches `80`. A tens
+  word followed by a unit is one number, never 70 then 1. Extensions of three
+  to six digits said digit by digit ("one zero one") resolve too. A spoken
+  number that is not a room still never routes. When two spoken numbers are
+  both rooms, the first one said wins; the choice used to vary from run to run.
+  "Twenty one" with a room `20` and no room `21` used to connect `20`; it now
+  matches no number, and the room names decide.
+- **The dashboard's wake-up hint names the configured code.** The empty
+  wake-up list said "dial 42" whatever the options said. It now names the code
+  the dialplan answers (`wakeup_code` in `/api/status`), and no code when
+  wake-up calls are off or the code was refused at start.
+- **Documentation.** Feature-code tables, option defaults and examples use the
+  new numbering. The gateway page's dial-plan section explains why numbers
+  wait and gives the plan for the reference home and for prefix mode; the
+  reference No Key Entry Timeout is the factory 4 s. It no longer calls the
+  gateway's SSH shell authoritative: a `set` + `commit` from the shell has been
+  seen not to take effect, so settings are written in the web UI or through
+  the HTTP API and read back after a reboot. The cordless page has a Dial plan
+  section, `P290` is in the WP826 P-code reference, and troubleshooting has a
+  row for a room or code that rings seconds late.
 
 ## 0.129.0
 
@@ -374,50 +442,3 @@ documentation pass are corrected.**
   latch now carries the host boot, so an outage still on is announced again,
   card and push, on the second settled sample, and one already over posts no
   recovery.
-
-## 0.119.0
-
-**A phone-system outage reaches the phone, and its alerts name what is down.**
-
-- On 2026-11-12 the host moved to a new address at 18:28 MST (01:28 UTC on
-  11-13) and all nine phones were unregistered from 18:31. Every alert was a
-  silent notification card. The outage card counted "10 of 10", including
-  ext 20, which has never registered; the gateway alert said the GXW had
-  likely lost power; cordless health read `ok` throughout; and both
-  link-health rollups read `unknown`.
-- The fleet-outage alert and its recovery are also pushed to
-  `wakeup_push_target` ("phones down", "phones back"): ordinary pushes, not
-  critical ones, and not retried. The key is unchanged; its label is now
-  "Phone Push Target". `link_health_alerts: false` silences the push too.
-- The outage alert clears only once two fewer phones than its threshold are
-  down (3 of 9) on two consecutive samples, and the recovery names any still
-  down ("still down: ext 14"). It cleared on the first sample under the
-  threshold, so four ports dead and a fifth re-registering every 15 minutes
-  raised and cleared it four times in 100 minutes.
-- The outage latch is kept in `/data/state`, with whether the alert was
-  shown. A refused card counts as shown once its retry posts it. A restart
-  during an outage does not raise or push a shown alert again, and its
-  recovery still comes; one muted or lost unshown is raised after the
-  restart.
-- Extensions that have never registered no longer count toward the outage
-  threshold or appear in its text ("9 of 9"). `link_health` gains `expected`
-  and `never_registered_exts` attributes.
-- Cordless health reads the cordless's SIP registration off the link-health
-  rollup: unregistered on two consecutive rollup samples read after the 360 s
-  startup grace is `critical`, even with no IP to probe. A reboot inside one
-  sample, or a rollup that cannot say, raises no registration alert; the LAN
-  probe can still report a rebooting handset unreachable. The sensor gains
-  `sip_registered`. A cleared registration, reachability, battery or Wi-Fi
-  alert now reads as a recovery, not "alert lapsed". No cordless alert clears
-  while the newest sample shows the handset unregistered, and with nothing to
-  probe, such a cycle does not publish `ok` over the alert.
-- When every gateway port and the cordless drop together, the outage,
-  mass-drop and gateway alerts name the Switchboard host or the network
-  rather than the gateway. A port still up, a cordless already down before
-  the outage began (even one sample before), or a drop healed before the next
-  sample keeps the gateway wording.
-- `link_health` reads `unavailable` when no phone that should be up is
-  reachable, and `wired_link_health` when no gateway port is; `unknown` now
-  means only reachable but not yet measured. Units and `state_class` do not
-  change.
-- A failed push no longer names its target in the add-on log.

@@ -47,7 +47,7 @@ over SSH on port 2300, with a password:
 
 - **Room-to-room calling** between every analog phone in the house.
 - **A voice operator (dial `0`).** Say a room name ("Kitchen"), a spoken extension
-  ("one four"), or a feature: **"time"**, **"weather"**, **"wake me up"**,
+  ("seven four"), or a feature: **"time"**, **"weather"**, **"wake me up"**,
   **"lights"**, **"directory"**, **"page the house"**, **"announce"**. Recognition
   is **whisper.cpp** on the box. A confident room name beats the time, weather,
   directory, page and announce words; "wake me up" and "lights" are checked
@@ -55,18 +55,18 @@ over SSH on port 2300, with a password:
   two rooms that match almost equally well. A close-but-imperfect name ("kitten"
   for Kitchen) is connected after "Connecting you now.", without the room being
   named.
-- **Directory assistance (`411`)**, a **talking clock (`41`)**, **dial-a-status
-  (`45`)** for live Home Assistant readings, and a **lights menu (`43`)**.
-- **Wake-up calls (`42`).** Speak a time ("seven thirty", "quarter past six"). The
+- **Directory assistance (`411`)**, a **talking clock (`31`)**, **dial-a-status
+  (`35`)** for live Home Assistant readings, and a **lights menu (`33`)**.
+- **Wake-up calls (`32`).** Speak a time ("seven thirty", "quarter past six"). The
   phone rings at that time and speaks it. It can also raise a Home Assistant scene,
   read the weather and announce your next calendar event. Wake-ups can be set and
   cancelled from the dashboard and the console too. Delivery is verified (see
   [Delivery integrity](#delivery-integrity)).
-- **Paging (`44`)** from every handset at once, and **announcements (`46`)**
+- **Paging (`34`)** from every handset at once, and **announcements (`36`)**
   played out of Home Assistant speakers between station chimes. An HTTP endpoint
   lets Home Assistant or another add-on speak an alert *onto a handset*, which
   makes any phone, the WiFi cordless included, an announce target.
-- **A local voice assistant (`47`, off by default)** that answers through Home
+- **A local voice assistant (`37`, off by default)** that answers through Home
   Assistant's built-in conversation agent.
 - **Your own recordings for the prompts.** A WAV or µ-law file named after a
   prompt, in a `prompts` folder inside the add-on's config folder, replaces the
@@ -74,12 +74,13 @@ over SSH on port 2300, with a password:
   the built-in one plays ([custom prompts](switchboard/DOCS.md#custom-prompts)).
 - **An outside line.** Enable a SIP trunk for inbound and outbound calls. Dial
   the prefix (`9` by default) first, or turn on **direct dial** and dial `1` and
-  the 10-digit number like a cell phone. Requiring the leading `1` keeps the
-  operator and most feature codes dialling instantly. A room numbered `12`–`19`
-  is also the start of an 11-digit number, so it sends after the gateway's
-  inter-digit timer, or at once on `#`. Toll-fraud controls apply throughout. The
-  trunk is off by default; room-to-room calling doesn't need it
+  the 10-digit number like a cell phone. With the reference numbering, where no
+  room or code is the start of a longer number, every room and feature code
+  sends the moment its last digit is dialled, provided the gateway's and the
+  cordless's dial plans are set
   ([dial plan & the send delay](switchboard/docs/reference/gxw4216-gateway.md#74-dial-plan--the-send-delay)).
+  Toll-fraud controls apply throughout. The trunk is off by default;
+  room-to-room calling doesn't need it.
 - **A live dashboard and a full-screen operator console.** The console runs in the
   Home Assistant sidebar, over SSH, or in a standalone browser terminal, and shows
   the same live signals as the dashboard. The dashboard adds a Lights panel:
@@ -352,7 +353,9 @@ tones pass through cleanly. See
    ([Grandstream GXW4216 V2 provisioning](switchboard/docs/reference/gxw4216-gateway.md))
    so each FXS port registers — SIP server = your Home Assistant IP, transport UDP,
    and per port the User ID / Auth ID = the extension and the password = that
-   room's `secret`.
+   room's `secret`. Replace the gateway's factory dial plan with the one the
+   add-on logs at start (the `device dial plan` line); the factory plan holds
+   every number for the no-key-entry timeout.
 5. Open the **Switchboard** panel in the sidebar; each room flips to **Registered**
    as its port comes online. Pick up a phone and dial another room. Done.
 
@@ -369,18 +372,18 @@ overwritten on every start.
 | Dial  | Feature | Option |
 |------:|---------|--------|
 | `0`   | Voice operator — say a room, an extension, or any feature by name | `operator.enabled` |
-| `41`  | Talking clock | `clock_ext` |
-| `42`  | Set / cancel a wake-up call | `wakeup_ext` |
-| `43`  | Home-automation voice menu (lights) | `automation_ext` |
-| `44`  | Page all — house-wide intercom | `page_ext` |
-| `45`  | Dial-a-status (live Home Assistant readings) | `status_ext` |
-| `46`  | Announce out your Home Assistant speakers | `announce_ext` |
-| `47`  | Local voice assistant — ask Home Assistant anything (**off by default**) | `assistant_ext` |
+| `31`  | Talking clock | `clock_ext` |
+| `32`  | Set / cancel a wake-up call | `wakeup_ext` |
+| `33`  | Home-automation voice menu (lights) | `automation_ext` |
+| `34`  | Page all — house-wide intercom | `page_ext` |
+| `35`  | Dial-a-status (live Home Assistant readings) | `status_ext` |
+| `36`  | Announce out your Home Assistant speakers | `announce_ext` |
+| `37`  | Local voice assistant — ask Home Assistant anything (**off by default**) | `assistant_ext` |
 | `411` | Directory assistance | `directory_ext` |
 | `911` | Answered with a spoken notice that these phones **cannot reach emergency services** | always on |
 | `933` | The FCC's number for testing an emergency line — answered with the **same spoken notice as `911`**, never dialled out. Nothing is read back: there is no carrier registration to read. | always on |
 
-Every feature code `41`–`47` and `411` is configurable (`*_ext`) and can be
+Every feature code `31`–`37` and `411` is configurable (`*_ext`) and can be
 disabled (`*_enabled`); dial `0` (the operator) can be turned off but not
 re-assigned. `911` and `933` are always emitted and cannot be moved. On a live call, analog phones
 blind-transfer with `##` and attended-transfer with `*2` (internal destinations

@@ -54,7 +54,7 @@ configuration:
     description: LAN address of the WP826 cordless, used by the device-health monitor to read its battery / Wi-Fi / call-quality. Used as a fallback — if Cordless Extension is set, the monitor auto-follows the cordless's current IP from its live registration, so you don't need this to be exact.
   cordless_ext:
     name: Cordless Extension (auto-follow IP)
-    description: The extension the WP826 cordless registers as (e.g. 19). When set, the device-health monitor takes the cordless's CURRENT IP from its live SIP registration and follows it automatically if DHCP moves the phone — so a changed lease no longer breaks battery/Wi-Fi/MOS monitoring. Falls back to Cordless IP Address if the cordless is unregistered. Its SIP registration is also checked, and a cordless unregistered on two link-health samples in a row (read after a 6-minute grace at start-up) reads as critical, since it cannot ring. Leave blank to use only the static IP and skip the registration check.
+    description: The extension the WP826 cordless registers as (e.g. 79). When set, the device-health monitor takes the cordless's CURRENT IP from its live SIP registration and follows it automatically if DHCP moves the phone — so a changed lease no longer breaks battery/Wi-Fi/MOS monitoring. Falls back to Cordless IP Address if the cordless is unregistered. Its SIP registration is also checked, and a cordless unregistered on two link-health samples in a row (read after a 6-minute grace at start-up) reads as critical, since it cannot ring. Leave blank to use only the static IP and skip the registration check.
   cordless_password:
     name: Cordless Admin Password
     description: The WP826's web-admin password. Required for the deep cordless checks (battery %, Wi-Fi signal, MOS); without it the monitor still tracks reachability. Masked on entry and never shown back.
@@ -63,7 +63,7 @@ configuration:
     description: "SHA-256 fingerprint of the WP826's TLS certificate. When set, the monitor verifies the handset presents exactly that certificate BEFORE sending the login, a salted hash of the admin password, which stops a device on your LAN impersonating the cordless to capture that hash (the password can be recovered from it offline, or the login relayed). Get the value with: WP826_HOST=<the cordless's IP> node tools/wp826.mjs fingerprint (without WP826_HOST the tool fingerprints its built-in default address, not your handset). Leave blank to skip verification (the previous behaviour). Re-pin after a factory reset, which regenerates the certificate."
   gateway_ports:
     name: Gateway Port Extensions
-    description: Comma-separated extensions of the rooms wired to the GXW gateway's FXS ports, used to derive gateway health. The default 11–18 is only an example; list your own wired room extensions.
+    description: Comma-separated extensions of the rooms wired to the GXW gateway's FXS ports, used to derive gateway health. The default 71–78 is only an example; list your own wired room extensions.
   cordless_battery_crit_pct:
     name: Cordless Battery — Critical %
     description: Battery level (while discharging) at which the cordless is flagged CRITICAL — the alarm/announce endpoint is about to die. Default 15%. Range 1–100.
@@ -134,13 +134,13 @@ configuration:
     description: Enable the talking-clock feature reached at the extension below — dial it to hear the current time spoken.
   clock_ext:
     name: Talking Clock Extension
-    description: Dial this to hear the time. 2–6 digits; must not clash with a room or another feature code. Default 41.
+    description: Dial this to hear the time. 2–6 digits; must not clash with a room or another feature code. Default 31.
   wakeup_enabled:
     name: Wake-Up Calls
     description: Enable scheduled wake-up calls — set one at the extension below (or via the operator) and the phone rings at the chosen time. The same service files the announcement delivery verdicts and runs the announcement retry, so turning this off stops those too.
   wakeup_ext:
     name: Wake-Up Extension
-    description: Dial this to set/cancel a wake-up call. 2–6 digits. Default 42.
+    description: Dial this to set/cancel a wake-up call. 2–6 digits. Default 32.
   wakeup_ring_seconds:
     name: Wake-Up Ring Duration (seconds)
     description: How long the wake-up call rings the phone before giving up. Default 60. Range 10–600.
@@ -163,13 +163,13 @@ configuration:
     description: Enable the voice home-automation menu (dial the extension below) — it asks for a room, then a light in that room, tells you whether it is on or off, and turns it on or off on your word. Lights only; it does not control any other kind of entity.
   automation_ext:
     name: Home-Automation Extension
-    description: Dial this for the automation voice menu. 2–6 digits. Default 43.
+    description: Dial this for the automation voice menu. 2–6 digits. Default 33.
   page_enabled:
     name: Intercom Paging
     description: Enable all-call paging — dial the extension below to talk out of every handset at once (an intercom announcement).
   page_ext:
     name: Paging Extension
-    description: Dial this to page all phones. 2–6 digits. Default 44.
+    description: Dial this to page all phones. 2–6 digits. Default 34.
   mwi_enabled:
     name: Message-Waiting Indicator
     description: Dial-0 auto-clear for the message-waiting indicator — when on, a room that dials 0 has its own indicator cleared. This does NOT switch the indicator feature off; the dashboard button, the console M key and the stutter-tone NOTIFY all keep working either way. Note there is no voicemail and no missed-call detection in this system, so the indicator is set by you or another integration.
@@ -178,7 +178,7 @@ configuration:
     description: Enable the dial-a-status menu (extension below) that speaks live Home Assistant readings on demand. Three answers only — say 'power' (grid/battery/solar, from the entities configured below), 'weather' (a short local forecast) or 'house' (thermostats and a count of the lights that are on).
   status_ext:
     name: Status Extension
-    description: Dial this for the spoken status menu. 2–6 digits. Default 45.
+    description: Dial this for the spoken status menu. 2–6 digits. Default 35.
   assistant_enabled:
     name: Local Voice Assistant
     description: >-
@@ -191,7 +191,7 @@ configuration:
       any device called…" to everything.
   assistant_ext:
     name: Assistant Extension
-    description: Dial this to reach the local voice assistant. 2–6 digits. Default 47.
+    description: Dial this to reach the local voice assistant. 2–6 digits. Default 37.
   assistant_transcripts:
     name: Record Assistant Transcripts
     description: >-
@@ -247,4 +247,4 @@ configuration:
     description: The phones/handsets on the system. Each room has an 'ext' (2–6 digit extension), a 'name' (shown in the directory / operator), and a 'secret' (its SIP password — change from the defaults). Add one entry per handset.
   trunk:
     name: Outside Line (SIP Trunk)
-    description: "Connects the PBX to a SIP provider for real inbound/outbound phone calls. Sub-fields — enabled; provider_host + port; username + secret (provider credentials); from_user / from_domain / outbound_caller_id (outbound identity); inbound_ext (which extension(s) an inbound outside call rings — a single extension or a comma-separated list, e.g. 19,20); dial_prefix (digit to reach an outside line, e.g. 9); direct_dial (turn ON to dial numbers with NO outside-line prefix: dial 1 + the 10-digit US/Canada number, like a cell phone. Extensions and feature codes still ring internally. The leading 1 is required so the operator, most feature codes, and extensions that cannot begin 1 + an area code dial without delay. Extensions beginning 12–19, and a feature code that begins a longer one (41 while 411 is in use), still wait for the gateway's digit timeout or a #. Overrides dial_prefix); registns (register with the provider; most trunks need this). Leave disabled for room-to-room only."
+    description: "Connects the PBX to a SIP provider for real inbound/outbound phone calls. Sub-fields — enabled; provider_host + port; username + secret (provider credentials); from_user / from_domain / outbound_caller_id (outbound identity); inbound_ext (which extension(s) an inbound outside call rings — a single extension or a comma-separated list, e.g. 79,80); dial_prefix (digit to reach an outside line, e.g. 9); direct_dial (turn ON to dial numbers with NO outside-line prefix: dial 1 + the 10-digit US/Canada number, like a cell phone. Extensions and feature codes still ring internally. The leading 1 is required, so a room or feature code that does not begin with 1 is never the start of an outside number. A number that begins a longer dialable one (an extension 12–19 begins 1 + an area code; 41 begins 411) waits for the phone's digit timeout or a #, and the add-on logs a warning at start for it. The gateway and cordless need the dial plan the add-on logs at start. Overrides dial_prefix); registns (register with the provider; most trunks need this). Leave disabled for room-to-room only."

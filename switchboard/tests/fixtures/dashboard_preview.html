@@ -564,8 +564,12 @@ async function refresh() {
     const wakeEl = document.getElementById('wakeups');
     const wk = data.wakeups || [];
     if (!wk.length) {
-      wakeEl.innerHTML = '<div class="muted">No wake-ups set. Use the Wake time box on a line above, ' +
-        'or dial 42 from a phone and say a time.</div>';
+      // The dial code is the one the dialplan answers (wakeup_code from the
+      // options); with none (wake-up calls off, or the code refused at boot)
+      // the line names no number.
+      const wkCode = String(data.wakeup_code || '');
+      wakeEl.innerHTML = '<div class="muted">No wake-ups set. Use the Wake time box on a line above' +
+        (wkCode ? ', or dial ' + esc(wkCode) + ' from a phone and say a time.' : '.') + '</div>';
     } else {
       wakeEl.innerHTML = '<ul class="wakelist">' + wk.map(w => {
         const day = wakeDay(w.target_epoch);

@@ -7,7 +7,9 @@ transport-agnostic: identical for any recognizer and whether invoked from AGI,
 ARI, or a web endpoint.
 
 Resolution order:
-  1. An explicit extension number spoken ("extension eleven", "one one", "14").
+  1. An explicit extension number spoken ("extension eleven", "one one", "14",
+     "seventy one", "seven one", "eighty"). See _spoken_ext for how a run of
+     number words is read.
   2. A room name / synonym, scored by token-overlap AND fuzzy ratio (max of the
      two), so filler ("uh, the living room please") and light misrecognition
      ("kitchin" -> Kitchen) still resolve.
@@ -39,8 +41,27 @@ NUM_WORDS = {
     "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
     "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14",
     "fifteen": "15", "sixteen": "16", "seventeen": "17", "eighteen": "18",
-    "nineteen": "19", "twenty": "20",
+    "nineteen": "19",
+    # Tens. A tens word directly followed by a unit (one..nine, or a lone digit
+    # 1-9) is ONE number: "seventy one" / "Seventy-one." -> 71, never 70 then 1.
+    # The directory's read-out says "extension 72", which a caller hears as
+    # "seventy-two" and repeats in that form. "fourty" is a common misspelling.
+    "twenty": "20", "thirty": "30", "forty": "40", "fourty": "40", "fifty": "50",
+    "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90",
 }
+
+_TENS = frozenset(("twenty", "thirty", "forty", "fourty", "fifty", "sixty",
+                   "seventy", "eighty", "ninety"))
+# The unit that may follow a tens word inside the same number. Zero/"oh" is not
+# one: "seventy oh" stays 70 then 0.
+_UNITS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+          "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+# A tens word glued to its unit in one token ("seventyone", "seventy1"). The whole
+# token must match, so a longer word that merely starts with a tens word is
+# never split.
+_GLUED_TENS = re.compile(
+    r"(twenty|thirty|fou?rty|fifty|sixty|seventy|eighty|ninety)"
+    r"(one|two|three|four|five|six|seven|eight|nine|[1-9])")
 
 
 def normalize(text: str) -> list[str]:
@@ -50,23 +71,91 @@ def normalize(text: str) -> list[str]:
     return [t for t in text.split() if t and t not in FILLER]
 
 
+def _unit(tok: str) -> str | None:
+    """'1'..'9' when ``tok`` is a unit word or a lone digit 1-9, else None."""
+    if tok in _UNITS:
+        return _UNITS[tok]
+    if len(tok) == 1 and tok in "123456789":
+        return tok
+    return None
+
+
+def _number_group(tok: str) -> str | None:
+    """The digits one token stands for on its own, or None for a non-number word.
+
+    "7" -> "7", "76" -> "76", "seven" -> "7", "oh" -> "0", "fourteen" -> "14",
+    "seventy" -> "70", "seventyone" -> "71"."""
+    if tok.isdigit():
+        return tok
+    if tok in NUM_WORDS:
+        return NUM_WORDS[tok]
+    glued = _GLUED_TENS.fullmatch(tok)
+    if glued:
+        return NUM_WORDS[glued.group(1)][0] + (_unit(glued.group(2)) or "")
+    return None
+
+
+def _number_runs(toks: list[str]) -> list[list[str]]:
+    """Split the tokens into runs of consecutive number tokens, each run a list
+    of digit groups in spoken order. A non-number word ends a run and is never
+    part of one (FILLER words are already gone, so "seventy uh one" is one run).
+    A tens word folds in the unit that directly follows it:
+
+      "seventy one"      -> [["71"]]
+      "seven one"        -> [["7", "1"]]
+      "one twenty"       -> [["1", "20"]]
+      "seventy kitchen"  -> [["70"]]          (the name word stays a word)
+      "eleven or twelve" -> [["11"], ["12"]]
+    """
+    runs: list[list[str]] = []
+    cur: list[str] = []
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        group = _number_group(tok)
+        if group is None:
+            if cur:
+                runs.append(cur)
+                cur = []
+            i += 1
+            continue
+        if tok in _TENS and i + 1 < len(toks):
+            unit = _unit(toks[i + 1])
+            if unit:
+                group = group[0] + unit
+                i += 1
+        cur.append(group)
+        i += 1
+    if cur:
+        runs.append(cur)
+    return runs
+
+
 def _spoken_ext(toks: list[str], valid: set[str]) -> str | None:
-    """Pull an extension number out of the tokens, if one was clearly spoken."""
-    cands: set[str] = set()
-    singles: list[str] = []
-    for t in toks:
-        if t.isdigit():
-            cands.add(t)
-            if len(t) == 1:
-                singles.append(t)
-        elif t in NUM_WORDS:
-            d = NUM_WORDS[t]
-            cands.add(d)
-            if len(d) == 1:
-                singles.append(d)
+    """Pull an extension number out of the tokens, if one was clearly spoken.
+
+    Candidates are tried in this order, and the first that is a configured
+    extension wins (so a number that is not a real room never routes):
+
+      1. each whole run of number words, its groups joined in spoken order:
+         "seven one" -> 71, "one zero one" -> 101, "seventy one" -> 71,
+         "one twenty" -> 120 (a digit then a tens word reads as a 3-digit
+         number, the way room numbers are said);
+      2. each group on its own, in spoken order: "fourteen", "76", "twenty",
+         "seventy one" (one group, so never 70 or 1 on their own);
+      3. the first two lone digits anywhere in the utterance, joined:
+         "seven ... one" -> 71.
+
+    So "one twenty" reaches 120 when 120 is a room, and otherwise falls back to
+    its single groups (20 when 20 is a room). The order is fixed, so when two
+    spoken numbers are both rooms ("eleven fourteen") the first one said wins."""
+    runs = _number_runs(toks)
+    groups = [g for run in runs for g in run]
+    singles = [g for g in groups if len(g) == 1]
+    ordered = ["".join(run) for run in runs] + groups
     if len(singles) >= 2:  # "one one" / "1 4" -> "11" / "14"
-        cands.add("".join(singles[:2]))
-    for c in cands:
+        ordered.append(singles[0] + singles[1])
+    for c in ordered:
         if c in valid:
             return c
     return None

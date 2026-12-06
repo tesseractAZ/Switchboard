@@ -9,7 +9,7 @@ operator connects it after "Connecting you now." without naming the room, 411
 names the room and extension first, and the lights menu names the light (and its
 state, when known) before asking for an action. At that step any reply with the
 word "on" or "off" in it acts unless it also holds a cancel word, as does a one-
-or two-word near-miss such as "of" or "one". The voice assistant (`47`) sends
+or two-word near-miss such as "of" or "one". The voice assistant (`37`) sends
 whatever it heard, unless the whole reply is a goodbye, to Home Assistant's
 built-in agent, which carries out any command it recognises without
 confirmation. A wake-up is stored as soon as a time is parsed, then read back.
@@ -50,17 +50,17 @@ not logged.
 
 Say what you want:
 
-- **A room name** ("Kitchen", "the study") or a **spoken extension** ("one four")
+- **A room name** ("Kitchen", "the study") or a **spoken extension** ("seven four")
   — you're connected to that room. Add aliases with `operator_synonyms`.
-- **"Wake me up"** — jumps to the wake-up flow ([Wake-up calls](wake-ups-and-clock.md#wake-up-calls--dial-42)).
+- **"Wake me up"** — jumps to the wake-up flow ([Wake-up calls](wake-ups-and-clock.md#wake-up-calls--dial-32)).
 - **"Lights"** / **"automation"** — jumps to the home-automation menu (below).
-- **"What time is it"** — jumps to the talking clock ([Talking clock](wake-ups-and-clock.md#talking-clock--dial-41)).
+- **"What time is it"** — jumps to the talking clock ([Talking clock](wake-ups-and-clock.md#talking-clock--dial-31)).
 - **"Weather"** / **"power"** / **"battery"** / **"house status"** — jumps to
   dial-a-status (below).
 - **"Directory"** / **"who's here"** / **"list the rooms"** — jumps to directory
   assistance (below).
-- **"Announce"** / **"over the speakers"** — jumps to announce ([Announcements](paging-and-announcements.md#announcements--dial-46-phone--home-assistant-speakers)).
-- **"Page everyone"** / **"intercom"** / **"all call"** — jumps to page-all ([Page all](paging-and-announcements.md#page-all--dial-44)).
+- **"Announce"** / **"over the speakers"** — jumps to announce ([Announcements](paging-and-announcements.md#announcements--dial-36-phone--home-assistant-speakers)).
+- **"Page everyone"** / **"intercom"** / **"all call"** — jumps to page-all ([Page all](paging-and-announcements.md#page-all--dial-34)).
 
 A **confident** room match wins over a feature word — an exact name, a configured
 synonym, a full-word hit, or a recognizer-clipped prefix (all score ≥ 0.9) — so a
@@ -119,7 +119,7 @@ wrong. If the add-on's voice fails at that moment, you hear "Goodbye." and are
 connected anyway. Saying "list" doesn't burn a retry (capped at three
 read-outs); three unresolved replies end the call.
 
-## Home-automation voice menu — dial `43` (or say "lights" to the operator)
+## Home-automation voice menu — dial `33` (or say "lights" to the operator)
 
 A guided flow: it asks for a room, then a light in that room, tells you whether
 it's on or off, and asks you to say "turn on", "turn off", or "cancel". It reads
@@ -138,7 +138,7 @@ apart; give them different names in Home Assistant. "Cancel" at any step ends
 the call with "okay, goodbye"; two replies at one step that it cannot match
 (asking for the list does not count) end it with "sorry, I didn't get that".
 
-## Dial-a-status — dial `45`
+## Dial-a-status — dial `35`
 
 A looping voice menu that speaks live Home Assistant readings on demand. Say:
 
@@ -153,12 +153,12 @@ replies in a row** go unrecognized at the same prompt. Say "goodbye" to leave
 early. The cap is a backstop against a noisy or wedged line holding a channel
 open indefinitely.
 
-## Local voice assistant — dial `47`
+## Local voice assistant — dial `37`
 
 **Off by default.** Set `assistant_enabled: true` to switch it on.
 
-Dial `47`, say a command or a question in plain language, and hear the answer.
-Unlike the [home-automation menu](#home-automation-voice-menu--dial-43-or-say-lights-to-the-operator) (dial `43`) there is no guided room →
+Dial `37`, say a command or a question in plain language, and hear the answer.
+Unlike the [home-automation menu](#home-automation-voice-menu--dial-33-or-say-lights-to-the-operator) (dial `33`) there is no guided room →
 light → action script: you say the whole thing at once, and anything Home
 Assistant's own voice assistant understands works here too.
 
@@ -241,8 +241,8 @@ names the container `addon_<slug>`.
 A turn that worked looks like this (wrapped for print):
 
 ```json
-{"v":1,"ts":1788700000,"outcome":"answered","chan":"PJSIP/19-0000000c",
- "call":"1788700000.42","ext":"19","turn":1,
+{"v":1,"ts":1788700000,"outcome":"answered","chan":"PJSIP/79-0000000c",
+ "call":"1788700000.42","ext":"79","turn":1,
  "heard":"turn on the kitchen lights","reply":"Turned on 2 lights",
  "response_type":"action_done","stt_ms":1840,"converse_ms":410,"tts_ms":900,
  "turn_ms":9200,"rec_ms":4300,"rec_end":"timeout","wav_bytes":68844}

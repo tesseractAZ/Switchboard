@@ -1,6 +1,6 @@
 # Wake-up calls & the talking clock
 
-## Wake-up calls — dial `42`
+## Wake-up calls — dial `32`
 
 Dial the code (or say "wake me up" to the operator) and, after the beep, say a
 time — "seven thirty", "quarter past six", "six a.m.", "nineteen thirty", "noon".
@@ -132,7 +132,7 @@ Only the room's **own phone** counts:
 
 | during the ring, the wake-up was changed from | the ring is |
 | --- | --- |
-| the ringing room's phone (dial `42`, or the voice operator) | `snoozed` — no second ring, no alert |
+| the ringing room's phone (dial `32`, or the voice operator) | `snoozed` — no second ring, no alert |
 | the dashboard or the operator console | judged as usual — whoever changed it may be setting it for somebody still asleep |
 | another room's phone | judged as usual |
 
@@ -142,7 +142,7 @@ read, the ring is judged as if this rule did not exist: an unneeded alert to
 somebody awake is the safer mistake than silence for somebody asleep.
 
 A snooze is recorded as soon as the new time is stored, just before it is read
-back, about ten seconds after dialling `42`. So if the scheduler comes to judge
+back, about ten seconds after dialling `32`. So if the scheduler comes to judge
 a ring while the room's own phone is **on a call** — usually somebody part-way
 through that call — it waits up to **90 seconds** before judging, looking again
 on each scheduler pass for the change to land. A room still on a call after 90
@@ -200,7 +200,7 @@ button on its own line on the card, and another in the Wake-up calls list; a
 cancel that fails says so. The operator console also sets and cancels them
 (**W** to set, **X** to cancel — see [The operator console](operator-console.md)).
 
-## Talking clock — dial `41`
+## Talking clock — dial `31`
 
 An old-style speaking clock: "At the sound of the tone, the time will be …", then
 the time as a 24-hour ("military") H-M-S readout, then a tone — looping until you

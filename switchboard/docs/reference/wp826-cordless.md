@@ -46,6 +46,29 @@ custom ringtone, speed-dial keys), the repo ships a standalone tool and a P-code
 reference at [`tools/wp826.mjs`](../../../tools/wp826.mjs) and
 [`tools/wp826-pcodes.md`](../../../tools/wp826-pcodes.md).
 
+## Dial plan
+
+The cordless decides when a dialled number is complete the same way the gateway
+does ([Dial plan & the send delay](gxw4216-gateway.md#74-dial-plan--the-send-delay)),
+and its factory plan holds every number for the no-key-entry timeout as well.
+Register the handset on **Account 1** (the distinctive outside-line ring works
+only there; see [`tools/wp826-pcodes.md`](../../../tools/wp826-pcodes.md)) and,
+in its web UI:
+
+- **Account 1 → Dial Plan** (`P290`): the same string as the gateway's, the
+  plan the add-on logs at start on the `device dial plan` line;
+- **Key as Send**: `#`;
+- **No Key Entry Timeout**: 4 s.
+
+On every cordless poll that logs in (it needs `cordless_password`) while
+`/run/switchboard/device-dialplan.txt` holds a plan, the device-health monitor
+reads `P290` and compares it, ignoring whitespace, with that plan.
+`sensor.switchboard_cordless_health` carries the result as `dial_plan`:
+`matches`, `differs`, or `unknown` when there is no reading (no login, a failed
+read, or no plan file). The
+first `differs` also logs a WARNING, logged again only after a `matches`. The
+result never changes the sensor's health level and raises no alert.
+
 ---
 
 ## Pinning the cordless certificate

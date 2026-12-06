@@ -1572,6 +1572,239 @@ def test_the_codec_read_logs_in_as_the_call_account() -> None:
           b"Username: switchboard-call\r\n" in fake.sent and b"switchboard-status" not in fake.sent)
 
 
+# --------------------------------------------------------------------------- #
+# v0.130.0 — the dashboard names the CONFIGURED wake-up dial code.
+#
+# The empty "Wake-up calls" list said "dial 42" whatever the options said. It
+# now names the code the dialplan answers (app.wakeup_dial_code, served as
+# /api/status `wakeup_code`), and no code when the dialplan answers none.
+# --------------------------------------------------------------------------- #
+_ROOT = Path(__file__).resolve().parents[1]
+_SHARE = _ROOT / "rootfs" / "usr" / "share" / "switchboard"
+_SBC_PATH = _ROOT / "rootfs" / "usr" / "bin" / "switchboard-config"
+_loaded: dict = {}
+
+
+def _load_private(name: str, path: Path, dirs=()):
+    """Load a shipped script by path under a private module name, once, and
+    leave sys.path and the bare-name module cache as they were before."""
+    import sys
+    if name in _loaded:
+        return _loaded[name]
+    saved_path, saved_mods = list(sys.path), set(sys.modules)
+    try:
+        for d in dirs:
+            sys.path.insert(0, str(d))
+        mod = SourceFileLoader(name, str(path)).load_module()
+    finally:
+        sys.path[:] = saved_path
+        for k in set(sys.modules) - saved_mods - {name}:
+            del sys.modules[k]
+    _loaded[name] = mod
+    return mod
+
+
+def _app():
+    return _load_private("switchboard_app_webui_tests", _SHARE / "webui" / "app.py",
+                         (_SHARE / "webui", _SHARE / "wakeup"))
+
+
+def _sbc():
+    return _load_private("switchboard_config_webui_tests", _SBC_PATH)
+
+
+def _dialplan_wakeup_code(opts: dict) -> str:
+    """The wake-up code switchboard-config emits for these options, the way its
+    main() feeds render_extensions (rooms through valid_rooms first), or ""."""
+    sbc = _sbc()
+    real_log = sbc.log
+    sbc.log = lambda *_a, **_k: None
+    try:
+        rendered = dict(opts, rooms=sbc.valid_rooms(opts.get("rooms") or [],
+                                                     sbc.emergency_exts(opts)))
+        conf = sbc.render_extensions(rendered)
+    finally:
+        sbc.log = real_log
+    found = re.findall(r"^exten = (\S+),1,NoOp\(Wake-up call\)$", conf, re.M)
+    assert len(found) <= 1, found
+    return found[0] if found else ""
+
+
+_ROOMS = [{"ext": "71", "name": "Family Room", "secret": "s1"},
+          {"ext": "72", "name": "Kitchen", "secret": "s2"}]
+_TRUNK_ON = {"enabled": True, "provider_host": "sip.example.com", "username": "u",
+             "secret": "x", "dial_prefix": "9"}
+
+
+def test_the_wakeup_code_is_the_one_the_dialplan_answers() -> None:
+    """Every case is held to switchboard-config's own output for the same
+    options, so the restated rule cannot drift from the dialplan unseen."""
+    app = _app()
+    cases = (
+        # (label, options, the code the dialplan answers; None = whatever the
+        #  generator's fallback is, checked non-empty)
+        ("defaults (no wake-up keys)", {"rooms": _ROOMS}, None),
+        ("an empty wakeup_ext falls back", {"rooms": _ROOMS, "wakeup_ext": ""}, None),
+        ("the reference plan's code", {"rooms": _ROOMS, "wakeup_ext": "32"}, "32"),
+        ("a code other than the default", {"rooms": _ROOMS, "wakeup_ext": "52"}, "52"),
+        ("the configured code, padded", {"rooms": _ROOMS, "wakeup_ext": " 52 "}, "52"),
+        ("an integer code", {"rooms": _ROOMS, "wakeup_ext": 52}, "52"),
+        ("wake-up calls off", {"rooms": _ROOMS, "wakeup_enabled": False,
+                               "wakeup_ext": "32"}, ""),
+        ("no rooms", {"rooms": [], "wakeup_ext": "32"}, ""),
+        ("no valid room (no secret)", {"rooms": [{"ext": "71", "name": "x"}],
+                                       "wakeup_ext": "32"}, ""),
+        ("a room's extension", {"rooms": _ROOMS, "wakeup_ext": "71"}, ""),
+        ("a padded room ext still collides",
+         {"rooms": [{"ext": " 73 ", "name": "x", "secret": "s3"}], "wakeup_ext": "73"}, ""),
+        ("an INVALID room's ext does not collide (the room is dropped)",
+         {"rooms": _ROOMS + [{"ext": "73", "name": "x", "secret": "a;b"}],
+          "wakeup_ext": "73"}, "73"),
+        ("the enabled clock's code",
+         {"rooms": _ROOMS, "clock_ext": "51", "wakeup_ext": "51"}, ""),
+        ("the clock's code with the clock off",
+         {"rooms": _ROOMS, "clock_enabled": False, "clock_ext": "51",
+          "wakeup_ext": "51"}, "51"),
+        ("the clock's fallback code",
+         {"rooms": _ROOMS, "wakeup_ext": _app()._CLOCK_EXT_FALLBACK}, ""),
+        ("not digits", {"rooms": _ROOMS, "wakeup_ext": "3x"}, ""),
+        ("too long", {"rooms": _ROOMS, "wakeup_ext": "3333333"}, ""),
+        ("too short", {"rooms": _ROOMS, "wakeup_ext": "3"}, ""),
+        ("an emergency number", {"rooms": _ROOMS, "wakeup_ext": "911"}, ""),
+        ("9911, trunk off", {"rooms": _ROOMS, "wakeup_ext": "9911"}, "9911"),
+        ("9911, trunk on in prefix mode",
+         {"rooms": _ROOMS, "wakeup_ext": "9911", "trunk": _TRUNK_ON}, ""),
+        ("9933, trunk on with an invalid prefix (reads as 9)",
+         {"rooms": _ROOMS, "wakeup_ext": "9933",
+          "trunk": dict(_TRUNK_ON, dial_prefix="x")}, ""),
+        ("9911, trunk on in direct mode",
+         {"rooms": _ROOMS, "wakeup_ext": "9911",
+          "trunk": dict(_TRUNK_ON, direct_dial=True)}, "9911"),
+    )
+    for label, opts, want in cases:
+        got = app.wakeup_dial_code(opts)
+        emitted = _dialplan_wakeup_code(opts)
+        check(f"wake-up code ({label}): the web UI names what the dialplan answers "
+              f"(web {got!r}, dialplan {emitted!r})", got == emitted)
+        if want is None:
+            check(f"wake-up code ({label}): the fallback code is answered", got != "")
+        else:
+            check(f"wake-up code ({label}): {want!r}", got == want)
+
+
+def test_the_status_api_serves_the_configured_wakeup_code() -> None:
+    app = _app()
+
+    class _JSON:
+        def __init__(self, payload, status_code=200):
+            self.payload, self.status_code = payload, status_code
+
+    def served(opts: dict) -> dict:
+        saved = {k: getattr(app, k) for k in
+                 ("load_options", "cached_status_bundle", "cached_registrations",
+                  "cached_stt_status", "wakeups_list", "mwi_store", "JSONResponse")}
+        try:
+            app.JSONResponse = _JSON
+            app.load_options = lambda: opts
+            app.cached_status_bundle = lambda: ([], {}, [])
+            app.cached_registrations = lambda: {}
+            app.cached_stt_status = lambda o: "up"
+            app.wakeups_list = lambda rooms_by_ext: []
+            app.mwi_store = None
+            return app.api_status().payload
+        finally:
+            for k, v in saved.items():
+                setattr(app, k, v)
+
+    check("status api: the configured code is served",
+          served({"rooms": _ROOMS, "wakeup_ext": "52"})["wakeup_code"] == "52")
+    check("status api: wake-up calls off serve no code",
+          served({"rooms": _ROOMS, "wakeup_enabled": False,
+                  "wakeup_ext": "32"})["wakeup_code"] == "")
+    check("status api: a code the dialplan refuses is not served",
+          served({"rooms": _ROOMS, "wakeup_ext": "71"})["wakeup_code"] == "")
+    check("status api: with no wake-up keys, the generator's fallback is served",
+          served({"rooms": _ROOMS})["wakeup_code"] == _dialplan_wakeup_code({"rooms": _ROOMS})
+          != "")
+    check("status api: no options file serves no code",
+          served({})["wakeup_code"] == "")
+
+
+def _render_wakeup_list(status: dict):
+    """Run the served page's script under node against a stub DOM and this
+    status, and return what refresh() wrote into the wake-up list. None when
+    node is not on PATH."""
+    import json as _json
+    import shutil
+    import subprocess
+    import tempfile
+    node = shutil.which("node")
+    if not node:
+        return None
+    html = _app().INDEX_HTML
+    start = html.index("<script>") + len("<script>")
+    page_js = html[start:html.index("</script>", start)]
+    harness = (
+        "const STATUS = " + _json.dumps(status) + ";\n"
+        "const els = {};\n"
+        "function el(id) {\n"
+        "  if (!els[id]) els[id] = {innerHTML: '', textContent: '',\n"
+        "                           addEventListener() {}, contains() { return false; }};\n"
+        "  return els[id];\n"
+        "}\n"
+        "globalThis.document = {getElementById: el, activeElement: null};\n"
+        "globalThis.fetch = async (u) => ({json: async () =>\n"
+        "  (String(u).indexOf('api/status') !== -1 ? STATUS : {lights_ok: false})});\n"
+        "globalThis.setInterval = () => 0;\n"
+        + page_js +
+        "\nsetTimeout(() => process.stdout.write(JSON.stringify(\n"
+        "  {sub: el('sub').textContent, wakeups: el('wakeups').innerHTML})), 50);\n")
+    with tempfile.TemporaryDirectory() as td:
+        path = f"{td}/dashboard.js"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(harness)
+        proc = subprocess.run([node, path], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = _json.loads(proc.stdout)
+    # refresh() catches its own errors and says so in the header; a thrown
+    # script would otherwise read here as an empty list with no hint.
+    assert out["sub"] != "Status unavailable", "refresh() threw"
+    return out["wakeups"]
+
+
+def test_the_empty_wakeup_list_names_only_the_served_code() -> None:
+    page = _app().INDEX_HTML
+    check("wake-up page: no hardcoded dial code is left in the page", "dial 42" not in page)
+    check("wake-up page: the hint reads the served code", "data.wakeup_code" in page)
+    base = {"ami_ok": True, "rooms": [{"ext": "71", "label": "Family Room",
+                                       "registered": True, "device_state": "Not in use"}],
+            "calls": [], "wakeups": [], "trunk": {"enabled": False, "registration": ""},
+            "stt": "up"}
+    plain = ('<div class="muted">No wake-ups set. Use the Wake time box on a line '
+             'above.</div>')
+    for label, extra, want in (
+            ("the configured code", {"wakeup_code": "32"},
+             '<div class="muted">No wake-ups set. Use the Wake time box on a line above, '
+             'or dial 32 from a phone and say a time.</div>'),
+            ("wake-up calls off (no code served)", {"wakeup_code": ""}, plain),
+            ("a payload without the field", {}, plain),
+            ("a value that is not a code is escaped",
+             {"wakeup_code": "<b>3</b>"},
+             '<div class="muted">No wake-ups set. Use the Wake time box on a line above, '
+             'or dial &lt;b&gt;3&lt;/b&gt; from a phone and say a time.</div>')):
+        out = _render_wakeup_list({**base, **extra})
+        if out is None:
+            print("SKIP wake-up page: the rendered list (node not on PATH)")
+            break
+        check(f"wake-up page ({label}): {out!r}", out == want)
+    # A pending wake-up still lists, with no hint.
+    out = _render_wakeup_list({**base, "wakeup_code": "32", "wakeups": [
+        {"ext": "71", "label": "Family Room", "hhmm": "06:30", "target_epoch": 9999999999}]})
+    if out is not None:
+        check("wake-up page: a pending wake-up is listed, with no hint",
+              'class="wkname">Family Room<' in out and "dial" not in out)
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

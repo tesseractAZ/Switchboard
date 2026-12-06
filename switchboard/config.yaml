@@ -1,6 +1,6 @@
 ---
 name: Switchboard
-version: "0.129.0"
+version: "0.130.0"
 slug: switchboard
 description: >-
   Instrumented Asterisk 20 PBX for analog house phones on a Grandstream GXW4216
@@ -77,10 +77,10 @@ options:
   device_health_interval: 120
   device_health_alerts: true
   cordless_ip: ""
-  cordless_ext: "19"
+  cordless_ext: "79"
   cordless_password: ""
   cordless_cert_sha256: ""
-  gateway_ports: "11,12,13,14,15,16,17,18"
+  gateway_ports: "71,72,73,74,75,76,77,78"
   cordless_battery_crit_pct: 15
   cordless_battery_warn_pct: 30
   cordless_wifi_min_signal: 2
@@ -94,20 +94,20 @@ options:
   console_users: []
   timezone: ""
   clock_enabled: true
-  clock_ext: "41"
+  clock_ext: "31"
   wakeup_enabled: true
-  wakeup_ext: "42"
+  wakeup_ext: "32"
   wakeup_ring_seconds: 60
   automation_enabled: true
-  automation_ext: "43"
+  automation_ext: "33"
   page_enabled: true
-  page_ext: "44"
+  page_ext: "34"
   mwi_enabled: true
   status_enabled: true
-  status_ext: "45"
+  status_ext: "35"
   assistant_enabled: false
   assistant_transcripts: true
-  assistant_ext: "47"
+  assistant_ext: "37"
   wakeup_retry_seconds: 90
   wakeup_push_target: "mobile_app_iphone"
   status_power_grid: ""
@@ -117,7 +117,7 @@ options:
   directory_enabled: true
   directory_ext: "411"
   announce_enabled: true
-  announce_ext: "46"
+  announce_ext: "36"
   announce_players: []
   announce_retry_attempts: 2
   wakeup_scene: ""

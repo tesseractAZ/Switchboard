@@ -109,7 +109,7 @@ Since v0.119.0:
 - **Only phones that have ever registered count**, on both sides of the
   fraction. A configured extension that never has (a softphone that is never
   used) is neither down nor part of the fleet, so the card reads "9 of 9 phones
-  are unreachable (exts 11, …, 19)" rather than "10 of 10" with the softphone
+  are unreachable (exts 71, …, 79)" rather than "10 of 10" with the softphone
   listed. Counted, it let four real phones down out of nine trip the alert. The
   between-samples detector below uses the same denominator.
 - **The alert clears below where it fires.** On a fleet of nine, five down
@@ -121,7 +121,7 @@ Since v0.119.0:
   minutes raised and cleared it once every half hour (four of each in 100
   minutes), each recovery counting five phones reachable while four could not
   ring. A recovery with phones still down names them ("8
-  of 9 phones are reachable again; still down: ext 14"); with none down it
+  of 9 phones are reachable again; still down: ext 74"); with none down it
   says all are back.
 - **The outage reaches the phone.** With `wakeup_push_target` set, the outage
   is also pushed there ("Switchboard: phones down"), and so is its recovery
@@ -516,7 +516,7 @@ Older Supervisor releases name the container `addon_<slug>`.
 
 | Sensor | What it tells you |
 |--------|-------------------|
-| `sensor.switchboard_cordless_health` | Cordless health **level** (`ok`/`degraded`/`critical`) as the state — battery %, Wi-Fi signal, and the reason live in the attributes. `last_mos` is the handset's own score for its most recent matched call, `last_mos_age_s` how many seconds ago that call ended, and `last_mos_uncorroborated` is `true` when that score is below `mos_min` but the call-quality ledger did not measure the same problem (see *When a poor call counts* above). `sip_registered` is its SIP registration per the latest link-health rollup (`true`/`false`, or `null` when unknown; the state turns `critical` only on two `false` samples in a row); `reachable` is the handset answering on the network (HTTPS or its admin API), `null` when there was nothing to probe. (Before v0.48.0 the state was the raw battery number, which made a battery-driven `critical` invisible without opening the attributes.) |
+| `sensor.switchboard_cordless_health` | Cordless health **level** (`ok`/`degraded`/`critical`) as the state — battery %, Wi-Fi signal, and the reason live in the attributes. `last_mos` is the handset's own score for its most recent matched call, `last_mos_age_s` how many seconds ago that call ended, and `last_mos_uncorroborated` is `true` when that score is below `mos_min` but the call-quality ledger did not measure the same problem (see *When a poor call counts* above). `sip_registered` is its SIP registration per the latest link-health rollup (`true`/`false`, or `null` when unknown; the state turns `critical` only on two `false` samples in a row); `reachable` is the handset answering on the network (HTTPS or its admin API), `null` when there was nothing to probe. `dial_plan` is `matches`, `differs` or `unknown`: the handset's Account 1 dial plan against the plan for the add-on's numbering ([Dial plan](wp826-cordless.md#dial-plan)); it never changes the level. (Before v0.48.0 the state was the raw battery number, which made a battery-driven `critical` invisible without opening the attributes.) |
 | `sensor.switchboard_gateway_health` | GXW gateway port health |
 | `sensor.switchboard_last_call` | Last **conversation's** audio quality (MES) + details. Machine-initiated legs (wake-up delivery, paging, announcements) are recorded in the ledger but never drive this sensor. They are also exempt from the one-way-audio check, because their one-directional shape would trip it by design. Since v0.104.0 a poor line under one of them (low MES, loss or latency) raises an ordinary call-quality card like any other leg, while a clip that was merely cut short stays quiet. The exception to that silence is a wake-up delivery that was answered but never got a second of audio out, or that stopped before the greeting: that is scored `undelivered` and does alert, because an alarm clock that did not go off is the one thing on this list with a deadline. |
 | `sensor.switchboard_link_<ext>` | Per-phone reachability + latency (ms) |
@@ -574,4 +574,4 @@ On a row with `ami: unreachable` nothing was measured, so `reachable`, `down` an
 `wired_down` are `null`; an empty list on any other row means the cycle measured
 and found nothing down.
 The assistant's own ledger is deliberately **not** mirrored — see
-[Local voice assistant](voice-operator.md#local-voice-assistant--dial-47).
+[Local voice assistant](voice-operator.md#local-voice-assistant--dial-37).

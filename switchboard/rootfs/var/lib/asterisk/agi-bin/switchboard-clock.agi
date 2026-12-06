@@ -2,7 +2,7 @@
 """Switchboard talking clock — speaks the current local time as a 24-hour
 ("military") H:M:S readout.
 
-Invoked once per cycle by the [clock] dialplan (dial 41). The dialplan plays the
+Invoked once per cycle by the talking-clock dialplan (clock_ext). The dialplan plays the
 "at the sound of the tone, the time will be" preamble before this AGI and loops
 back until the caller hangs up. This AGI names a moment a little in the future
 (clock_speak.plan), speaks it, waits for it, and sounds the tone ON it — the tone

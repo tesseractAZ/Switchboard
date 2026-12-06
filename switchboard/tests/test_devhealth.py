@@ -328,11 +328,14 @@ def _drive_gateway(rollup_at, cycles, interval=30, clock=None):
 
 def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None,
                 contact_at=None, timeline=None, mod=None, state_path=None, notify_ok=True,
-                retry=None, boot=_BOOT_A):
+                retry=None, boot=_BOOT_A, gateway_ports=_GW):
     """_drive_gateway's loop, returning every publish as (entity, state, attrs)
     plus the notifications. `env` is applied after the cordless is disabled
     (so CORDLESS_EXT can be set with no IP to probe), and `probe`, when given,
     replaces probe_cordless. `rollup_at` may return None for no rollup at all.
+    `gateway_ports` is the GATEWAY_PORTS the run is given, by default the
+    eight ports these tests' rollups use (_GW, as test_rtpmon's _WIRED8);
+    None gives none, so run() falls back to its own default.
     `contact_at(cycle, clock)`, when given, is the contact_ip rtpmon publishes
     on the cordless's own link sensor (None: the attribute is absent, as for
     an unregistered handset). `timeline`, a list, also receives each
@@ -412,6 +415,8 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
                            "DEVICE_HEALTH_INTERVAL": str(interval),
                            "SWITCHBOARD_DEVHEALTH_ALERTS": state_path or os.path.join(
                                tempfile.mkdtemp(prefix="sb-devhealth-"), "devhealth-alerts.json")})
+        if gateway_ports is not None:
+            os.environ["GATEWAY_PORTS"] = ",".join(gateway_ports)
         os.environ.update(env or {})
         if probe is not None:
             dh.probe_cordless = probe
@@ -1163,39 +1168,55 @@ def _handset(stop, mos):
             "packetLost": "0", "jitter": "3", "codec": "PCMU"}
 
 
-def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None):
+def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None,
+                    expected_plan=None, dial_plan=None, password="x", calls=None):
     """Run the REAL poll loop -- probe_cordless, the ledger read, the judgement,
     classify, publish, capture and the alert state machine -- against a fake
-    handset API. Returns (cordless publishes, notifications, capture rows, path)."""
+    handset API. Returns (cordless publishes, notifications, capture rows, path).
+
+    `expected_plan`, when given, is the text of the run's device-dialplan.txt
+    (None: no such file). `dial_plan(cycle)` is the handset's answer to the
+    config_get read on that cycle (None: no answer), or raises; without it the
+    read gets no answer. `calls`, a list, receives each request the fake
+    handset gets as (cycle, "login") or (cycle, path)."""
     import types
     led = tmp_path / "callqos.jsonl"
     led.write_text("".join(json.dumps(lg) + "\n" for lg in legs))
     cap = tmp_path / "state" / "cordless-mos.jsonl"
+    plan_file = tmp_path / "device-dialplan.txt"
+    if expected_plan is not None:
+        plan_file.write_text(expected_plan)
     sets, notes = [], []
     ha = types.ModuleType("ha_client")
     ha.set_state = lambda eid, state, attrs=None: sets.append((eid, state, dict(attrs or {}))) or True
     ha.notify = lambda msg, title=None, notification_id=None: notes.append((title or "", msg)) or True
     ha.get_state = lambda eid: None
+    n = {"c": 0}
+    log = calls if calls is not None else []
 
     class _WP:
         def __init__(self, ip, password, user="admin", timeout=6.0, cert_pin=""):
-            pass
+            self.sid = None
 
         def login(self):
+            log.append((n["c"], "login"))
+            self.sid = "sid-sentinel-5f0c"
             return True
 
         def get(self, path):
+            log.append((n["c"], path))
             if path.startswith("/api-get_battery_status"):
                 return {"battery": {"capacity": "100", "status": "Charging", "health": "Good"}}
             if path.startswith("/api-wifi_status_get"):
                 return {"status": {"connected": True, "signal": 4, "connection": {"ssid": "test"}}}
             if path.startswith("/api-get_rtp_status"):
                 return {"rtpStatus": records}
+            if path.startswith("/config_get") and dial_plan is not None:
+                return dial_plan(n["c"])
             return None
 
     class _Stop(Exception):
         pass
-    n = {"c": 0}
 
     def _sleep(_s):
         n["c"] += 1
@@ -1212,10 +1233,12 @@ def _drive_cordless(tmp_path, legs, records, cycles=3, cordless_ext=None):
         # Its own alert-latch file, as _drive_loop gives each run(): with the
         # session's shared one, an alert one test left out was restored by
         # the next test's run() as already out, and its own never fired.
-        os.environ.update({"CORDLESS_IP": "192.0.2.1", "CORDLESS_PASSWORD": "x",
+        os.environ.update({"CORDLESS_IP": "192.0.2.1", "CORDLESS_PASSWORD": password,
                            "DEVICE_HEALTH_INTERVAL": "30", "SWITCHBOARD_CALLQOS": str(led),
                            "SWITCHBOARD_CORDLESS_MOS_LOG": str(cap),
-                           "SWITCHBOARD_DEVHEALTH_ALERTS": str(tmp_path / "devhealth-alerts.json")})
+                           "SWITCHBOARD_DEVHEALTH_ALERTS": str(tmp_path / "devhealth-alerts.json"),
+                           # Its own, so the host's file never reaches a test.
+                           "SWITCHBOARD_DEVICE_DIALPLAN": str(plan_file)})
         if cordless_ext is not None:
             os.environ["CORDLESS_EXT"] = cordless_ext
         dh._capture_seen.update(path=None, keys=set())
@@ -3731,6 +3754,374 @@ def test_a_save_never_writes_through_a_name_planted_beside_the_file(tmp_path) ->
     finally:
         os.unlink = real_unlink
     check(f"failed clean-up: still refused, never raised ({refused!r})", refused is False)
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.0: the reference numbering puts the eight GXW ports on 71-78, the
+# cordless on 79 and the softphone on 80, and the cordless's Account 1 dial
+# plan (P290) is compared with the plan that numbering needs.
+# --------------------------------------------------------------------------- #
+def test_the_default_gateway_ports_are_71_to_78() -> None:
+    """With no GATEWAY_PORTS in the environment, run() derives gateway health
+    from 71-78. The old ports 11-18, the cordless 79 and the softphone 80
+    are not gateway ports: down in every rollup, they change nothing."""
+    import contextlib
+    import io
+
+    def rollup(cycle, clk):
+        down = [str(e) for e in range(11, 19)] + ["79", "80"] + (["71", "72"] if cycle else [])
+        at = clk.start_wall - 0.3 if cycle == 0 else clk.time() - 20
+        return {"measured_at": _iso(at), "poll_interval_s": 300,
+                "unreachable_exts": down, "offline_exts": list(down)}
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        sets, notes = _drive_loop(rollup, cycles=4, interval=200, gateway_ports=None)
+    gw = [(st, a) for e, st, a in sets if e == "sensor.switchboard_gateway_health"]
+    check("default ports: the start line names 71-78",
+          "gateway_ports=71,72,73,74,75,76,77,78 every" in out.getvalue())
+    check("default ports: eight ports, all up while only 11-18, 79 and 80 are down",
+          len(gw) == 4 and gw[0][0] == "ok" and gw[0][1].get("ports_total") == 8
+          and gw[0][1].get("ports_up") == 8)
+    check("default ports: 71 and 72 down is two of the eight",
+          [st for st, _a in gw[1:]] == ["degraded"] * 3
+          and all(a.get("down_exts") == ["71", "72"] for _st, a in gw[1:])
+          and gw[1][1].get("reasons") == ["2 of 8 gateway ports down (exts 71, 72)"])
+    check("default ports: ...and alerts once, on its second sample read after the grace",
+          len(notes) == 1 and "degraded" in notes[0][0])
+
+
+# The plan the reference numbering needs (direct dial), and Grandstream's
+# factory plan, whose `x+` makes every number wait for the no-key-entry timer.
+_PLAN = ("{ 0 | 7[1-9] | 80 | 3[1-7] | 411 | 911 | 933 | 1[2-9]xx[2-9]xxxxxx "
+         "| [256]xxxxxxxxx | \\+x+ | *x+ | *xx*x+ }")
+_FACTORY = "{ x+ | \\+x+ | *x+ | *xx*x+ }"
+_DIAL_WARNING = "[devhealth] WARNING: cordless dial plan (Account 1, P290) differs"
+
+
+def _p290(value, pvalue="290"):
+    """The handset's config_get answer for P290."""
+    return {"configs": [{"pvalue": pvalue, "value": value}]}
+
+
+class _PlanSession:
+    """A logged-in handset session for read_device_dial_plan: every get is
+    answered with `answer`, or raises it when it is an exception. Keeps the
+    paths asked."""
+
+    def __init__(self, answer):
+        self.answer, self.paths = answer, []
+
+    def get(self, path):
+        self.paths.append(path)
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def test_the_dial_plan_verdict_compares_whitespace_normalised() -> None:
+    norm, v = dh.normalize_dial_plan, dh.dial_plan_verdict
+    check("verdict: whitespace carries no meaning",
+          norm(" { 0 |\t7[1-9] |\n80 }\n") == "{0|7[1-9]|80}")
+    want = norm(_PLAN)
+    check("verdict: the same plan in other whitespace matches",
+          v(want, _PLAN) == "matches" and v(want, _PLAN.replace(" ", "")) == "matches")
+    check("verdict: the factory plan differs", v(want, _FACTORY) == "differs")
+    check("verdict: one rule more differs", v(want, _PLAN[:-1] + "| 9x+ }") == "differs")
+    check("verdict: an empty plan on the handset differs", v(want, "") == "differs")
+    check("verdict: no expected plan is unknown, whatever the handset has",
+          v(None, _FACTORY) == "unknown" and v("", _FACTORY) == "unknown")
+    check("verdict: no handset plan is unknown",
+          v(want, None) == "unknown" and v(want, 290) == "unknown")
+    check("verdict: three words", dh.DIAL_PLAN_VERDICTS == ("matches", "differs", "unknown"))
+    snap = {"reachable": True, "api_ok": True, "battery_pct": 80, "charging": True,
+            "wifi_connected": True, "wifi_signal": 4}
+    check("verdict: never judged — the health level is the same whatever it is",
+          all(dh.classify_cordless({**snap, "dial_plan": d}, TH) == ("ok", [])
+              for d in dh.DIAL_PLAN_VERDICTS))
+
+
+def test_the_expected_dial_plan_file_is_read_safely(tmp_path) -> None:
+    r = dh.read_expected_dial_plan
+    p = tmp_path / "device-dialplan.txt"
+    check("expected: no file -> None", r(str(p)) is None)
+    p.write_text(_PLAN + "\n")
+    check("expected: read whole and normalised", r(str(p)) == dh.normalize_dial_plan(_PLAN))
+    p.write_text(" \n\t\n")
+    check("expected: a blank file -> None", r(str(p)) is None)
+    p.write_bytes(b"{ 0 | \xff }")
+    check("expected: not UTF-8 -> None", r(str(p)) is None)
+    long_plan = "{ " + " | ".join(["7%d" % i for i in range(400)]) + " }"
+    p.write_text(long_plan + "\n")
+    check("expected: a plan over the cordless's 1024 characters is still read",
+          len(long_plan) > 1024 and r(str(p)) == dh.normalize_dial_plan(long_plan))
+    p.write_text("{" + "x|" * 40000 + "x}")
+    check("expected: a file past DIAL_PLAN_MAX_BYTES is not read",
+          os.path.getsize(p) > dh.DIAL_PLAN_MAX_BYTES and r(str(p)) is None)
+    p.write_text(_PLAN)
+    link = tmp_path / "link.txt"
+    link.symlink_to(p)
+    check("expected: a link is not followed", r(str(link)) is None)
+    folder = tmp_path / "folder.txt"
+    folder.mkdir()
+    check("expected: a directory -> None", r(str(folder)) is None)
+    fifo = tmp_path / "fifo.txt"
+    os.mkfifo(fifo)
+    check("expected: a FIFO neither blocks nor reads", r(str(fifo)) is None)
+    real = os.environ.get("SWITCHBOARD_DEVICE_DIALPLAN")
+    try:
+        os.environ["SWITCHBOARD_DEVICE_DIALPLAN"] = str(p)
+        check("expected: the environment names the file", r() == dh.normalize_dial_plan(_PLAN))
+    finally:
+        if real is None:
+            os.environ.pop("SWITCHBOARD_DEVICE_DIALPLAN", None)
+        else:
+            os.environ["SWITCHBOARD_DEVICE_DIALPLAN"] = real
+    check("expected: the default path",
+          dh.DEVICE_DIALPLAN_PATH == "/run/switchboard/device-dialplan.txt")
+
+
+def test_the_handset_dial_plan_is_read_from_p290_and_an_odd_answer_is_none() -> None:
+    wp = _PlanSession(_p290(_FACTORY))
+    check("P290: the plan as the handset reports it", dh.read_device_dial_plan(wp) == _FACTORY)
+    check("P290: one config_get for P290 alone, as tools/wp826.mjs reads it",
+          wp.paths == ["/config_get?pvalues=290&update_session=false"])
+    check("P290: a numeric pvalue is the same code",
+          dh.read_device_dial_plan(_PlanSession(_p290(_PLAN, 290))) == _PLAN)
+    check("P290: found among other codes",
+          dh.read_device_dial_plan(_PlanSession({"configs": [
+              {"pvalue": "330", "value": "1"}, {"pvalue": "290", "value": _PLAN}]})) == _PLAN)
+    for name, answer in (("no answer", None), ("not an object", ["290"]),
+                         ("no configs", {}), ("configs not a list", {"configs": "290"}),
+                         ("another code only", _p290(_PLAN, "291")),
+                         ("a null value", _p290(None)), ("a number", _p290(7)),
+                         ("an entry that is no object", {"configs": ["290"]}),
+                         ("a read that raises", RuntimeError("reset"))):
+        check(f"P290: {name} -> None", dh.read_device_dial_plan(_PlanSession(answer)) is None)
+
+
+def test_with_no_expected_plan_the_handset_is_not_asked(tmp_path) -> None:
+    wp = _PlanSession(_p290(_FACTORY))
+    check("no file: unknown",
+          dh.cordless_dial_plan(wp, str(tmp_path / "none.txt")) == "unknown")
+    check("no file: ...and the handset was not asked", wp.paths == [])
+    p = tmp_path / "device-dialplan.txt"
+    p.write_text(_PLAN + "\n")
+    check("file: the factory plan differs", dh.cordless_dial_plan(wp, str(p)) == "differs")
+    check("file: the needed plan matches",
+          dh.cordless_dial_plan(_PlanSession(_p290(_PLAN.replace(" ", ""))), str(p)) == "matches")
+    check("file: a failed read is unknown",
+          dh.cordless_dial_plan(_PlanSession(OSError("reset")), str(p)) == "unknown")
+
+
+def test_the_dial_plan_warning_is_logged_once_per_difference() -> None:
+    def warns(seq):
+        st: dict = {}
+        return [dh.dial_plan_warn(v, st) for v in seq]
+    check("warn: the first differs logs", warns(["differs"]) == [True])
+    check("warn: a difference that stays logs once",
+          warns(["differs"] * 4) == [True, False, False, False])
+    check("warn: an unknown between does not re-arm it",
+          warns(["differs", "unknown", "differs", None, "differs"]) == [True] + [False] * 4)
+    check("warn: a match re-arms it", warns(["differs", "matches", "differs"]) == [True, False, True])
+    check("warn: matches and unknown never log",
+          warns(["matches", "unknown", None, "matches"]) == [False] * 4)
+    check("warn: unknown first, then differs logs", warns(["unknown", "differs"]) == [False, True])
+
+
+def _drive_plan(tmp_path, answers, expected=_PLAN + "\n", password="x"):
+    """_drive_cordless for len(answers) cycles, the handset's P290 answer on
+    cycle c being answers[c] (raised when it is an exception), with no calls
+    on the handset. Returns (cordless publishes, notifications, the requests
+    the handset got, stdout)."""
+    import contextlib
+    import io
+    tmp_path.mkdir(parents=True, exist_ok=True)
+
+    def dial_plan(c):
+        a = answers[min(c, len(answers) - 1)]
+        if isinstance(a, BaseException):
+            raise a
+        return a
+    calls: list = []
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cordless, notes, _rows, _cap = _drive_cordless(
+            tmp_path, [], {}, cycles=len(answers), expected_plan=expected,
+            dial_plan=dial_plan, password=password, calls=calls)
+    return cordless, notes, calls, out.getvalue()
+
+
+def _plans(cordless):
+    return [a.get("dial_plan") for _st, a in cordless]
+
+
+def _health(cordless):
+    return [(st, a.get("reasons"), a.get("reachable")) for st, a in cordless]
+
+
+def test_a_cordless_on_the_needed_plan_reads_matches(tmp_path) -> None:
+    cordless, notes, calls, out = _drive_plan(tmp_path, [_p290(_PLAN.replace(" ", ""))] * 3)
+    check("matches: published on every cycle", _plans(cordless) == ["matches"] * 3)
+    check("matches: no warning", "WARNING" not in out)
+    check("matches: the health is untouched",
+          _health(cordless) == [("ok", [], True)] * 3 and notes == [])
+    reads = [(c, what) for c, what in calls if what.startswith("/config_get")]
+    check("matches: one login per poll, and the P290 read on that poll's session",
+          [c for c, what in calls if what == "login"] == [0, 1, 2]
+          and reads == [(c, "/config_get?pvalues=290&update_session=false") for c in range(3)])
+
+
+def test_a_cordless_on_another_plan_reads_differs_and_is_logged_once(tmp_path) -> None:
+    good, _n, _c, _o = _drive_plan(tmp_path / "needed", [_p290(_PLAN)] * 4)
+    cordless, notes, _calls, out = _drive_plan(tmp_path / "factory", [_p290(_FACTORY)] * 4)
+    check("differs: published on every cycle", _plans(cordless) == ["differs"] * 4)
+    check(f"differs: one warning for four polls ({out.count(_DIAL_WARNING)})",
+          out.count(_DIAL_WARNING) == 1)
+    check("differs: it says what it costs and where to look",
+          "every number may wait for the no-key-entry timer; see the device dial plan "
+          "line in the start log" in out)
+    check("differs: the health is the one the needed plan gets",
+          _health(cordless) == _health(good) == [("ok", [], True)] * 4)
+    check("differs: no alert", notes == [])
+
+
+def test_the_warning_comes_back_only_after_the_plan_matched(tmp_path) -> None:
+    f, m = _p290(_FACTORY), _p290(_PLAN)
+    cordless, notes, _calls, out = _drive_plan(
+        tmp_path, [f, None, RuntimeError("reset"), f, m, f, f])
+    check("again: the verdicts",
+          _plans(cordless) == ["differs", "unknown", "unknown", "differs", "matches",
+                               "differs", "differs"])
+    check(f"again: two warnings, the first difference and the one after the match "
+          f"({out.count(_DIAL_WARNING)})", out.count(_DIAL_WARNING) == 2)
+    check("again: no read changed the health",
+          _health(cordless) == [("ok", [], True)] * 7 and notes == [])
+
+
+def test_an_unknown_dial_plan_never_warns_or_judges(tmp_path) -> None:
+    base, _n, _c, _o = _drive_plan(tmp_path / "base", [_p290(_PLAN)] * 3)
+    cordless, notes, calls, out = _drive_plan(tmp_path / "nofile", [_p290(_FACTORY)] * 3,
+                                              expected=None)
+    check("no file: unknown on every cycle", _plans(cordless) == ["unknown"] * 3)
+    check("no file: the handset is not asked",
+          not any(what.startswith("/config_get") for _c, what in calls))
+    check("no file: no warning, no alert", "WARNING" not in out and notes == [])
+    for name, answer in (("no-answer", None), ("no-p290", {"configs": []}),
+                         ("null-plan", _p290(None)), ("raises", OSError("reset"))):
+        cordless, notes, _calls, out = _drive_plan(tmp_path / name, [answer] * 3)
+        check(f"read error ({name}): unknown", _plans(cordless) == ["unknown"] * 3)
+        check(f"read error ({name}): the health is the one a good read gets",
+              _health(cordless) == _health(base) and notes == [])
+        check(f"read error ({name}): no warning", "WARNING" not in out)
+
+
+def test_the_sensor_carries_the_verdict_and_nothing_else_new(tmp_path) -> None:
+    secret = "pw-sentinel-c4a9"
+    cordless, _n, _c, out = _drive_plan(tmp_path, [_p290(_FACTORY)] * 2, password=secret)
+    attrs = cordless[-1][1]
+    check(f"attrs: the keys published before, and dial_plan ({sorted(attrs)})",
+          set(attrs) == {"friendly_name", "icon", "reasons", "reachable", "sip_registered",
+                         "health", "battery_pct", "charging", "battery_health",
+                         "wifi_connected", "wifi_signal", "wifi_ssid", "measured_at",
+                         "poll_interval_s", "dial_plan"})
+    blob = json.dumps([a for _st, a in cordless])
+    for name, text in (("the password", secret), ("the session id", "sid-sentinel-5f0c"),
+                       ("the handset's plan", "x+ |"), ("its star rule", "*xx*x+"),
+                       ("the expected plan", "7[1-9]"), ("its long-distance rule", "1[2-9]xx")):
+        check(f"secrets: {name} is not published", text not in blob)
+        check(f"secrets: {name} is not logged", text not in out)
+    sets = []
+
+    class _HA:
+        @staticmethod
+        def set_state(eid, state, attrs=None):
+            sets.append(dict(attrs or {}))
+            return True
+    real_ha = sys.modules.get("ha_client")
+    sys.modules["ha_client"] = _HA
+    try:
+        for snap, want in (({"reachable": True, "api_ok": False}, "unknown"),
+                           ({"reachable": None, "api_ok": False}, "unknown"),
+                           ({"reachable": True, "api_ok": True, "dial_plan": "matches"}, "matches"),
+                           ({"reachable": True, "api_ok": True, "dial_plan": "differs"}, "differs"),
+                           ({"reachable": True, "api_ok": True, "dial_plan": _FACTORY}, "unknown"),
+                           ({"reachable": True, "api_ok": True, "dial_plan": {"v": 1}}, "unknown")):
+            dh._publish_cordless("ok", [], snap)
+            check(f"attrs: {snap.get('dial_plan')!r} publishes {want}",
+                  sets[-1].get("dial_plan") == want)
+    finally:
+        if real_ha is None:
+            sys.modules.pop("ha_client", None)
+        else:
+            sys.modules["ha_client"] = real_ha
+
+
+def test_the_p290_read_goes_through_the_polls_own_session(monkeypatch, tmp_path) -> None:
+    """Through the real _WP and its request layer: one /access and one
+    /dologin per poll, then the reads, the P290 read last, on the same sid and
+    cookie, with the Referer and Origin the handset requires."""
+    sent: list = []
+
+    class FakeResp:
+        status = 200
+
+        def __init__(self, body):
+            self._body = json.dumps(body).encode()
+
+        def getheaders(self):
+            return [("Set-Cookie", "session=abc; path=/")]
+
+        def read(self):
+            return self._body
+
+    class FakeConn:
+        def __init__(self, *a, **kw):
+            self.sock, self.path = None, None
+
+        def connect(self):
+            self.sock = object()
+
+        def request(self, method, path, body=None, headers=None):
+            self.path = path
+            sent.append((method, path, dict(headers or {})))
+
+        def getresponse(self):
+            p = self.path
+            if p == "/cgi-bin/access":
+                return FakeResp({"response": "success", "body": "salt-1"})
+            if p == "/cgi-bin/dologin":
+                return FakeResp({"response": "success", "body": {"sid": "S1", "role": "admin"}})
+            if p.startswith("/cgi-bin/config_get"):
+                return FakeResp(_p290(_PLAN))
+            return FakeResp({})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(dh.http.client, "HTTPSConnection", FakeConn)
+    monkeypatch.setattr(dh, "_tcp_open", lambda ip, port: True)
+    plan = tmp_path / "device-dialplan.txt"
+    plan.write_text(_PLAN + "\n")
+    monkeypatch.setenv("SWITCHBOARD_DEVICE_DIALPLAN", str(plan))
+    monkeypatch.setenv("SWITCHBOARD_CALLQOS", str(tmp_path / "no-ledger.jsonl"))
+    snap = dh.probe_cordless("192.0.2.1", "hunter2")
+    paths = [p for _m, p, _h in sent]
+    check("session: the API was read", snap.get("api_ok") is True)
+    check("session: the handset's plan matches", snap.get("dial_plan") == "matches")
+    check("session: one login",
+          paths.count("/cgi-bin/access") == 1 and paths.count("/cgi-bin/dologin") == 1)
+    check(f"session: the P290 read last, once, on the login's sid ({paths})",
+          [p for p in paths if p.startswith("/cgi-bin/config_get")]
+          == ["/cgi-bin/config_get?pvalues=290&update_session=false&sid=S1"]
+          and paths[-1].startswith("/cgi-bin/config_get"))
+    method, _p, headers = sent[-1]
+    check("session: a GET with the Referer, Origin and cookie the handset requires",
+          method == "GET" and headers.get("Referer") == "https://192.0.2.1/"
+          and headers.get("Origin") == "https://192.0.2.1"
+          and headers.get("Cookie") == "session=abc")
+    check("session: the plan text is not kept in the snapshot",
+          all(v != _PLAN for v in snap.values()))
 
 
 if __name__ == "__main__":
