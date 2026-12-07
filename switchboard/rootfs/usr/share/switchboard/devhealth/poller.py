@@ -974,6 +974,10 @@ def dial_plan_warn(verdict: str | None, st: dict) -> bool:
 # that can clear WITHOUT a new measurement (the call ages out of mos_window), so
 # run() tells a recovery from a lapse by it (see clear_is_fresh).
 MOS_REASON = "last call quality poor"
+# The reason classify_cordless gives when the handset answers but the login
+# fails. Such a cycle read nothing else off it (see reasons_after).
+API_REASON = ("cordless answers on the network but its admin API is unreadable "
+              "(wrong cordless_password, or a cordless_cert_sha256 mismatch)")
 UNREGISTERED_REASON = ("not registered with Switchboard — it cannot ring "
                        "(alarm/announce endpoint offline)")
 # The registration critical needs the cordless unregistered in this many
@@ -1052,8 +1056,7 @@ def classify_cordless(snap: dict, th: dict,
                 and snap.get("last_mos_ledger_tx") == "impaired"):
             reasons.append(f"{MOS_REASON} (MOS {m:.1f}, {age}s ago)")
     elif snap.get("reachable"):
-        reasons.append("cordless answers on the network but its admin API is unreadable "
-                       "(wrong cordless_password, or a cordless_cert_sha256 mismatch)")
+        reasons.append(API_REASON)
 
     # Its own return: the level below is derived from the reason TEXT, and only
     # a battery reason is promoted to critical there.
@@ -1237,6 +1240,20 @@ def clear_is_fresh(last_reasons: list[str] | None, call_end: float | None,
     if any(not r.startswith(MOS_REASON) for r in (last_reasons or [])):
         return True
     return call_end is not None and (prev_end is None or call_end > prev_end + 1)
+
+
+def reasons_after(st: dict, reasons: list[str]) -> list[str]:
+    """The reasons to keep on the cordless's alert state `st` after an unhealthy
+    cycle that read `reasons`: those, except that a cycle which could not log in
+    does not replace a poor call an alert out rests on. That cycle measured
+    nothing about the call. Through v0.130.0 it did replace it, so one failed
+    login on the poll before the call left mos_window made clear_is_fresh read
+    the clear as "recovered", though no call had been measured again."""
+    last = st.get("reasons") or []
+    if (st.get("alerted") and reasons == [API_REASON]
+            and last and all(r.startswith(MOS_REASON) for r in last)):
+        return list(last)
+    return list(reasons)
 
 
 # --------------------------------------------------------------------------- #
@@ -2093,7 +2110,7 @@ def run() -> None:
                     or (level == "ok" and registered is False))
                 # With nothing probed such a cycle measured only the
                 # registration, so its 'ok' is not published over the alert
-                # either. The last judged level and reasons stay on the sensor
+                # either. The last judged level and kept reasons stay on the sensor
                 # (cst, unhealthy while an alert is out), beside what this
                 # cycle did read, sip_registered false and reachable null, with
                 # a fresh stamp. Publishing nothing left the previous cycle's
@@ -2129,7 +2146,7 @@ def run() -> None:
                 # call can lapse without a new measurement (clear_is_fresh).
                 fresh = clear_is_fresh(cst.get("reasons"), call_end, prev_end)
                 if level != "ok" and not held:
-                    cst["reasons"] = list(reasons)
+                    cst["reasons"] = reasons_after(cst, reasons)
                     if call_end is not None:
                         cst["mos_call_end"] = call_end
                 # A registration loss has already passed its own gate, two

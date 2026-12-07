@@ -422,9 +422,12 @@ replaces the alert rather than removing it. For the cordless, a clear is
 reason that clears with nothing new measured: the call ages out of the 15-minute
 window. Such a clear, with no newer scored call, is titled "alert lapsed"
 instead, and says the state is unknown until the next call. Every other reason
-(registration, reachability, battery, Wi-Fi) is measured again each cycle, so
-its clearing is a recovery; before v0.119.0 those read as lapses too whenever
-no newer call had been scored.
+(registration, reachability, battery, Wi-Fi, the admin API) is measured again
+each cycle, so its clearing is a recovery; before v0.119.0 those read as lapses
+too whenever no newer call had been scored. What counts is the last unhealthy
+cycle, except that one on which the handset answered but the login failed does
+not stand in for a poor call: through v0.130.0 a failed login just before the
+call aged out turned a lapse into "recovered".
 
 **The alerts survive an add-on restart** (v0.119.1). Each device's alert is
 kept in `/data/state/devhealth-alerts.json`: its level and reasons, when it was

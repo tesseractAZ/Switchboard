@@ -2918,8 +2918,10 @@ def test_after_a_host_reboot_an_alert_still_out_is_raised_again() -> None:
           "no longer that a reboot's recovery replaces nothing",
           "Not restored: an alert raised before a host reboot" in page
           and "replaces nothing" not in page)
+    # The release that says so may have been rotated into the archive.
     check("host reboot: so does the changelog",
-          "or raised before a host reboot" in flat(root / "CHANGELOG.md"))
+          any("or raised before a host reboot" in flat(root / n)
+              for n in ("CHANGELOG.md", "CHANGELOG-ARCHIVE.md")))
 
 
 def test_with_no_boot_id_to_read_a_restart_restores_the_alert_as_before() -> None:
@@ -3457,7 +3459,8 @@ def test_a_restored_alert_closes_at_the_first_reading_that_can_clear_it_at_every
     root = _SRC.parents[5]
     flat = lambda p: " ".join(p.read_text(encoding="utf-8").split())  # noqa: E731
     page = flat(root / "docs" / "reference" / "health-monitoring.md")
-    log = flat(root / "CHANGELOG.md")
+    # The release that states it may have been rotated into the archive.
+    log = flat(root / "CHANGELOG.md") + " " + flat(root / "CHANGELOG-ARCHIVE.md")
     check("phases: the health monitoring page states both, counted from the start",
           "a restored gateway alert clears 360 s after the start" in page
           and "0 to 360 s after the start, by that sample's phase" in page)
@@ -4424,6 +4427,210 @@ def test_a_dial_plan_that_did_not_match_is_read_again_on_the_next_poll(tmp_path)
           _plans(cordless) == ["matches", "unknown", "matches", "matches"]
           and _p290_reads(calls) == [0, 2])
     check("not matched: no warning from any of it", "WARNING" not in out)
+
+
+def test_the_dial_plan_cache_is_timed_on_the_monotonic_clock(tmp_path) -> None:
+    """The hour is counted on time.monotonic(). A wall clock corrected part-way
+    through it neither ends the hour early (a step ahead) nor stretches it (a
+    step back): timed on the wall clock, two hours ahead read P290 again at
+    once, and two hours back not for three hours."""
+    m = _p290(_PLAN)
+    for why, jump in (("two hours ahead", 7200), ("two hours back", -7200),
+                      ("half an hour ahead", 1800), ("half an hour back", -1800)):
+        clk = _Clock(steps=[(300, jump)])
+        cordless, _n, calls, _out = _drive_plan(tmp_path / why.replace(" ", "-"), [m] * 62,
+                                                clock=clk, interval=120)
+        check(f"monotonic, {why}: precondition — the wall clock was stepped during the run",
+              clk.time() == clk.start_wall + 61 * 120 + jump)
+        check(f"monotonic, {why}: P290 is still read every 3600 s ({_p290_reads(calls)})",
+              _p290_reads(calls) == [0, 30, 60] and _plans(cordless) == ["matches"] * 62)
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.1: a poll that could not log in does not replace the poor call an alert
+# rests on. run() kept the last unhealthy cycle's reasons whatever they were,
+# and judged the clear by them. One failed login just before a poor call left
+# mos_window made them "admin API is unreadable", which is measured every cycle,
+# so a poor call that merely aged out was reported as "recovered".
+# --------------------------------------------------------------------------- #
+_API_REASON = "admin API is unreadable"
+
+
+def _aging_poor_call(tmp_path, cycles, failed=(), newer_from=None, age=820, after=None):
+    """A corroborated poor call (MOS 2.2) through the real loop
+    (_drive_cordless), 30 s a cycle. It ended `age` s before cycle 0: at the
+    default 820 s, cycles 0 to 2 read it 820, 850 and 880 s old, inside
+    mos_window (900 s), and cycle 3 at 910 s, outside it. The login fails on
+    the cycles in `failed`. With `newer_from`, a good call that ended 10 s
+    before that cycle is on the handset from it.
+
+    `after`, an earlier call's return value, is that run's restart: the next
+    cycle of the same schedule, 30 s on, with the same poor call and the same
+    alert-latch file. Returns {"states", "reasons" (per cycle), "notes"
+    ((title, message)...), "titles", "latch" (what the file then holds for the
+    cordless, None with no file), "clock", "stop" (the poor call's end)}."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    clk = _Clock() if after is None else _Clock(wall=after["clock"].time() + 30,
+                                                mono=after["clock"].mono + 30)
+    stop = int(clk.start_wall) - age if after is None else after["stop"]
+    legs = [_live_leg(stop - 1, loss_tx_pct=2.5)]
+    good = None if newer_from is None else int(clk.start_wall) + 30 * newer_from - 10
+    if good is not None:
+        legs.append(_live_leg(good - 1))
+
+    def records(c):
+        recs = {"record0": _handset(stop, "2.2")}
+        if good is not None and c >= newer_from:
+            recs["record1"] = _handset(good, "4.4")
+        return recs
+    cordless, notes, _rows, _cap = _drive_cordless(
+        tmp_path, legs, records, cycles=cycles, clock=clk, login_ok=lambda c: c not in failed)
+    path = tmp_path / "devhealth-alerts.json"
+    return {"states": [st for st, _a in cordless],
+            "reasons": [a.get("reasons") or [] for _st, a in cordless],
+            "notes": notes, "titles": [t for t, _m in notes],
+            "latch": _saved(str(path))["cordless"] if path.exists() else None,
+            "clock": clk, "stop": stop}
+
+
+def test_a_failed_login_before_a_poor_call_ages_out_is_still_a_lapse(tmp_path) -> None:
+    r = _aging_poor_call(tmp_path / "steady", 4)
+    check(f"login: precondition — with every login good, the alert lapses ({r['titles']})",
+          r["titles"] == [_CL_DEG, _CL_LAPSED])
+    check("login: precondition — it was raised on the poor call alone",
+          len(r["reasons"][1]) == 1 and r["reasons"][1][0].startswith(dh.MOS_REASON))
+    for why, failed, cycles in (("the last cycle in the window", (2,), 4),
+                                ("the cycle the call leaves the window on", (3,), 5),
+                                ("both", (2, 3), 5), ("six of them", range(2, 8), 9)):
+        r = _aging_poor_call(tmp_path / why.replace(" ", "-"), cycles, failed=failed)
+        bad = [c for c, rs in enumerate(r["reasons"]) if any(_API_REASON in x for x in rs)]
+        check(f"login fails on {why}: precondition — 'degraded' on the API alone there ({bad})",
+              bad == list(failed) and all(len(r["reasons"][c]) == 1 for c in failed)
+              and r["states"] == ["degraded"] * (cycles - 1) + ["ok"])
+        check(f"login fails on {why}: one alert, and its clear is 'alert lapsed', not "
+              f"'recovered' ({r['titles']})", r["titles"] == [_CL_DEG, _CL_LAPSED])
+        check(f"login fails on {why}: ...saying nothing new was measured",
+              "nothing new was measured" in r["notes"][1][1])
+    # A newer good call is the poor one measured again.
+    for why, newer, cycles in (("on the clearing cycle", 3, 4), ("on the failed cycle", 2, 4)):
+        r = _aging_poor_call(tmp_path / f"newer-{newer}", cycles, failed=(2,), newer_from=newer)
+        check(f"login: control — a newer good call, ended before {why[3:]}, is a recovery "
+              f"({r['titles']})", r["titles"] == [_CL_DEG, _CL_OK])
+    # The API itself out, with a poor call too old to count on the handset.
+    r = _aging_poor_call(tmp_path / "outage", 4, failed=(0, 1, 2), age=2000)
+    check(f"login: control — an alert raised on the API is a recovery when the login works "
+          f"({r['titles']})", r["titles"] == [_CL_DEG, _CL_OK] and _API_REASON in r["notes"][0][1])
+    # ...and with the poor call still counting on the cycle before the alert.
+    r = _aging_poor_call(tmp_path / "outage-2", 4, failed=(1, 2), age=820)
+    check(f"login: control — the API out on the cycle that raises the alert, though the cycle "
+          f"before read a poor call: a recovery ({r['titles']})",
+          r["titles"] == [_CL_DEG, _CL_OK] and _API_REASON in r["notes"][0][1])
+
+
+def test_a_failed_login_across_a_restart_is_still_a_lapse(tmp_path) -> None:
+    """The latch saves the reasons the alert rests on, so a restart after the
+    failed login, or a failed login after the restart, is no recovery either."""
+    def check_lapse(why, r1, r2):
+        check(f"{why}: precondition — the first run leaves the alert out ({r1['titles']})",
+              r1["titles"] == [_CL_DEG])
+        check(f"{why}: the restarted run's clear is 'alert lapsed' ({r2['titles']})",
+              r2["titles"] == [_CL_LAPSED])
+        check(f"{why}: the latch on disk is cleared", r2["latch"]["alerted"] is None)
+
+    d = tmp_path / "before"
+    r1 = _aging_poor_call(d, 3, failed=(2,))
+    check(f"login, then restart: the latch keeps the poor call and its end ({r1['latch']})",
+          r1["latch"]["reasons"] == r1["reasons"][1]
+          and r1["latch"]["call_end"] == float(r1["stop"]))
+    check_lapse("login, then restart", r1, _aging_poor_call(d, 1, after=r1))
+
+    d = tmp_path / "after"
+    r1 = _aging_poor_call(d, 2)
+    check_lapse("restart, then login", r1, _aging_poor_call(d, 2, failed=(0,), after=r1))
+
+    d = tmp_path / "newer"
+    r1 = _aging_poor_call(d, 3, failed=(2,))
+    r2 = _aging_poor_call(d, 1, newer_from=0, after=r1)
+    check(f"restart: control — a newer good call is a recovery ({r2['titles']})",
+          r1["titles"] == [_CL_DEG] and r2["titles"] == [_CL_OK])
+    d = tmp_path / "outage"
+    r1 = _aging_poor_call(d, 3, failed=(0, 1, 2), age=2000)
+    r2 = _aging_poor_call(d, 1, after=r1)
+    check(f"restart: control — an alert raised on the API is a recovery ({r2['titles']})",
+          r1["titles"] == [_CL_DEG] and r2["titles"] == [_CL_OK]
+          and r1["latch"]["call_end"] is None)
+
+
+def test_only_a_failed_login_leaves_the_poor_call_in_place() -> None:
+    """Each cycle's snapshot given, through the real loop: a condition that was
+    measured (Wi-Fi, battery, reachability) still replaces the poor call, so
+    its clearing is the recovery it was on 0.130.0."""
+    def poor(end, **kw):
+        return {**_HEALTHY_SNAP, "last_mos": 2.2, "last_mos_age_s": 100, "last_mos_end_ts": end,
+                "last_mos_ledger_tx": "impaired", **kw}
+    p, aged = poor(1000.0), poor(1000.0, last_mos_age_s=1000)
+    good = {**poor(1300.0), "last_mos": 4.4, "last_mos_ledger_tx": "clean"}
+    weak, low = {"wifi_signal": 1}, {"battery_pct": 25, "charging": False}
+    dead = {**_HEALTHY_SNAP, "battery_pct": 10, "charging": False}
+    api = {"reachable": True, "api_ok": False}
+    gone = {"reachable": False, "api_ok": False}
+
+    def titles(*snaps):
+        left = list(snaps)
+        _s, notes = _drive_loop(_reg_rollup(False), len(snaps), interval=120,
+                                probe=lambda *a, **k: dict(left.pop(0)),
+                                env={"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"})
+        check("cycles: precondition — every snapshot was read", left == [])
+        return [t for t, _m in notes if "cordless" in t]
+    for why, snaps, want in (
+            ("nothing else", (p, p, aged), [_CL_DEG, _CL_LAPSED]),
+            ("a failed login", (p, p, api, aged), [_CL_DEG, _CL_LAPSED]),
+            ("failed logins and the same call between", (p, p, api, p, api, aged),
+             [_CL_DEG, _CL_LAPSED]),
+            ("a newer poor call, then a failed login",
+             (p, p, poor(1300.0), api, poor(1300.0, last_mos_age_s=1000)), [_CL_DEG, _CL_LAPSED]),
+            ("a failed login, then a newer good call", (p, p, api, good), [_CL_DEG, _CL_OK]),
+            ("weak Wi-Fi measured back to normal", (p, p, {**aged, **weak}, aged),
+             [_CL_DEG, _CL_OK]),
+            ("a low battery, then charging", (p, p, {**aged, **low}, aged), [_CL_DEG, _CL_OK]),
+            ("weak Wi-Fi, then a failed login", (p, p, {**aged, **weak}, api, aged),
+             [_CL_DEG, _CL_OK]),
+            ("unreachable on two cycles", (p, p, gone, gone, aged), [_CL_DEG, _CL_CRIT, _CL_OK]),
+            # ...and no login after the poor call that a critical alert came down to.
+            ("a dead battery first, then a failed login", (dead, dead, p, api, aged),
+             [_CL_CRIT, _CL_LAPSED])):
+        got = titles(*snaps)
+        check(f"poor call, then {why}: {want} ({got})", got == want)
+    # Alerts that never rested on the poor call alone, as before.
+    w, wp = {**_HEALTHY_SNAP, **weak}, poor(1000.0, **weak)
+    for why, snaps, want in (
+            ("weak Wi-Fi alone", (w, w, _HEALTHY_SNAP), _CL_OK),
+            ("weak Wi-Fi and a poor call, then a failed login", (wp, wp, api, aged), _CL_OK),
+            ("the API, then again after a poor call", (api, api, aged, p, api, api, aged), _CL_OK)):
+        got = titles(*snaps)
+        check(f"raised on {why}: 'recovered' ({got})", got[-1] == want and _CL_LAPSED not in got)
+
+
+def test_the_reasons_kept_after_a_failed_login() -> None:
+    after = dh.reasons_after
+    mos, api = [f"{dh.MOS_REASON} (MOS 2.2, 850s ago)"], [dh.API_REASON]
+    out = {"alerted": "degraded", "reasons": mos}
+    check("kept: a failed login leaves the poor call", after(out, api) == mos)
+    check("kept: ...but not where no alert is out",
+          after({"alerted": None, "reasons": mos}, api) == api and after({"reasons": mos}, api) == api)
+    check("kept: ...nor where the alert rests on something else, or on nothing known",
+          after({**out, "reasons": ["weak"]}, api) == api
+          and after({**out, "reasons": mos + ["weak"]}, api) == api
+          and after({**out, "reasons": []}, api) == api and after({"alerted": "degraded"}, api) == api)
+    for rs in (["weak"], mos + ["weak"], [dh.UNREGISTERED_REASON] + api,
+               [f"{dh.MOS_REASON} (MOS 1.9, 30s ago)"]):
+        check(f"kept: any other reading replaces it ({rs})", after(out, rs) == rs)
+    check("kept: a copy, so the state and the cycle never share a list",
+          after(out, api) is not mos and after(out, api) is not api)
+    check("kept: classify_cordless gives that very reason for a failed login",
+          dh.classify_cordless({"reachable": True, "api_ok": False},
+                               {"mos_min": 3.0, "mos_window": 900, "battery_warn": 30,
+                                "battery_crit": 15, "wifi_min": 2}) == ("degraded", api))
 
 
 if __name__ == "__main__":

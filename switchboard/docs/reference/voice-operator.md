@@ -50,8 +50,9 @@ not logged.
 
 Say what you want:
 
-- **A room name** ("Kitchen", "the study") or a **spoken extension** ("seven four")
-  — you're connected to that room. Add aliases with `operator_synonyms`.
+- **A room name** ("Kitchen", "the study") or a **spoken extension** ("seven four",
+  "seventy-four") — you're connected to that room. Add aliases with
+  `operator_synonyms`.
 - **"Wake me up"** — jumps to the wake-up flow ([Wake-up calls](wake-ups-and-clock.md#wake-up-calls--dial-32)).
 - **"Lights"** / **"automation"** — jumps to the home-automation menu (below).
 - **"What time is it"** — jumps to the talking clock ([Talking clock](wake-ups-and-clock.md#talking-clock--dial-31)).
@@ -74,10 +75,18 @@ The two exceptions sit *ahead* of room matching entirely: "wake me up" and
 "lights"/"automation" are tested first, so a room you literally name "Lights"
 would be shadowed by the automation flow.
 
+A spoken extension wins over a feature word too. Since v0.130.1 a number said
+right before a unit, such as "seventy-two degrees", "75 percent" or "eleven
+o'clock", is not taken as an extension, here or at 411.
+
 A feature you name but have disabled falls through to a polite goodbye. If it
 can't understand you after two tries, it says so and hangs up. Room-name matching
 is deliberately forgiving of narrowband tail-clipping ("Base" → "Basement"), and
-refuses to guess between two similar names.
+refuses to guess between two similar names. Since v0.130.1 a pause inside a
+number ("seventy... four") or an "oh" before it ("oh, seven four") does not
+matter, with two exceptions. A pause after a number that is itself an extension
+ends it: "eighty... one" connects `80` where that is a room. And a number with a
+pause in it gives way to a feature word here, and to a cancel or list word at 411.
 
 Dialing `0` also **clears the caller's own message-waiting indicator** — the
 stutter tone means "call the operator", and they just did. It is cleared after
@@ -102,9 +111,9 @@ starts, including when it is dialled by its own code.
 Say a room name to be connected, or say **"list"** to hear every room and its
 extension read out. Resolution is ordered so a mishearing degrades safely:
 
-1. an **unambiguous** room match (score ≥ 0.9 — exact name, synonym, or a
-   recognizer-clipped prefix) connects outright, so a room genuinely called
-   "List" or "Cancel" is still reachable by name;
+1. an **unambiguous** room match (score ≥ 0.9 — exact name, synonym, spoken
+   extension, or a recognizer-clipped prefix) connects outright, so a room
+   genuinely called "List" or "Cancel" is still reachable by name;
 2. otherwise a cancel word ("goodbye", "never mind", "stop") ends the call;
 3. otherwise a fuzzy "list" reads the directory — the narrowband line turns
    *list* into *lift* / *least* / *last*, and those used to clear the room

@@ -1,7 +1,39 @@
 # Changelog
 
-Recent releases. Releases up to 0.119.0 are in the
+Recent releases. Releases up to 0.119.1 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.1
+
+**A room number said with a pause in it connects, a temperature or a percentage
+no longer rings a room, and a failed login no longer turns a lapsed cordless
+alert into a recovery.**
+
+- **A pause inside a spoken extension no longer re-prompts.** On 0.130.0 a tens
+  word never took its unit across punctuation, so a caller who hesitated
+  ("Seventy... six.", "Seventy, uh, seven.", "Seventy. Six.") reached no room,
+  and the operator or 411 asked again. The number is still read that way first.
+  When that finds no room, and no room is clearly named, it is read again with
+  the pauses ignored: those three now reach `76`, `77` and `76`. "Seventy. Seven
+  one." is still `71`, "Eighty... one." still `80`, and "Seventy... one moment."
+  still asks again. A feature word at the operator, or a cancel or list word at
+  411, still comes before a number with a pause in it.
+- **An "oh" before the number is ignored.** "Oh, seven one." was read as the
+  digits 0, 7, 1 and re-prompted; it now connects `71`. "Eight oh" is still `80`.
+- **A number said right before a unit no longer rings a room.** At the operator
+  and at 411, "seventy-two degrees", "75%" or "eleven o'clock" is not taken as an
+  extension, and the rest of the reply connects only when it clearly names a room
+  or an extension.
+- **A failed login no longer turns a lapsed call-quality alert into a
+  recovery.** The clear of a cordless alert was judged by the reasons of the last
+  unhealthy poll, so one poll that could not log in just before a poor call left
+  the 15-minute window was enough to post "Cordless recovered — back to normal."
+  with no call measured since. A poll on which the handset answers but the login
+  fails no longer replaces the poor call, so the clear reads "alert lapsed".
+  0.130.0 corrected the slow-poll form of this.
+- **Documentation.** The cordless page said a dial plan changed on the handset
+  after it matched shows within the hour. It can take an hour plus one poll. The
+  voice-operator page says when a spoken number is not an extension.
 
 ## 0.130.0
 
@@ -436,32 +468,3 @@ documentation pass are corrected.**
   reader. A set saved before keeps its mode until an extension registers for the
   first time. The low-MOS capture goes back to root on its next write; on
   installs that ran v0.102.0 to v0.108.x it was owned by `asterisk`.
-
-## 0.119.1
-
-**The gateway alert needs two link-health samples, not two of its own cycles.**
-
-- Gateway health is read every 120 s off a rollup published every 300 s, so
-  a GXW reboot caught by one sample (a firmware auto-install at 01:00, the
-  weekly reboot) was read twice and raised "all 8 gateway ports down", then
-  its recovery. The alert now advances only on a sample with a new
-  `measured_at`, as the cordless's registration does, and goes out on the
-  first read of the second; a recovery comes on the first new sample that
-  reads `ok`. A rollup without `measured_at` is judged cycle by cycle.
-- No reading inside the 360 s startup grace counts. Its "re-registers"
-  reading is still published but no longer raised as a card, and a gateway
-  already down at start alerts 480 to 720 s after the start (was 480 s).
-- The cause is decided a sample later. In 3,000 simulated outages the gateway
-  and outage alerts named the same cause in all; before, they differed in
-  198, each a cordless dropping one sample after the ports.
-- Gateway and cordless alerts survive an add-on restart. Each is kept in
-  `/data/state` with whether its card was shown and the host boot; a shown
-  alert is not raised again, and its recovery still comes (a gateway already
-  back clears on the first sample read after the grace, 360 s after the
-  start). One not shown, raised over 7 days earlier, or raised before a host
-  reboot, which clears Home Assistant's cards, is raised again if the
-  condition persists.
-- The fleet-outage alert is not restored after a host reboot either. Its
-  latch now carries the host boot, so an outage still on is announced again,
-  card and push, on the second settled sample, and one already over posts no
-  recovery.

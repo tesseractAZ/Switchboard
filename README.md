@@ -9,7 +9,7 @@ and handset announcement, which it tracks until a ledger records whether it
 arrived.
 
 > **Scale:** ten supervised services and about 28,000 lines of service code.
-> **Verification:** 1,949 tests, mutation testing on selected releases, and CodeQL
+> **Verification:** 1,969 tests, mutation testing on selected releases, and CodeQL
 > `security-extended` full scans on every pull request.
 > **Runtime:** a narrowed AppArmor profile; G.711 µ-law is the only codec on the
 > wire, so calls are never converted between codecs; speech recognition and
@@ -287,7 +287,7 @@ reporting process are in [SECURITY.md](switchboard/SECURITY.md).
 
 ## How it's verified
 
-- **1,949 tests** (about 44,000 lines) run in CI on pull requests and pushes to
+- **1,969 tests** (about 45,000 lines) run in CI on pull requests and pushes to
   `main`.
 - **Mutation testing on selected releases.** Releases 0.77–0.80 and 0.96–0.100
   applied 130 deliberate defects to the source, and their release records count
