@@ -3282,8 +3282,10 @@ def test_after_a_host_reboot_a_fleet_still_down_is_announced_again() -> None:
     check("reboot: the health monitoring page says the outage alert is not restored after a "
           "host reboot", "Not restored: an outage alert raised before a host reboot"
           in flat(root / "docs" / "reference" / "health-monitoring.md"))
+    # The release that says so may have been rotated into the archive.
     check("reboot: so does the changelog",
-          "The fleet-outage alert is not restored after a host reboot" in flat(root / "CHANGELOG.md"))
+          any("The fleet-outage alert is not restored after a host reboot" in flat(root / n)
+              for n in ("CHANGELOG.md", "CHANGELOG-ARCHIVE.md")))
 
 
 def test_after_a_host_reboot_a_fleet_already_back_gets_no_recovery() -> None:

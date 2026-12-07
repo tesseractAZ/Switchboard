@@ -115,6 +115,22 @@ def test_resolve_stopword_guard() -> None:
           act == "connect" and ext == "16")
 
 
+def test_resolve_a_hesitating_number_connects_and_a_quantity_does_not() -> None:
+    rooms = [{"ext": "71", "name": "Family Room"}, {"ext": "72", "name": "Kitchen"},
+             {"ext": "76", "name": "Office"}, {"ext": "77", "name": "Guest Room"}]
+    for t, ext in [("Seventy... six.", "76"), ("Seventy, uh, seven.", "77"),
+                   ("Seventy. Six.", "76"), ("Seventy\u2026 six", "76"),
+                   ("Seventy, um, one, please.", "71"), ("Seventy. One.", "71"),
+                   ("Uh, seventy... uh... two.", "72"), ("Seventy? Seven.", "77"),
+                   ("Extension seventy, two.", "72"), ("70... 2.", "72"),
+                   ("Oh, seven one.", "71"), ("Seventy. Seven one.", "71")]:
+        got = _resolve(t, rooms)
+        check(f"number {t!r} -> connect {ext} (got {got})", got == ("connect", ext))
+    for t in ("Is it seventy-two degrees?", "Seventy-one percent.", "72%"):
+        got = _resolve(t, rooms)
+        check(f"quantity {t!r} -> reprompt (got {got})", got == ("reprompt", None))
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

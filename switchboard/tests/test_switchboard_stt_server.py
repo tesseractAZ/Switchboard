@@ -330,6 +330,56 @@ def test_the_option_reaches_switchboard_stt_through_features_json(tmp_path, monk
               (repr(HEARD) in got.err) is words and ("zebra" in got.err) is words)
 
 
+# --------------------------------------------------------------------------- #
+# Rooms mode: an extension, a hesitation, or a number with a unit
+# --------------------------------------------------------------------------- #
+ROOMS = [{"ext": e, "name": n} for e, n in (
+    ("71", "Family Room"), ("72", "Kitchen"), ("73", "Living Room"),
+    ("74", "Master Bedroom"), ("75", "Garage"), ("76", "Office"), ("77", "Guest Room"),
+    ("78", "Gym"), ("79", "Cordless"), ("80", "Computer"))]
+
+
+def _rooms(form: str, want: str, rooms=ROOMS, synonyms=None) -> None:
+    got = stt.resolve_rooms_text(form, rooms, synonyms)
+    check(f"rooms: {form!r} -> {want!r} (got {got!r})", got == want)
+
+
+def test_rooms_a_hesitation_connects() -> None:
+    # 0.130.0 asked again for every one of these; after two, the caller is cut off.
+    for form, want in [("Seventy... six.", "76"), ("Seventy, uh, seven.", "77"),
+                       ("Seventy. Six.", "76"), ("Seventy\u2026 six", "76"),
+                       ("Seventy, um, one, please.", "71"), ("Seventy. Um. Two.", "72"),
+                       ("Extension seventy... eight.", "78"), ("Seventy, nine.", "79"),
+                       ("Uh, seventy... uh... four.", "74"), ("Seventy? Five.", "75"),
+                       ("70... 3.", "73"), ("Oh, seven one.", "71"),
+                       ("Seventy. Seven one.", "71"), ("Eighty, eight-zero.", "80")]:
+        _rooms(form, want)
+    # Not a room, and not a feature: ask again.
+    for form in ("Seventy.", "Seventy... ten.", "Thirty... one.", "Sixty, uh, one.",
+                 "Seventy... one moment.", "Uh, seventy. One second."):
+        _rooms(form, "")
+
+
+def test_rooms_a_plain_extension_still_connects() -> None:
+    for form, want in [("Seventy-two.", "72"), ("Extension seventy-two, please.", "72"),
+                       ("72", "72"), ("Seven two.", "72"), ("Page seventy-two.", "72"),
+                       # A feature word in the same breath takes nothing from it.
+                       ("The power is off, seventy-two.", "72"),
+                       ("Seventy-two, please. The power is out in the garage.", "72"),
+                       ("Get me seventy-two, the power is out.", "72"),
+                       ("Seventy-two, if you have the time.", "72")]:
+        _rooms(form, want)
+
+
+def test_rooms_a_number_with_a_unit_is_not_an_extension() -> None:
+    for form, want in [("Is it seventy-two degrees?", ""), ("Seventy-eight degrees outside.", ""),
+                       ("It's 74\u00b0 in here.", ""), ("Seventy-five percent.", ""),
+                       ("Eighty o'clock?", ""), ("Battery at seventy-five percent.", "status"),
+                       ("Is the battery at 75%?", "status"),
+                       ("Is the temperature seventy-two degrees?", "status")]:
+        _rooms(form, want)
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

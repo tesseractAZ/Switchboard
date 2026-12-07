@@ -9,13 +9,16 @@ ARI, or a web endpoint.
 Resolution order:
   1. An explicit extension number spoken ("extension eleven", "one one", "14",
      "seventy one", "seven one", "eighty"). See _spoken_ext for how a run of
-     number words is read.
+     number words is read. A number said with a unit ("seventy-two degrees",
+     "75%", "eleven o'clock") is a quantity, not an extension.
   2. A room name / synonym, scored by token-overlap AND fuzzy ratio (max of the
      two), so filler ("uh, the living room please") and light misrecognition
      ("kitchin" -> Kitchen) still resolve. A transcript made only of number
      words that names no room is not scored against names at all ("Seventy."
      never fuzzes into "Basement"), unless every word said is a word of one
      room's name or synonym ("two" for a room called "Bedroom Two").
+  3. When 1 found no room and 2 found none that was clearly named, the number
+     again with the pauses in it ignored: "Seventy... six." is 76.
 
 Anti-misroute: if the top two candidates are within `margin` of each other and
 both clear `threshold`, the result is AMBIGUOUS and we return None so the
@@ -33,7 +36,8 @@ import re
 
 # Words that carry no routing signal.
 FILLER = {
-    "uh", "um", "er", "ah", "please", "the", "a", "an", "to", "connect",
+    "uh", "uhh", "um", "umm", "uhm", "er", "erm", "ah", "hm", "hmm", "mm",
+    "please", "the", "a", "an", "to", "connect",
     "me", "i", "id", "would", "like", "want", "reach", "call", "get", "put",
     "through", "extension", "ext", "room", "number", "operator", "hello",
     "hi", "with", "speak", "talk", "for", "my", "in", "on", "is", "this",
@@ -55,6 +59,7 @@ NUM_WORDS = {
 
 _TENS = frozenset(("twenty", "thirty", "forty", "fourty", "fifty", "sixty",
                    "seventy", "eighty", "ninety"))
+_TENS_DIGITS = {NUM_WORDS[w]: w for w in sorted(_TENS)}  # "70" -> "seventy"
 # The unit that may follow a tens word inside the same number. Zero/"oh" is not
 # one: "seventy oh" stays 70 then 0.
 _UNITS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
@@ -68,12 +73,35 @@ _GLUED_TENS = re.compile(
 
 
 # Sentence and clause punctuation (and an ellipsis) between two number words is
-# a break: a tens word never takes a unit across it, so "Seventy. Seven one." is
-# 70, then 7 1, never 77 then 1. A hyphen joins like a space ("seventy-one"); so
-# do the Unicode dashes U+2010..U+2015 and the minus sign U+2212, which the
-# catch-all substitution below turns into spaces with every other character.
+# a break. A tens word is first read without taking a unit across it, so
+# "Seventy. Seven one." is 70, then 7 1, and reaches 71; 77 is never tried.
+# Only when that finds no room is the number read again with the breaks ignored
+# (_without_pauses), so a hesitation between a tens word and its unit
+# ("Seventy... six.", "Seventy, uh, seven.") is still one number. A hyphen joins
+# like a space ("seventy-one"); so do the Unicode dashes U+2010..U+2015 and the
+# minus sign U+2212, which the catch-all substitution below turns into spaces
+# with every other character.
 _BREAK = "."
 _CLAUSE_PUNCT = re.compile(r"[.,?!;:\u2026]+")
+
+# A unit word right after a number makes that number a quantity, not an
+# extension: "Is it seventy-two degrees?", "battery at 75%", "eleven o'clock".
+# The apostrophe in "o'clock" is dropped like any other character, so it arrives
+# as two tokens. The signs are spelled out before the catch-all substitution
+# would drop them.
+_QUANTITY_UNITS = frozenset(("degree", "degrees", "percent", "fahrenheit",
+                             "celsius", "oclock"))
+_QUANTITY_UNIT_PAIRS = frozenset((("o", "clock"), ("per", "cent")))
+_UNIT_SIGNS = (("%", " percent "), ("\u00b0", " degrees "))
+
+# What a caller asks for while looking a number up: "one moment", "two seconds".
+_STALLS = frozenset(("moment", "moments", "second", "seconds", "sec", "secs",
+                     "minute", "minutes"))
+
+# At or above this score a room was clearly named: every word of the name was
+# heard, or one of them cut short. The same 0.9 as switchboard-stt's
+# ROOM_CONFIDENT and directory.py's _STRONG_MATCH.
+_NAME_CONFIDENT = 0.9
 
 
 def normalize(text: str) -> list[str]:
@@ -85,13 +113,17 @@ def normalize(text: str) -> list[str]:
 
 def _number_tokens(text: str) -> list[str]:
     """normalize() for the number path: the same words, with a _BREAK token
-    where sentence or clause punctuation stood between two of them.
+    where sentence or clause punctuation stood between two of them, and without
+    the quantities (_drop_quantities).
 
-    "Seventy. Seven one." -> ["seventy", ".", "seven", "one", "."]
+    "Seventy. Seven one."  -> ["seventy", ".", "seven", "one", "."]
     "Seventy-one, please." -> ["seventy", "one", "."]
+    "Battery at 75%."      -> ["battery", "at", "."]
     Filler words go as in normalize(), and adjacent breaks collapse into one
     ("Seventy, uh, one" -> ["seventy", ".", "one"])."""
     text = (text or "").lower()
+    for sign, word in _UNIT_SIGNS:
+        text = text.replace(sign, word)
     text = _CLAUSE_PUNCT.sub(f" {_BREAK} ", text)
     text = re.sub(r"[^a-z0-9. ]+", " ", text)  # every "." left is a break
     out: list[str] = []
@@ -101,7 +133,7 @@ def _number_tokens(text: str) -> list[str]:
                 out.append(_BREAK)
         elif tok not in FILLER:
             out.append(tok)
-    return out
+    return _drop_quantities(out)
 
 
 def _unit(tok: str) -> str | None:
@@ -126,6 +158,58 @@ def _number_group(tok: str) -> str | None:
     if glued:
         return NUM_WORDS[glued.group(1)][0] + (_unit(glued.group(2)) or "")
     return None
+
+
+def _unit_len(toks: list[str], i: int) -> int:
+    """How many tokens the unit starting at token ``i`` takes: 1 for a word of
+    _QUANTITY_UNITS, 2 for a pair of _QUANTITY_UNIT_PAIRS, 0 when none does."""
+    if i < len(toks) and toks[i] in _QUANTITY_UNITS:
+        return 1
+    return 2 if tuple(toks[i:i + 2]) in _QUANTITY_UNIT_PAIRS else 0
+
+
+def _drop_quantities(toks: list[str]) -> list[str]:
+    """``toks`` without the numbers a unit follows, and without those units. All
+    the number words said in a row before the unit go, whether or not a _BREAK
+    stands among them, so a range or a decimal goes whole:
+
+      "kitchen seventy two degrees" -> ["kitchen"]
+      "72 . 5 degrees"              -> []
+      "seventy one seven"           -> unchanged
+    """
+    out: list[str] = []
+    start: int | None = None       # where the current row of numbers begins in out
+    i = 0
+    while i < len(toks):
+        n = _unit_len(toks, i) if start is not None else 0
+        if n:
+            del out[start:]
+            start = None
+            while n:               # "degrees fahrenheit"
+                i += n
+                n = _unit_len(toks, i)
+            continue
+        if _number_group(toks[i]) is not None:
+            start = len(out) if start is None else start
+        elif toks[i] != _BREAK:
+            start = None
+        out.append(toks[i])
+        i += 1
+    return out
+
+
+def _without_pauses(toks: list[str]) -> list[str]:
+    """``toks`` (from _number_tokens) read as if the caller had not paused: no
+    _BREAK left, and a tens number the recognizer wrote as digits spelled out,
+    so a unit joins it as it joins the word. The "one" of "one moment" is no
+    digit (_STALLS), so it does not join either.
+
+    "Seventy... six."        -> ["seventy", "six"]
+    "70... 6."               -> ["seventy", "6"]
+    "Seventy... one moment." -> ["seventy", "moment"]"""
+    toks = [t for t in toks if t != _BREAK]
+    return [_TENS_DIGITS.get(t, t) for t, after in zip(toks, toks[1:] + [""])
+            if after not in _STALLS or _number_group(t) is None]
 
 
 def _number_runs(toks: list[str]) -> list[list[str]]:
@@ -181,8 +265,16 @@ def _run_readings(run: list[str]) -> list[str]:
       ["1", "20"]      -> ["120", "1", "20"]
       ["72", "76"]     -> ["7276", "72", "76"]
       ["7", "1", "73"] -> ["7173", "71", "7", "1", "73"]
+
+    A leading "Oh" is as likely an interjection as the digit 0 ("Oh, seven
+    one."), so right after the whole run come the readings of the run without
+    its leading zeros:
+
+      ["0", "7", "1"]  -> ["071", "71", "7", "1", "0"]
     """
     out = ["".join(run)]
+    if run[0] == "0" and len(run) > 1:
+        out += _run_readings(run[1:])
     i = 0
     while i < len(run):
         if len(run[i]) > 1:
@@ -202,7 +294,7 @@ def _run_readings(run: list[str]) -> list[str]:
 def _spoken_ext(toks: list[str], valid: set[str]) -> str | None:
     """Pull an extension number out of the tokens, if one was clearly spoken.
 
-    ``toks`` comes from _number_tokens (or normalize, which has no breaks).
+    ``toks`` comes from _number_tokens, as is or through _without_pauses.
     Candidates are tried in this order, and the first that is a configured
     extension wins (so a number that is not a real room never routes):
 
@@ -367,15 +459,36 @@ def feature_intent(transcript: str) -> str | None:
 def match(transcript: str, rooms: list[dict], synonyms: dict | None = None,
           threshold: float = 0.6, margin: float = 0.08) -> tuple[str | None, float, str]:
     """Resolve a transcript to an extension. See module docstring."""
-    valid = {str(r.get("ext", "")).strip() for r in rooms if str(r.get("ext", "")).strip()}
     toks = normalize(transcript)
-
-    ext = _spoken_ext(_number_tokens(transcript), valid)
-    if ext:
-        return ext, 1.0, "number"
     if not toks:
         return None, 0.0, "empty"
+    valid = {str(r.get("ext", "")).strip() for r in rooms if str(r.get("ext", "")).strip()}
+    heard = _number_tokens(transcript)
 
+    ext = _spoken_ext(heard, valid)
+    if ext:
+        return ext, 1.0, "number"
+    words = [t for t in heard if t != _BREAK]
+    if words != toks:
+        # A quantity was said and dropped ("It's seventy-two degrees."), so what
+        # is left is no mumbled room name: only a room clearly named counts.
+        threshold = max(threshold, _NAME_CONFIDENT)
+    named = _match_words(words, rooms, synonyms, threshold, margin)
+    # A room clearly named wins over a number pieced together across a pause:
+    # "Seventy. One moment, the kitchen." is the kitchen, not 71.
+    if named[0] is None or named[1] < _NAME_CONFIDENT:
+        ext = _spoken_ext(_without_pauses(heard), valid)
+        if ext:
+            return ext, 1.0, "number"
+    return named
+
+
+def _match_words(toks: list[str], rooms: list[dict], synonyms: dict | None,
+                 threshold: float, margin: float) -> tuple[str | None, float, str]:
+    """The room-name half of match(): score ``toks`` against every room's name
+    and synonyms."""
+    if not toks:
+        return None, 0.0, "nomatch"
     candidates = _candidate_phrases(rooms, synonyms)
     # Only number words, and they name no room: the caller said a number, so do
     # not fuzz it into a name ("Seventy." -> "Basement", "forty" -> "Foyer").
