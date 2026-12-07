@@ -265,7 +265,7 @@ def test_a_hyphen_a_dash_or_a_space_still_joins_tens_and_unit() -> None:
 # What whisper writes when a caller pauses between a tens word and its unit.
 _PAUSES = ["... ", "...", ". ", ", ", "\u2026 ", "\u2026", "? ", "! ", "; ", ": ",
            ", uh, ", ", um, ", "... uh... ", ". Uh, ", "\u2026 um, ", ", er, ",
-           ", uhh, ", ", umm, ", ", hmm, ", ", erm, "]
+           ", uhh, ", ", umm, ", ", uhm, ", ", erm, ", ", hm, ", "... hmm... ", ", mm, "]
 
 
 def _hesitations(unit: str) -> list[str]:
@@ -287,11 +287,11 @@ def test_a_hesitation_between_tens_and_unit_is_one_number() -> None:
                        ("Seventy. Six.", "76"), ("Seventy\u2026 six", "76"),
                        ("Seventy. One.", "71"), ("Oh, seventy... one.", "71")]:
         got = matcher.match(form, ROOMS_7X)
-        check(f"{form!r} -> {want} (got {got})", got == (want, 1.0, "number"))
+        check(f"{form!r} -> {want} (got {got})", got == (want, 0.85, "number"))
     for n in range(71, 80):
         for form in _hesitations(_UNIT_WORDS[n - 70]):
             got = matcher.match(form, ROOMS_7X)
-            check(f"{form!r} -> {n} (got {got})", got == (str(n), 1.0, "number"))
+            check(f"{form!r} -> {n} (got {got})", got == (str(n), 0.85, "number"))
     # A word that is neither filler nor a number beside it changes nothing...
     for form in ("Seventy... six, thanks.", "I think it's seventy... six.", "S-seventy... six."):
         check(f"{form!r} -> 76", _ext(form, ROOMS_7X) == "76")
@@ -325,7 +325,8 @@ def test_a_room_clearly_named_wins_over_a_number_across_a_pause() -> None:
     for form, want in [("Seventy. One moment, the kitchen.", "72"),
                        ("Seventy... one, no, the gym.", "78"),
                        ("Seventy, three, sorry, Family Room.", "71"),
-                       ("Seventy. One moment, the kitch.", "72")]:   # cut short: 0.9
+                       ("Seventy. One moment, the kitch.", "72"),
+                       ("Seventy... one, no, the kitch.", "72")]:    # cut short: 0.9
         ext, _score, reason = matcher.match(form, ROOMS_7X)
         check(f"{form!r} -> {want} by name (got {ext})", (ext, reason) == (want, "name"))
     # A name that only resembles what was said does not (a low threshold stands
@@ -334,10 +335,44 @@ def test_a_room_clearly_named_wins_over_a_number_across_a_pause() -> None:
     weak = matcher._match_words(matcher.normalize(form), ROOMS_7X, None, 0.2, 0.0)
     check(f"{form!r} matches a name weakly ({weak})", weak[2] == "name" and weak[1] < 0.9)
     got = matcher.match(form, ROOMS_7X, None, 0.2, 0.0)
-    check(f"{form!r} -> 76 over a weak name (got {got})", got == ("76", 1.0, "number"))
+    check(f"{form!r} -> 76 over a weak name (got {got})", got == ("76", 0.85, "number"))
     # Without a pause the number still comes first, as before.
     check("'Seventy-one, sorry, the kitchen.' -> 71",
           _ext("Seventy-one, sorry, the kitchen.", ROOMS_7X) == "71")
+
+
+def test_a_hesitation_word_still_ends_a_run_of_digits() -> None:
+    # A caller who starts over: dropped before the first reading, the word joined
+    # 7 to 7 2 and rang 77. "uh" and "um" are dropped there, as they always were.
+    for word in ("uhh", "umm", "uhm", "erm", "hm", "hmm", "mm"):
+        for form, want in [(f"Seven, {word}, seven two.", "72"),
+                           (f"Seven... {word}... seven four, please.", "74"),
+                           (f"Can I get seven, {word}, seven eight?", "78"),
+                           (f"Seven, {word}, eight oh.", "80"), (f"Eight, {word}, seven one.", "71"),
+                           (f"The other one. {word.capitalize()}, seven six.", "76")]:
+            check(f"{form!r} -> {want} (got {_ext(form, ROOMS_7X)})", _ext(form, ROOMS_7X) == want)
+            check(f"operator {form!r} -> {want}", stt.resolve_rooms_text(form, ROOMS_7X) == want)
+        check(f"11-20 plan, one, {word}, one four -> 14",
+              _ext(f"One... {word}... one four.", ROOMS_1X) == "14")
+
+
+def test_a_change_of_mind_wins_over_a_number_across_a_pause() -> None:
+    # As on 0.130.0, which read no number in any of these.
+    def resolve(text):
+        return directory.resolve(text, lambda t: matcher.match(t, ROOMS_7X))
+    for form, want in [("Seventy, uh, six... never mind.", "cancel"),
+                       ("Seventy... two... cancel.", "cancel"),
+                       ("Seventy... one, no thanks.", "cancel"),
+                       ("Seventy... one? List the rooms.", "list")]:
+        check(f"411 {form!r} -> {want} (got {resolve(form)})", resolve(form) == (want, None))
+    for form, want in [("What's the thermostat at? Seventy... two?", "status"),
+                       ("The temperature is 70.5.", "status"),
+                       ("Seventy... one. What time is it?", "clock")]:
+        got = stt.resolve_rooms_text(form, ROOMS_7X)
+        check(f"operator {form!r} -> {want} (got {got!r})", got == want)
+    # A number said whole still comes before either, as it always has.
+    check("411 'Seventy-six, never mind.' -> 76",
+          resolve("Seventy-six, never mind.") == ("connect", "76"))
 
 
 def test_one_moment_is_not_the_digit_one() -> None:
@@ -345,7 +380,8 @@ def test_one_moment_is_not_the_digit_one() -> None:
     for form in ("Seventy... one moment.", "Seventy. One second.", "Seventy, uh, one sec.",
                  "Uh, seventy... one second, let me check.", "Seventy. 1 moment.",
                  "Seventy, one minute please.", "Seventy... five minutes.",
-                 "Seventy. Two seconds.", "70... one moment."):
+                 "Seventy. Two seconds.", "Seventy... two secs.", "Seventy... two moments.",
+                 "70... one moment."):
         ext, _score, reason = matcher.match(form, ROOMS_7X)
         check(f"{form!r} -> nothing (got {ext})", (ext, reason) == (None, "nomatch"))
         check(f"411 {form!r} -> reprompt",
@@ -509,7 +545,7 @@ def test_number_words_alone_are_never_fuzzed_into_a_room_name() -> None:
         check(f"{form!r} -> nomatch (got {got})", got == (None, 0.0, "nomatch"))
     # Two number words that make a room once the pause is ignored are that room.
     got = matcher.match("Seventy. One.", ROOMS_7X)
-    check(f"'Seventy. One.' -> 71 (got {got})", got == ("71", 1.0, "number"))
+    check(f"'Seventy. One.' -> 71 (got {got})", got == ("71", 0.85, "number"))
     foyer = [{"ext": "11", "name": "Foyer"}]
     check("'forty' with a Foyer -> nomatch", matcher.match("forty", foyer) == (None, 0.0, "nomatch"))
     # A name word next to the number still decides by name.

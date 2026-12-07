@@ -974,8 +974,8 @@ def dial_plan_warn(verdict: str | None, st: dict) -> bool:
 # that can clear WITHOUT a new measurement (the call ages out of mos_window), so
 # run() tells a recovery from a lapse by it (see clear_is_fresh).
 MOS_REASON = "last call quality poor"
-# The reason classify_cordless gives when the handset answers but the login or
-# the read fails. Such a cycle read nothing else off it (see reasons_after).
+# The reason classify_cordless gives when the handset answers but the login
+# fails. Such a cycle read nothing else off it (see reasons_after).
 API_REASON = ("cordless answers on the network but its admin API is unreadable "
               "(wrong cordless_password, or a cordless_cert_sha256 mismatch)")
 UNREGISTERED_REASON = ("not registered with Switchboard — it cannot ring "
@@ -2110,7 +2110,7 @@ def run() -> None:
                     or (level == "ok" and registered is False))
                 # With nothing probed such a cycle measured only the
                 # registration, so its 'ok' is not published over the alert
-                # either. The last judged level and reasons stay on the sensor
+                # either. The last judged level and kept reasons stay on the sensor
                 # (cst, unhealthy while an alert is out), beside what this
                 # cycle did read, sip_registered false and reachable null, with
                 # a fresh stamp. Publishing nothing left the previous cycle's

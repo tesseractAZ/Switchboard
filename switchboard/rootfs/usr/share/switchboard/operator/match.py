@@ -18,7 +18,9 @@ Resolution order:
      never fuzzes into "Basement"), unless every word said is a word of one
      room's name or synonym ("two" for a room called "Bedroom Two").
   3. When 1 found no room and 2 found none that was clearly named, the number
-     again with the pauses in it ignored: "Seventy... six." is 76.
+     again with the pauses in it ignored: "Seventy... six." is 76. It scores
+     below a number said whole, so a caller who also says "never mind" (411) or
+     asks for a feature (the operator) gets that instead.
 
 Anti-misroute: if the top two candidates are within `margin` of each other and
 both clear `threshold`, the result is AMBIGUOUS and we return None so the
@@ -36,8 +38,7 @@ import re
 
 # Words that carry no routing signal.
 FILLER = {
-    "uh", "uhh", "um", "umm", "uhm", "er", "erm", "ah", "hm", "hmm", "mm",
-    "please", "the", "a", "an", "to", "connect",
+    "uh", "um", "er", "ah", "please", "the", "a", "an", "to", "connect",
     "me", "i", "id", "would", "like", "want", "reach", "call", "get", "put",
     "through", "extension", "ext", "room", "number", "operator", "hello",
     "hi", "with", "speak", "talk", "for", "my", "in", "on", "is", "this",
@@ -94,6 +95,11 @@ _QUANTITY_UNITS = frozenset(("degree", "degrees", "percent", "fahrenheit",
 _QUANTITY_UNIT_PAIRS = frozenset((("o", "clock"), ("per", "cent")))
 _UNIT_SIGNS = (("%", " percent "), ("\u00b0", " degrees "))
 
+# More hesitations than FILLER holds. Only the reading that ignores the pauses
+# drops them: in the first, one ends a run of digits, so "Seven, umm, seven two."
+# is 7, then 72 (joined, 7 7 2 would ring 77).
+_HESITATIONS = frozenset(("uhh", "umm", "uhm", "erm", "hm", "hmm", "mm"))
+
 # What a caller asks for while looking a number up: "one moment", "two seconds".
 _STALLS = frozenset(("moment", "moments", "second", "seconds", "sec", "secs",
                      "minute", "minutes"))
@@ -102,6 +108,9 @@ _STALLS = frozenset(("moment", "moments", "second", "seconds", "sec", "secs",
 # heard, or one of them cut short. The same 0.9 as switchboard-stt's
 # ROOM_CONFIDENT and directory.py's _STRONG_MATCH.
 _NAME_CONFIDENT = 0.9
+# The score of a number pieced together across a pause: below those 0.9s, so the
+# callers' own words (cancel, list, a feature) come before it.
+_PIECED_SCORE = 0.85
 
 
 def normalize(text: str) -> list[str]:
@@ -171,7 +180,7 @@ def _unit_len(toks: list[str], i: int) -> int:
 def _drop_quantities(toks: list[str]) -> list[str]:
     """``toks`` without the numbers a unit follows, and without those units. All
     the number words said in a row before the unit go, whether or not a _BREAK
-    stands among them, so a range or a decimal goes whole:
+    stands among them, so "72.5 degrees" and "70 to 72 degrees" go whole:
 
       "kitchen seventy two degrees" -> ["kitchen"]
       "72 . 5 degrees"              -> []
@@ -200,14 +209,14 @@ def _drop_quantities(toks: list[str]) -> list[str]:
 
 def _without_pauses(toks: list[str]) -> list[str]:
     """``toks`` (from _number_tokens) read as if the caller had not paused: no
-    _BREAK left, and a tens number the recognizer wrote as digits spelled out,
+    _BREAK and no _HESITATIONS left, and a tens number the recognizer wrote as digits spelled out,
     so a unit joins it as it joins the word. The "one" of "one moment" is no
     digit (_STALLS), so it does not join either.
 
     "Seventy... six."        -> ["seventy", "six"]
     "70... 6."               -> ["seventy", "6"]
     "Seventy... one moment." -> ["seventy", "moment"]"""
-    toks = [t for t in toks if t != _BREAK]
+    toks = [t for t in toks if t != _BREAK and t not in _HESITATIONS]
     return [_TENS_DIGITS.get(t, t) for t, after in zip(toks, toks[1:] + [""])
             if after not in _STALLS or _number_group(t) is None]
 
@@ -479,7 +488,7 @@ def match(transcript: str, rooms: list[dict], synonyms: dict | None = None,
     if named[0] is None or named[1] < _NAME_CONFIDENT:
         ext = _spoken_ext(_without_pauses(heard), valid)
         if ext:
-            return ext, 1.0, "number"
+            return ext, _PIECED_SCORE, "number"
     return named
 
 

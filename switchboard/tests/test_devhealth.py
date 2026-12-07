@@ -4571,6 +4571,7 @@ def test_only_a_failed_login_leaves_the_poor_call_in_place() -> None:
     p, aged = poor(1000.0), poor(1000.0, last_mos_age_s=1000)
     good = {**poor(1300.0), "last_mos": 4.4, "last_mos_ledger_tx": "clean"}
     weak, low = {"wifi_signal": 1}, {"battery_pct": 25, "charging": False}
+    dead = {**_HEALTHY_SNAP, "battery_pct": 10, "charging": False}
     api = {"reachable": True, "api_ok": False}
     gone = {"reachable": False, "api_ok": False}
 
@@ -4594,7 +4595,10 @@ def test_only_a_failed_login_leaves_the_poor_call_in_place() -> None:
             ("a low battery, then charging", (p, p, {**aged, **low}, aged), [_CL_DEG, _CL_OK]),
             ("weak Wi-Fi, then a failed login", (p, p, {**aged, **weak}, api, aged),
              [_CL_DEG, _CL_OK]),
-            ("unreachable on two cycles", (p, p, gone, gone, aged), [_CL_DEG, _CL_CRIT, _CL_OK])):
+            ("unreachable on two cycles", (p, p, gone, gone, aged), [_CL_DEG, _CL_CRIT, _CL_OK]),
+            # ...and no login after the poor call that a critical alert came down to.
+            ("a dead battery first, then a failed login", (dead, dead, p, api, aged),
+             [_CL_CRIT, _CL_LAPSED])):
         got = titles(*snaps)
         check(f"poor call, then {why}: {want} ({got})", got == want)
     # Alerts that never rested on the poor call alone, as before.

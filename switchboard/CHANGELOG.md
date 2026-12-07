@@ -16,19 +16,21 @@ alert into a recovery.**
   When that finds no room, and no room is clearly named, it is read again with
   the pauses ignored: those three now reach `76`, `77` and `76`. "Seventy. Seven
   one." is still `71`, "Eighty... one." still `80`, and "Seventy... one moment."
-  still asks again.
+  still asks again. A feature word at the operator, or a cancel or list word at
+  411, still comes before a number with a pause in it.
 - **An "oh" before the number is ignored.** "Oh, seven one." was read as the
   digits 0, 7, 1 and re-prompted; it now connects `71`. "Eight oh" is still `80`.
-- **A number with a unit no longer rings a room.** At the operator and at 411,
-  "seventy-two degrees", "75%" or "eleven o'clock" is not taken as an extension,
-  and the rest of the reply connects only when it clearly names a room or an
-  extension.
+- **A number said right before a unit no longer rings a room.** At the operator
+  and at 411, "seventy-two degrees", "75%" or "eleven o'clock" is not taken as an
+  extension, and the rest of the reply connects only when it clearly names a room
+  or an extension.
 - **A failed login no longer turns a lapsed call-quality alert into a
   recovery.** The clear of a cordless alert was judged by the reasons of the last
   unhealthy poll, so one poll that could not log in just before a poor call left
   the 15-minute window was enough to post "Cordless recovered — back to normal."
-  with no call measured since. Such a poll no longer replaces the poor call, and
-  the clear reads "alert lapsed". 0.130.0 corrected the slow-poll form of this.
+  with no call measured since. A poll on which the handset answers but the login
+  fails no longer replaces the poor call, so the clear reads "alert lapsed".
+  0.130.0 corrected the slow-poll form of this.
 - **Documentation.** The cordless page said a dial plan changed on the handset
   after it matched shows within the hour. It can take an hour plus one poll. The
   voice-operator page says when a spoken number is not an extension.

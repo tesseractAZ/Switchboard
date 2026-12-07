@@ -75,17 +75,18 @@ The two exceptions sit *ahead* of room matching entirely: "wake me up" and
 "lights"/"automation" are tested first, so a room you literally name "Lights"
 would be shadowed by the automation flow.
 
-A spoken extension wins over a feature word too. Since v0.130.1 a number with a
-unit, such as "seventy-two degrees", "75 percent" or "eleven o'clock", is not
-taken as an extension, here or at 411.
+A spoken extension wins over a feature word too. Since v0.130.1 a number said
+right before a unit, such as "seventy-two degrees", "75 percent" or "eleven
+o'clock", is not taken as an extension, here or at 411.
 
 A feature you name but have disabled falls through to a polite goodbye. If it
 can't understand you after two tries, it says so and hangs up. Room-name matching
 is deliberately forgiving of narrowband tail-clipping ("Base" → "Basement"), and
 refuses to guess between two similar names. Since v0.130.1 a pause inside a
 number ("seventy... four") or an "oh" before it ("oh, seven four") does not
-matter, except that a pause after a number that is itself an extension ends it:
-"eighty... one" connects `80` where that is a room.
+matter, with two exceptions. A pause after a number that is itself an extension
+ends it: "eighty... one" connects `80` where that is a room. And a number with a
+pause in it gives way to a feature word here, and to a cancel or list word at 411.
 
 Dialing `0` also **clears the caller's own message-waiting indicator** — the
 stutter tone means "call the operator", and they just did. It is cleared after
