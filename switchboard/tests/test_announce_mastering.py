@@ -69,6 +69,9 @@ def _skip_without_ffmpeg(name: str) -> bool:
     if shutil.which("ffmpeg"):
         return False
     reason = f"{name}: ffmpeg not on PATH here (the image installs it)"
+    # GitHub Actions installs it: through v0.130.2 none did, and these were
+    # skipped under a green check.
+    assert os.environ.get("GITHUB_ACTIONS") != "true", reason
     if os.environ.get("PYTEST_CURRENT_TEST"):
         import pytest
         pytest.skip(reason)

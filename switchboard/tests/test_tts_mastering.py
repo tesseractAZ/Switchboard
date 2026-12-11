@@ -186,9 +186,15 @@ def _level_and_peak(pcm: bytes, aa) -> tuple[float, float]:
 # --------------------------------------------------------------------------- #
 # The mastered path, with a real ffmpeg.
 # --------------------------------------------------------------------------- #
-def test_a_reply_is_mastered_to_the_prompts_level(rig, capsys):
+def _need_ffmpeg():
+    """Skip without ffmpeg on PATH; in GitHub Actions, which installs it, fail."""
     if not shutil.which("ffmpeg"):
+        assert os.environ.get("GITHUB_ACTIONS") != "true", "no ffmpeg on PATH"
         pytest.skip("no ffmpeg on PATH")
+
+
+def test_a_reply_is_mastered_to_the_prompts_level(rig, capsys):
+    _need_ffmpeg()
     capsys.readouterr()
     got = _speak(rig)
     old = _pre_0122(rig.espeak_pcm)
@@ -207,8 +213,7 @@ def test_a_reply_is_mastered_to_the_prompts_level(rig, capsys):
 
 
 def test_a_quieter_voice_is_raised_too(rig):
-    if not shutil.which("ffmpeg"):
-        pytest.skip("no ffmpeg on PATH")
+    _need_ffmpeg()
     rig.espeak_pcm = _speechlike(peak=0.25)  # about 11 dB under the first test's
     level, peak = _level_and_peak(_speak(rig), rig.aa)
     assert abs(level - rig.aa.SPEECH_TARGET_DBFS) < 1.0, level

@@ -36,12 +36,44 @@ jobs:
   tests:
     name: Tests (python)
     runs-on: ubuntu-26.04
+    # Bounded, as every job that fetches packages is (test_workflow_apt_bounds):
+    # the job covers the sum of its steps plus runner set-up.
+    timeout-minutes: 45
+    env:
+      APT_OPTS: -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        timeout-minutes: 5
         with:
           python-version: '3.12'
+
+      # The same step as docs.yml's (test_workflow_apt_bounds holds them equal):
+      # the runner's first apt mirror is regional and can trickle.
+      - name: Prefer the main Ubuntu archive
+        timeout-minutes: 3
+        run: |
+          f=/etc/apt/apt-mirrors.txt
+          if [ -f "$f" ] && grep -q '://archive\.ubuntu\.com/' "$f"; then
+            grep -E '://[^/]+\.archive\.ubuntu\.com/' "$f" | sed 's/^/dropped: /' || true
+            sudo sed -i -E '\#://[^/]+\.archive\.ubuntu\.com/#d' "$f"
+          fi
+          cat "$f" 2>/dev/null || true
+          sudo timeout -k 10 120 apt-get $APT_OPTS update
+
+      # ffmpeg for the mastering tests (test_announce_mastering, test_tts_mastering),
+      # which in GitHub Actions fail without it. Ubuntu's build, not the image's
+      # Alpine 6.1: those tests check levels and lengths, not encoder bytes.
+      - name: Ensure ffmpeg
+        timeout-minutes: 9
+        run: |
+          command -v ffmpeg >/dev/null || {
+            sudo timeout -k 10 300 apt-get $APT_OPTS install -y --download-only --no-install-recommends ffmpeg
+            sudo timeout -k 10 180 apt-get $APT_OPTS install -y --no-install-recommends ffmpeg
+          }
+          ffmpeg -hide_banner -version | sed -n 1p
 
       # The suite is deliberately near-stdlib: it never imports fastapi/uvicorn
       # (the webui's HTML is extracted by regex, not by importing the app), so
@@ -53,9 +85,11 @@ jobs:
       # ships (py3-asyncssh, py3-cryptography): move them with the base image.
       # publish-release.yml's gate carries the same line.
       - name: Install test dependencies
+        timeout-minutes: 5
         run: python3 -m pip install --disable-pip-version-check pytest pyyaml "asyncssh==2.18.*" "cryptography==44.0.*"
 
       - name: Run the suite
+        timeout-minutes: 10
         working-directory: switchboard
         run: python3 -m pytest tests/ -q
 
@@ -64,6 +98,7 @@ jobs:
       # Run it that way too: its __main__ runner auto-discovers tests, and this
       # is the only thing that proves that entry point still works.
       - name: Run the standalone config-test runner
+        timeout-minutes: 5
         working-directory: switchboard
         run: python3 tests/test_switchboard_config.py
 
