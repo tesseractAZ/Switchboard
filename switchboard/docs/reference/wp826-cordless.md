@@ -103,8 +103,8 @@ A factory reset regenerates the certificate — re-run the
 `WP826_HOST=<cordless-ip> node tools/wp826.mjs fingerprint` command above and
 re-pin after one, or the monitor will (correctly) stop authenticating:
 `sensor.switchboard_cordless_health` then reads `degraded`, with the reason that
-the cordless answers on the network but its admin API is unreadable (wrong
-`cordless_password`, or a `cordless_cert_sha256` mismatch), and its battery,
-Wi-Fi and call-score attributes are no longer published. The
+the cordless answers on the network but its admin API is unreadable (its
+certificate does not match `cordless_cert_sha256`, so no password was sent), and
+its battery, Wi-Fi and call-score attributes are no longer published. The
 `WP826_HOST=` prefix is not optional: without it the tool falls back to a
 built-in default address and would fingerprint whatever answers there.

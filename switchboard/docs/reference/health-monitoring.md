@@ -422,12 +422,28 @@ replaces the alert rather than removing it. For the cordless, a clear is
 reason that clears with nothing new measured: the call ages out of the 15-minute
 window. Such a clear, with no newer scored call, is titled "alert lapsed"
 instead, and says the state is unknown until the next call. Every other reason
-(registration, reachability, battery, Wi-Fi, the admin API) is measured again
-each cycle, so its clearing is a recovery; before v0.119.0 those read as lapses
+(registration, reachability, battery, Wi-Fi, the admin API) clears only on a new
+measurement, so its clearing is a recovery; before v0.119.0 those read as lapses
 too whenever no newer call had been scored. What counts is the last unhealthy
 cycle, except that one on which the handset answered but the login failed does
-not stand in for a poor call: through v0.130.0 a failed login just before the
-call aged out turned a lapse into "recovered".
+not stand in for a poor call, a battery or a Wi-Fi reason: through v0.130.0 a
+failed login just before the call aged out turned a lapse into "recovered".
+
+**A reading that could not be taken is not a good one** (v0.130.2). The battery
+and the Wi-Fi are each read by a request of their own after the login, and either
+can fail. While the last unhealthy cycle rests on one that this cycle could not
+read, and this cycle found nothing else wrong, the sensor keeps that reason and
+its level, an alert out is not cleared, and the count toward one is not
+restarted. Through v0.130.1 such a cycle read `ok`, so a dying battery could be
+answered with "Cordless recovered — back to normal" and alerted again two polls
+later.
+
+**Why a login failed** (v0.130.2). When the handset answers but the login fails,
+the reason says which: no usable reply to the login (it may be asleep or busy),
+the login refused (check `cordless_password`), or a certificate that does not
+match `cordless_cert_sha256`. The log gets one line when logins start failing,
+and one if the cause changes. Through v0.130.1 every failure was reported as a
+wrong password or certificate.
 
 **The alerts survive an add-on restart** (v0.119.1). Each device's alert is
 kept in `/data/state/devhealth-alerts.json`: its level and reasons, when it was

@@ -4,6 +4,7 @@
 """
 import datetime
 import os
+import re
 import tempfile
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -944,6 +945,282 @@ def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
                 setattr(sched, k, v)
         sched._pending_missed.clear()
         delivery.OUTCOME_PATH = saved_path
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.2: a time said twice, or corrected in the same breath. The reply was read
+# left to right for an hour and its minutes, and a tens word takes the unit after
+# it, so "Six thirty. Six thirty a.m." took the second "six" as the six of
+# thirty-six and set 06:36; whatever followed was dropped, so "Seven thirty, no,
+# six thirty a.m." set 07:30.
+# --------------------------------------------------------------------------- #
+_HOUR_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+               "ten", "eleven", "twelve"]
+_MINUTE_WORDS = {"oh five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25,
+                 "thirty": 30, "thirty-five": 35, "forty": 40, "forty five": 45, "fifty": 50,
+                 "fifty-five": 55}
+
+
+def _hour_minutes():
+    """(words, hour, minutes) for each hour and minute said the ordinary way."""
+    for h, hw in enumerate(_HOUR_WORDS, 1):
+        for mw, m in _MINUTE_WORDS.items():
+            yield f"{hw} {mw}", h, m
+
+
+def _same(spoken, want):
+    got = timeparse.parse(spoken)
+    assert got == want, f"{spoken!r}: wanted {want}, got {got}"
+
+
+def test_a_time_said_twice_is_that_time():
+    for words, h, m in _hour_minutes():
+        am, pm = f"{h % 12:02d}:{m:02d}", f"{h % 12 + 12:02d}:{m:02d}"
+        plain = am if h < 12 else pm          # with neither said: 12 is noon
+        _same(words, plain)                   # precondition: said once
+        for sep in (" ", ", ", ". ", "! ", ", yes, ", ". Yes. ", ", um, "):
+            _same(f"{words}{sep}{words}", plain)
+            _same(f"{words}{sep}{words}{sep}{words}", plain)
+            _same(f"{words}{sep}{words} a.m.", am)
+            _same(f"{words.capitalize()} p.m.{sep}{words} p.m.", pm)
+            _same(f"{words} p.m.{sep}{words}", pm)
+            _same(f"Please wake me at {words}{sep}{words} in the morning. Thanks.", am)
+    eq("Six thirty. Six thirty a.m.", "06:30")
+    eq("six thirty six thirty a.m.", "06:30")
+    eq("Half past six. Six thirty.", "06:30")
+    eq("6:30. 6:30 a.m.", "06:30")
+    eq("6.30 a.m. 6.30 a.m.", "06:30")
+    eq("630. 630 a.m.", "06:30")
+    eq("Six thirty. 6:30 a.m.", "06:30")
+    eq("Noon. Noon.", "12:00")
+
+
+def test_an_hour_said_twice_is_one_hour():
+    for h, hw in enumerate(_HOUR_WORDS, 1):
+        _same(f"{hw} a.m. {hw} a.m.", f"{h % 12:02d}:00")
+        _same(f"{hw.capitalize()} p.m. {hw}.", f"{h % 12 + 12:02d}:00")
+        _same(f"{hw}, {hw} thirty a.m.", f"{h % 12:02d}:30")
+        _same(f"{hw}. {hw} fifteen p.m.", f"{h % 12 + 12:02d}:15")
+    for h, hw in enumerate(_HOUR_WORDS[:9], 1):
+        _same(f"{hw} {hw}", f"{h:02d}:00")
+        _same(f"{hw}, {hw} a.m.", f"{h:02d}:00")
+    # A number that is also minutes is said twice for a time: ten past ten.
+    eq("ten ten", "10:10")
+    eq("eleven eleven a.m.", "11:11")
+    eq("twelve twelve", "12:12")
+    eq("twenty twenty", "20:20")
+    eq("twenty one twenty one", "21:21")
+    eq("ten ten ten ten", "10:10")
+    eq("six oh six", "06:06")
+    # ...and a zero is not an hour said twice.
+    eq("zero zero thirty", "00:30")
+    eq("oh oh five", "00:05")
+    eq("oh, oh, oh", None)
+    eq("06 06", "06:06")
+    eq("seven seven seven", "07:00")
+    eq("twenty twenty five", "20:25")
+    eq("ten ten thirty", "10:30")
+    eq("Ten ten, room twelve.", "10:10")
+    eq("Ten ten. Oh, thank you.", "10:10")
+    eq("Five oh five a.m., O.K.", "05:05")
+    # An hour and, later, the same hour with minutes are two things said.
+    for um in ("uh", "um", "umm", "aum", "M", "er", "yes"):     # as whisper has written it
+        eq(f"{um}, six, {um}, six thirty.", "06:30")
+        eq(f"Seven thirty, no, {um}, six thirty.", "06:30")
+    eq("Wake me at six, my bus is at six thirty.", "06:00")
+    eq("Seven, please. Breakfast is at seven thirty.", "07:00")
+
+
+def _asked_again(spoken):
+    assert timeparse.parse(spoken) is None and timeparse.unsettled(spoken), (
+        f"{spoken!r}: wanted to be asked again, got {timeparse.parse(spoken)}")
+
+
+def test_two_different_times_are_asked_again():
+    """Neither is set: 6:37, what "six thirty, seven thirty" used to set, is
+    neither of them."""
+    for words, _h, _m in _hour_minutes():
+        if words.startswith("seven "):
+            continue
+        _asked_again(f"{words}. Seven fifteen.")
+        _asked_again(f"{words}, seven fifteen a.m.")
+        _asked_again(f"{words} a.m. seven fifteen a.m.")
+        _asked_again(f"{words} a.m. Seven a.m.")
+        _asked_again(f"{words} a.m. {words} p.m.")
+        _asked_again(f"Change it from {words} to seven fifteen.")
+    for h in _HOUR_WORDS[:5] + _HOUR_WORDS[6:]:
+        _asked_again(f"Change it from six to {h}.")
+        _asked_again(f"Change it from six o'clock to {h} o'clock.")
+    for spoken in ("six a.m. seven a.m.", "change it from six a.m. to seven a.m.",
+                   "change it from 6:30 to 7:30", "Noon. Midnight.",
+                   "6:30, 7:30.", "6:30, 10:30.", "6:30. 10:30 a.m.", "6:30. 12:00.", "6:30, 18:30",
+                   "6.30, 10.30 a.m.", "6.30 a.m. 7.30 a.m.", "seven hundred, eight hundred"):
+        _asked_again(spoken)
+    # A "to" or a "from" that names one time.
+    eq("Change it to seven thirty.", "07:30")
+    eq("ten minutes to seven", "06:50")
+    eq("twenty to seven", "06:40")
+
+
+def test_a_time_corrected_aloud_is_the_last_one():
+    for words, h, m in _hour_minutes():
+        am, pm = f"{h % 12:02d}:{m:02d}", f"{h % 12 + 12:02d}:{m:02d}"
+        for take_back in ("no", "no, no", "sorry", "no, sorry", "wait", "no, wait", "actually",
+                          "I mean", "make that", "make it", "scratch that", "or rather",
+                          "change that to", "no, I said", "sorry, I meant", "no, let's say"):
+            _same(f"Seven twenty, {take_back}, {words} a.m.", am)
+            _same(f"seven twenty a.m. {take_back} {words} p.m.", pm)
+            _same(f"Seven, {take_back}, {words} a.m. Thank you.", am)
+            _same(f"Seven, {take_back}, {words} in the morning please", am)
+            # The am/pm said with the first time holds when the second has none.
+            _same(f"Seven twenty p.m., {take_back}, {words}", pm)
+    for h, hw in enumerate(_HOUR_WORDS[:9], 1):
+        _same(f"Seven twenty, no, {hw}.", f"{h:02d}:00")
+        _same(f"Seven twenty, no, {hw} would be better.", f"{h:02d}:00")
+    eq("Seven thirty, no, six thirty a.m.", "06:30")
+    eq("Seven thirty. Sorry, could you make that six thirty.", "06:30")
+    eq("Seven, no, eight, no, nine a.m.", "09:00")
+    eq("Seven, no, six. Sorry.", "06:00")
+    eq("Seven twenty, no, six thirty. Six thirty a.m.", "06:30")
+    eq("7:30, no, 630.", "06:30")
+    eq("Seven, I mean 730.", "07:30")
+    # Only the am/pm taken back.
+    eq("Five forty p.m., no, a.m.", "05:40")
+    eq("Five forty a.m. Sorry, p.m.", "17:40")
+    # Nothing to go to: the time said stands, as before.
+    eq("Seven thirty, no.", "07:30")
+    eq("Seven thirty, sorry.", "07:30")
+    eq("Seven thirty p.m. No wake-up call this morning.", "19:30")
+    eq("six thirty, no later than seven", "06:30")
+    eq("six thirty rather than seven thirty", "06:30")
+    eq("six thirty a.m. rather than seven a.m.", "06:30")
+    eq("Change it to seven a.m. instead of six a.m.", "07:00")
+
+
+def test_a_correction_that_may_not_be_a_time_is_asked_again():
+    """What follows "no" or "make it" is taken as the time only when it says
+    nothing else. A number in anything else is not the time: "wait, one thing"
+    would be 1 a.m."""
+    # A bare number can be the minutes or the hour.
+    for spoken in ("Six fifteen, no, thirty.", "six ten, no, fifteen a.m.", "seven, no, forty five",
+                   "Six fifteen, no, twenty thank you.", "Six fifteen, sorry, thirteen okay",
+                   "Six fifteen, no, thirty. Never mind.", "six fifteen, no, ten",
+                   "six fifteen, no, twelve", "seven thirty, no, oh"):
+        _asked_again(spoken)
+    eq("six fifteen, no, ten a.m.", "10:00")
+    eq("six o'clock, no, ten", "10:00")
+    eq("six, no, eleven", "11:00")
+    eq("seven thirty, no, nine", "09:00")
+    for spoken in ("Six thirty a.m., and make it two rings.", "Six thirty a.m. Wait, one thing.",
+                   "Six thirty a.m. And make it a loud one.", "Six thirty a.m. No one else.",
+                   "Six thirty a.m. No, I only need one wake-up call.",
+                   "Six thirty a.m. Sorry, this is extension twelve.",
+                   "Seven fifteen, actually. My meeting's at nine.",
+                   "Seven a.m., no phone calls until eight.",
+                   # The word that says so may stand before a comma of its own.
+                   "Six thirty a.m. No rush, I need to be in by nine.",
+                   "Six thirty. Sorry to bother you, I need to be in at nine.",
+                   "Six thirty. Sorry, just one wake-up call."):
+        _asked_again(spoken)
+    # ...and "make it" to somewhere corrects nothing.
+    eq("Wake me up at seven so I can make it to work by eight.", "07:00")
+    eq("Wake me at six thirty so I can make it to church at nine.", "06:30")
+    eq("I need to make it there, so six thirty.", "06:30")
+    eq("Set it for seven thirty so I make it in by nine.", "07:30")
+    eq("Wake me at six thirty so I'll make it by eight.", "06:30")
+    eq("Seven, make it for eight.", "08:00")
+
+
+def test_what_follows_not_is_not_the_time():
+    eq("Seven thirty, not six thirty.", "07:30")
+    eq("Seven thirty, no, not six thirty.", "07:30")
+    eq("Seven a.m., not six a.m.", "07:00")
+    eq("Six thirty, not seven thirty p.m.", "18:30")
+    eq("Six, not seven, a.m.", "06:00")
+    eq("Seven thirty, not six forty, five.", "07:30")
+    eq("Seven thirty, but not six thirty.", "07:30")
+    # ...not even when it is the same hour.
+    eq("Seven, not seven thirty.", "07:00")
+    eq("I said seven, not seven thirty.", "07:00")
+    eq("Six a.m. not six thirty.", "06:00")
+    eq("Change it to seven instead of seven thirty.", "07:00")
+    for spoken in ("Not six thirty, seven thirty.", "Not six thirty, seven.", "No, not six thirty, seven a.m.",
+                   "Not seven, eight a.m.", "Not 6:30, 7 a.m.", "Not six a.m. Seven a.m.",
+                   "Not six thirty but seven thirty.", "Not six but seven.",
+                   "It's not six, it's seven.", "I said not six, seven.",
+                   # Which half of the day is not read out of "not".
+                   "Six a.m., not p.m.", "Seven thirty, not a.m. p.m.",
+                   "Seven, not in the morning but in the evening."):
+        _asked_again(spoken)
+    eq("why not six thirty", "06:30")
+    eq("why not six, fifteen", "06:15")
+    eq("not to worry, seven", "07:00")
+    eq("I'm not sure, six, thirty", "06:30")
+    eq("why not midnight a.m.", "00:00")
+
+
+def test_a_take_back_before_any_time_is_a_lead_in():
+    for lead in ("No, ", "No. ", "Sorry, ", "Wait, ", "Actually, ", "I mean ", "Make it ",
+                 "Make that ", "Change it to ", "No, no, ", "No, sorry, "):
+        for words, h, m in _hour_minutes():
+            _same(f"{lead}{words} a.m.", f"{h % 12:02d}:{m:02d}")
+    eq("make it 730", "07:30")
+    eq("No, 630 a.m.", "06:30")
+    eq("make it nineteen", "19:00")
+
+
+def test_a_comma_inside_one_time_does_not_split_it():
+    """whisper puts commas and stops inside one time. Each of these reads as it
+    did on 0.130.1."""
+    eq("Six, ten, eight a.m.", "06:10")         # live 2026-12-09: 6:10 was meant
+    eq("Six thirty-five, eight, seven.", "06:35")
+    eq("Six, thirty a.m.", "06:30")
+    eq("Six. Thirty a.m.", "06:30")
+    eq("Six forty, five a.m.", "06:45")
+    eq("Six. Forty. Five.", "06:45")
+    eq("Six a.m. Thirty.", "06:30")
+    eq("6.15 a.m.", "06:15")
+    eq("6. 25 a.m.", "06:25")
+    eq("6, 45 a.m.", "06:45")
+    eq("06.06 a.m.", "06:06")
+    eq("Ten, to seven.", "06:50")
+    eq("Quarter, past six, a.m.", "06:15")
+    eq("Six thirty a.m. December 12.", "06:30")
+    eq("Ten ten a.m. December 12.", "10:10")
+    eq("Twelve o'clock, midnight.", "00:00")
+    eq("12:00, midnight", "00:00")
+    eq("Twelve o'clock, noon.", "12:00")
+    # ...nor when the time is said twice.
+    eq("Six forty, five a.m. Six forty, five a.m.", "06:45")
+    eq("Six forty, five. Yes, six forty, five.", "06:45")
+    eq("Six forty, five a.m. Six forty-five.", "06:45")
+    for spoken in ("", "no", "um", "cancel", "Six thirty.", "ten more minutes", "hello"):
+        assert timeparse.unsettled(spoken) is False, spoken
+    # A length of time is not a time, however often it is said.
+    eq("five minutes, five minutes", None)
+    eq("ten minutes, ten minutes", None)
+
+
+def test_no_reply_takes_long_or_raises():
+    """A take-back must not double the work of one reply: a page request can be
+    as long as it likes."""
+    import random
+    import time as _time
+    t0 = _time.monotonic()
+    for unit, end in (("1 no ", "1 min"), ("six, no, ", "five minutes"), ("six no ", "6:99"),
+                      ("not six, ", "seven"), ("from six to ", "seven"), ("a.m. ", "six"),
+                      ("six thirty ", ""), ("| ", "|")):
+        timeparse.parse(unit * 500 + end)
+    took = _time.monotonic() - t0
+    check(f"parse: long replies are quick ({took:.2f} s)", took < 5)
+    rng = random.Random(1302)
+    vocab = ("six seven thirty forty five ten twelve oh zero quarter half past to a.m. p.m. no not "
+             "sorry make it that from o'clock hundred noon midnight 6:30 6.30 630 06 99 , . ? | "
+             "morning evening minutes cancel the um instead of rather than").split()
+    for _ in range(20_000):
+        spoken = " ".join(rng.choice(vocab) for _ in range(rng.randint(0, 9)))
+        got, again = timeparse.parse(spoken), timeparse.unsettled(spoken)
+        assert got is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", got) and not again), spoken
 
 
 if __name__ == "__main__":

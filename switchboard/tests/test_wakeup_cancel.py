@@ -57,7 +57,7 @@ tp = SourceFileLoader("timeparse_wakeup_cancel", str(SHARE / "wakeup" / "timepar
 
 
 def reply(text):
-    return stt.time_reply(text, tp.parse)
+    return stt.time_reply(text, tp.parse, tp.unsettled)
 
 
 # --------------------------------------------------------------------------- #
@@ -186,8 +186,9 @@ def test_the_literal_family_is_unchanged():
 
 def test_a_prompt_echo_does_nothing():
     """whisper can hand its prompt back on a near-silent recording. Read as a
-    reply, the full prompt parses as 18:53 and its tail as a cancel."""
-    assert tp.parse(stt._TIME_PROMPT) == "18:53"          # what used to happen
+    reply, the full prompt parsed as 18:53 (until v0.130.2, which reads several
+    times in it) and its tail as a cancel."""
+    assert tp.parse(stt._TIME_PROMPT) is None and tp.unsettled(stt._TIME_PROMPT)
     assert reply(stt._TIME_PROMPT) == ("", "echo")
     assert reply("Or say cancel to clear it.") == ("", "echo")
     assert reply("A time of day, for example, six thirty.") == ("", "echo")
@@ -543,6 +544,7 @@ def test_the_agi_decision_log_holds_no_words(call, capsys):
     ("Campful.", "-> CANCEL-LIKE", "CANCEL-LIKE"),
     ("I don't want to cancel the zebra.", "-> ignored (negated cancel)", ""),
     ("Or say cancel to clear it, zebra.", "-> ignored (prompt echo)", ""),
+    ("Six a.m. zebra. Seven a.m.", "-> ignored (more than one time)", ""),
 ])
 @pytest.mark.parametrize("policy", [True, False])
 def test_the_new_outcomes_log_words_only_when_allowed(tmp_path, monkeypatch, capsys,
@@ -553,7 +555,8 @@ def test_the_new_outcomes_log_words_only_when_allowed(tmp_path, monkeypatch, cap
     monkeypatch.setattr(stt, "_recording_to_text", lambda infile, prompt: heard)
     monkeypatch.setattr(sys, "argv", ["switchboard-stt", "--in", "r.wav", "--mode", "time"])
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setitem(sys.modules, "timeparse", types.SimpleNamespace(parse=tp.parse))
+    monkeypatch.setitem(sys.modules, "timeparse", types.SimpleNamespace(parse=tp.parse,
+                                                                     unsettled=tp.unsettled))
     capsys.readouterr()
     assert stt.main() == 0
     got = capsys.readouterr()
@@ -563,6 +566,29 @@ def test_the_new_outcomes_log_words_only_when_allowed(tmp_path, monkeypatch, cap
     else:
         assert f"<{len(heard)} chars>" in got.err
         assert "zebra" not in got.err and "campful" not in got.err.lower()
+
+
+# --------------------------------------------------------------------------- #
+# 7. A reply that says two times and settles on neither (v0.130.2) is asked again,
+# and never cancels: no reply with a time in it ever has.
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("heard", [
+    "Six thirty. Seven thirty.", "Six a.m. Seven a.m.", "Six fifteen, no, thirty.",
+    "Cancel six thirty a.m., seven thirty a.m.", "Six a.m. Seven a.m. Cancel.",
+    "Six fifteen, no, thirty. Never mind.", "Change it from six to seven. Forget it.",
+    "Not six thirty, seven. Stop.", "Six thirty, wait, one thing. Clear.",
+])
+def test_two_times_are_a_retry_and_never_a_cancel(heard):
+    assert tp.parse(heard) is None
+    assert reply(heard) == ("", "unsettled"), heard
+
+
+def test_a_reply_with_no_time_in_it_still_cancels():
+    for heard in ("Cancel.", "Never mind.", "No, cancel it."):
+        assert reply(heard) == ("CANCEL", "cancel"), heard
+    # Without the second reader (a stub, or an older module) nothing changes.
+    assert stt.time_reply("Six a.m. Seven a.m.", tp.parse) == ("", "none")
 
 
 if __name__ == "__main__":
