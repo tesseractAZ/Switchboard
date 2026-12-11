@@ -191,7 +191,9 @@ def _without_repeat(tokens):
                 10 <= hour <= 12 and tokens[:3] == words[:3] and not 1 <= (minutes or 0) <= 12)):
             return words[1:]
     for k in range(1, n // 2 + 1):
-        if n % k == 0 and words == words[:k] * (n // k):
+        # "Ten to ten. I want to sleep" is not "ten to" said twice.
+        if (n % k == 0 and words == words[:k] * (n // k)
+                and words[k - 1] not in ("past", "to", "after", "til", "till", "before")):
             hour, rest = _two_word_number(words[:k])
             if hour is not None and not rest and (
                     not 1 <= hour <= 9 or words[0].startswith("0")):
@@ -304,7 +306,8 @@ def _read(clauses: str):
                 return _parse_one(before, said), False     # "seven pm, no, am"
             continue
         up_to = _plain(after[:after.rindex(numbers[-1]) + len(numbers[-1])])
-        if not all(_time_word(w) or _beside_a_time(w) for w in up_to.split()):
+        if (not all(_time_word(w) or _beside_a_time(w) for w in up_to.split())
+                or re.search(r"\bbe in (?:at|by)\b", up_to)):
             return None, True
         words = [w for w in heard.split() if _time_word(w)]
         if len(words) > 1 and words[0] in _ZEROS:

@@ -1023,6 +1023,9 @@ def test_an_hour_said_twice_is_one_hour():
     eq("Ten ten, room twelve.", "10:10")
     eq("Ten ten. Oh, thank you.", "10:10")
     eq("Five oh five a.m., O.K.", "05:05")
+    eq("Ten to ten. I want to sleep in.", "09:50")
+    eq("Wake me at five to five, I need to catch a flight.", "04:55")
+    eq("Ten to ten. Ten to ten a.m.", "09:50")
     # An hour and, later, the same hour with minutes are two things said.
     for um in ("uh", "um", "umm", "aum", "M", "er", "yes"):     # as whisper has written it
         eq(f"{um}, six, {um}, six thirty.", "06:30")
@@ -1120,7 +1123,8 @@ def test_a_correction_that_may_not_be_a_time_is_asked_again():
                    # The word that says so may stand before a comma of its own.
                    "Six thirty a.m. No rush, I need to be in by nine.",
                    "Six thirty. Sorry to bother you, I need to be in at nine.",
-                   "Six thirty. Sorry, just one wake-up call."):
+                   "Six thirty. Sorry, just one wake-up call.",
+                   "Six thirty. Sorry, I need to be in by nine."):
         _asked_again(spoken)
     # ...and "make it" to somewhere corrects nothing.
     eq("Wake me up at seven so I can make it to work by eight.", "07:00")
