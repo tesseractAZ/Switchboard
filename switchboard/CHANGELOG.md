@@ -1,7 +1,37 @@
 # Changelog
 
-Recent releases. Releases up to 0.119.1 are in the
+Recent releases. Releases up to 0.119.2 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.2
+
+**A wake-up time said twice or corrected aloud is set right, a battery that could
+not be read no longer clears its own alert, and a failed cordless login says
+why.**
+
+- **A wake-up time said twice is that time.** "Six thirty. Six thirty a.m." set
+  6:36, and "Six a.m. Six a.m." 6:06: the reply was read left to right, and the
+  repeat was taken for minutes. A number that is also minutes still makes a time
+  of its own ("ten ten" is 10:10).
+- **A wake-up time corrected aloud is the last one said.** "Seven thirty, no, six
+  thirty a.m." set 7:30; it now sets 6:30. "Sorry", "wait", "I mean", "actually",
+  "make it" and "make that" do the same. The am or pm said first holds when the
+  second time has none, and "five forty p.m., no, a.m." changes only that.
+- **A reply that does not settle on one time sets nothing.** "Six thirty a.m.,
+  seven thirty a.m." set 6:37, "change it from six to seven" 6:54, and "not six
+  thirty, seven" 6:37. The call now asks again, as it does after a correction
+  that could be the minutes ("six fifteen, no, thirty") or says anything besides a
+  time. Such a reply never cancels a wake-up.
+- **An unread battery or Wi-Fi no longer reads as a good one.** Each is read by a
+  request of its own after the login. When that request failed while an alert
+  rested on it, the poll posted "Cordless recovered — back to normal" and the
+  alert came again two polls later. The alert now holds until the reading is
+  taken, also across a failed login, a restart, or the alert getting worse in
+  between.
+- **A failed cordless login says why.** Every failure was reported as a wrong
+  `cordless_password` or a `cordless_cert_sha256` mismatch, a handset slow to
+  answer included. The reason now says no usable reply, a refused login or a
+  certificate mismatch, and the log gets a line when logins start failing.
 
 ## 0.130.1
 
@@ -433,38 +463,3 @@ documentation pass are corrected.**
   130 retry lines naming the host 260 times, it left none and changed no other
   line. Backups taken before that start, the private `/data/state/asterisk.log`
   and the add-on's Log tab still carry the host.
-
-## 0.119.2
-
-**No root read or write in `/data/state` follows a link.**
-
-- `/data/state` belongs to the `asterisk` user, its group can write it, and it
-  is not sticky, so that user can put any name in it. Five root writers there
-  still went through a name: the ever-registered set wrote a fixed
-  `<file>.tmp`; the low-MOS capture appended, trimmed and changed its mode by
-  name; the link-health ledger read the old file by name, which copied a link's
-  target into a ledger the `asterisk` group reads, and set its mode by name
-  after the replace; the wake-up and MWI stores opened and changed the mode of
-  their `.lock` files by name, and read the store by name before rewriting it.
-  Each now reads and appends through a no-follow descriptor on a regular file.
-  A writer that replaces its file writes a new temporary file of its own, with
-  its mode settled before the replace.
-- A link or a FIFO at a store's lock name is removed and the lock created
-  again, so wake-ups keep ringing; a directory there refuses the call. A FIFO at
-  a store's name reads as an empty store instead of hanging the reader.
-- Root reads from `/data/state` follow no link either, and none blocks on a
-  FIFO: the two alert latches, the ever-registered set, the call ledger
-  devhealth reads every cycle, the durable Asterisk log rtpmon reads for
-  transitions, and the backup hook, which opens every file there and in
-  `/share/switchboard` to flush it. A FIFO at a latch, the set or the call
-  ledger stopped its poller, at start or on its next cycle. One swapped in after
-  a check by name stopped rtpmon at the log, and hung the backup hook and the
-  backup it runs in.
-- The latches and the set are read up to 64 KiB and the log up to 512 KiB a
-  cycle, so none of them is read whole, whatever its size. A set nested too
-  deep to parse, or one whose `exts` is not a list, no longer stops rtpmon at
-  start.
-- rtpmon now saves `ever-registered.json` as `0600`: it is the file's only
-  reader. A set saved before keeps its mode until an extension registers for the
-  first time. The low-MOS capture goes back to root on its next write; on
-  installs that ran v0.102.0 to v0.108.x it was owned by `asterisk`.

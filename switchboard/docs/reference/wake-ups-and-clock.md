@@ -9,6 +9,24 @@ and reads it back before it hangs up. If it is wrong, dial the code again: it
 reads out the time that is set and asks for a new one or "cancel". Say
 "cancel" (or "clear", "never mind") to remove a pending wake-up.
 
+**Said twice, or corrected in the same breath** (v0.130.2). A time said twice
+("six thirty, six thirty a.m.") is that time; through v0.130.1 it set 6:36. After
+"no", "sorry", "wait", "I mean", "actually", "make it" or "make that", the time
+that follows counts: "seven thirty, no, six thirty a.m." is 6:30.
+
+The call asks again, and sets nothing, when a reply does not settle on one time:
+
+- two different times, each said in full: "six thirty a.m., seven thirty a.m.",
+  or "change it from six to seven";
+- a correction that could be the minutes ("six fifteen, no, thirty") or that says
+  anything besides a time ("six thirty, wait, one thing");
+- "not" before the time that is meant ("not six thirty, seven"), or with both
+  halves of the day ("six a.m., not p.m."). After it, "not" is no trouble: "seven
+  thirty, not six thirty" is 7:30.
+
+A bare hour after a time is still read as its minutes ("six thirty, seven a.m." is
+6:37): a spoken 6:37 can be transcribed that way.
+
 **"Cancel" on a phone line.** Telephone audio loses most of an "s", and the
 recogniser fills the gap with a word it knows: "cancel" has come back as
 "Campbell", "Campful", "Pencil" and "Okay, I'm full". So when a wake-up is set,

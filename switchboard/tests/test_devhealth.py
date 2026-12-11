@@ -4633,6 +4633,378 @@ def test_the_reasons_kept_after_a_failed_login() -> None:
                                 "battery_crit": 15, "wifi_min": 2}) == ("degraded", api))
 
 
+# --------------------------------------------------------------------------- #
+# v0.130.2: why a login failed. Every failure gave one reason, "wrong
+# cordless_password, or a cordless_cert_sha256 mismatch", so a handset slow to
+# answer (two polls on 2026-12-09, at 00:47 and 01:43) was reported as a wrong
+# password that the next poll, two minutes later, logged in with.
+# --------------------------------------------------------------------------- #
+_SALT = (200, json.dumps({"response": "success", "body": "salt-1"}))
+_SID = (200, json.dumps({"response": "success", "body": {"sid": "s-1"}}))
+
+
+def _login(*answers):
+    """A _WP that has tried to log in, its requests answered in turn by `answers`
+    (an exception is raised). Returns (logged in, the _WP)."""
+    left = list(answers)
+
+    def _req(method, path, body=None):
+        a = left.pop(0)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+    wp = dh._WP("192.0.2.1", "secret-pw")
+    wp._req = _req
+    return wp.login(), wp
+
+
+def test_a_failed_login_says_why() -> None:
+    import http.client
+    import ssl
+    ok, wp = _login(_SALT, _SID)
+    check("login: works, and nothing is wrong",
+          ok is True and wp.sid == "s-1" and wp.login_error is None and wp.login_detail is None)
+    refused = (200, json.dumps({"response": "error", "body": "x"}))
+    for why, answers, error, detail in (
+            ("a timeout", (TimeoutError("timed out"),), "no-answer", "TimeoutError"),
+            ("a timeout on the second request", (_SALT, TimeoutError()), "no-answer", "TimeoutError"),
+            ("a reset", (ConnectionResetError(54, "reset"),), "no-answer", "ConnectionResetError"),
+            ("a TLS failure", (ssl.SSLError("handshake"),), "no-answer", "SSLError"),
+            ("a cut-off answer", (http.client.RemoteDisconnected("gone"),), "no-answer",
+             "RemoteDisconnected"),
+            ("an HTML page", ((503, "<html>busy</html>"),), "no-answer", "JSONDecodeError"),
+            ("no salt", ((200, "{}"),), "no-answer", None),
+            ("an empty object", ((200, "null"),), "no-answer", None),
+            ("an answer that is not an object", (_SALT, (200, "[]")), "no-answer", "AttributeError"),
+            ("an answer with no verdict", (_SALT, (200, "{}")), "no-answer", None),
+            ("a success with no session", (_SALT, (200, json.dumps({"response": "success"}))),
+             "no-answer", "KeyError"),
+            ("a refusal", (_SALT, refused), "refused", None),
+            ("a certificate that is not the pinned one",
+             (ssl.SSLCertVerificationError("WP826 certificate does not match"),), "certificate",
+             "SSLCertVerificationError")):
+        ok, wp = _login(*answers)
+        check(f"login: {why} -> {error} ({wp.login_error}, {wp.login_detail})",
+              ok is False and (wp.login_error, wp.login_detail) == (error, detail)
+              and wp.sid is None)
+    # A later login that works forgets the failure.
+    ok, wp = _login(TimeoutError(), _SALT, _SID)
+    check("login: then one that works", wp.login() is True and wp.login_error is None
+          and wp.login_detail is None)
+
+
+def test_the_pin_check_reports_itself() -> None:
+    """The pin's own refusal, from the real _req."""
+    class FakeSock:
+        def getpeercert(self, binary_form=False):
+            return b"an-impostor-certificate"
+
+    class FakeConn:
+        def __init__(self, *a, **kw):
+            self.sock = None
+
+        def connect(self):
+            self.sock = FakeSock()
+
+        def close(self):
+            pass
+    real = dh.http.client.HTTPSConnection
+    dh.http.client.HTTPSConnection = FakeConn
+    try:
+        wp = dh._WP("192.0.2.1", "pw", cert_pin="ab" * 32)
+        check("pin: the login fails on the certificate",
+              wp.login() is False and wp.login_error == "certificate")
+    finally:
+        dh.http.client.HTTPSConnection = real
+
+
+def test_the_api_reason_names_the_cause_it_found() -> None:
+    def reasons(error):
+        snap = {"reachable": True, "api_ok": False}
+        if error is not None:
+            snap["api_error"] = error
+        lvl, why = dh.classify_cordless(snap, TH)
+        check(f"api reason: {error}: degraded, one reason", lvl == "degraded" and len(why) == 1)
+        check(f"api reason: {error}: says the API is unreadable",
+              why[0].startswith(dh.API_UNREADABLE))
+        return why[0]
+    slow, refused, cert = reasons("no-answer"), reasons("refused"), reasons("certificate")
+    check("api reason: no answer blames neither the password nor the certificate",
+          "password" not in slow and "cert" not in slow and "no usable reply" in slow)
+    check("api reason: a refusal names the password alone",
+          "cordless_password" in refused and "cert" not in refused)
+    check("api reason: a mismatch names the certificate, and that nothing was sent",
+          "cordless_cert_sha256" in cert and "no password was sent" in cert
+          and "cordless_password" not in cert)
+    for error in (None, "something new"):
+        check(f"api reason: {error}: both, as before", reasons(error) == dh.API_REASON)
+    check("api reason: every one is known to reasons_after by its start",
+          all(r.startswith(dh.API_UNREADABLE) for r in (*dh.API_REASONS.values(), dh.API_REASON)))
+
+
+def test_the_snapshot_carries_why_the_login_failed(monkeypatch) -> None:
+    class _WP:
+        login_error, login_detail = "no-answer", "TimeoutError"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def login(self):
+            return False
+    monkeypatch.setattr(dh, "_WP", _WP)
+    monkeypatch.setattr(dh, "_tcp_open", lambda ip, port, timeout=3.0: True)
+    snap = dh.probe_cordless("192.0.2.1", "x")
+    check("snapshot: why", snap == {"reachable": True, "api_ok": False, "api_error": "no-answer",
+                                    "api_error_detail": "TimeoutError"})
+    check("snapshot: no password, no login to fail",
+          dh.probe_cordless("192.0.2.1", "") == {"reachable": True, "api_ok": False})
+
+
+def _cordless_cycles(*snaps):
+    """Each snapshot through the real loop, one a cycle. Returns
+    (cordless publishes as (state, attrs), notifications)."""
+    left = list(snaps)
+    sets, notes = _drive_loop(_reg_rollup(False), len(snaps), interval=120,
+                              probe=lambda *a, **k: dict(left.pop(0)),
+                              env={"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"})
+    check("cycles: precondition — every snapshot was read", left == [])
+    return ([(st, a) for eid, st, a in sets if eid == "sensor.switchboard_cordless_health"],
+            [(t, m) for t, m in notes if "cordless" in t.lower()])
+
+
+def test_a_failed_login_is_logged_once_with_why(capsys) -> None:
+    slow = {"reachable": True, "api_ok": False, "api_error": "no-answer",
+            "api_error_detail": "TimeoutError"}
+    bad = {"reachable": True, "api_ok": False, "api_error": "refused", "api_error_detail": None}
+    gone = {"reachable": False, "api_ok": False, "api_error": "no-answer",
+            "api_error_detail": "TimeoutError"}
+    none = {"reachable": True, "api_ok": False}
+
+    def lines(*snaps):
+        capsys.readouterr()
+        _cordless_cycles(*snaps)
+        return [ln.split("[devhealth] ", 1)[1] for ln in capsys.readouterr().out.splitlines()
+                if "login failed" in ln]
+    s, r = "cordless login failed: no-answer (TimeoutError)", "cordless login failed: refused"
+    for why, snaps, want in (
+            ("a login that works", (_HEALTHY_SNAP, _HEALTHY_SNAP), []),
+            ("one slow poll", (_HEALTHY_SNAP, slow, _HEALTHY_SNAP), [s]),
+            ("an outage", (slow, slow, slow), [s]),
+            ("two slow polls apart", (slow, _HEALTHY_SNAP, slow), [s, s]),
+            ("another cause", (slow, bad, bad), [s, r]),
+            ("an unreachable handset", (gone, gone), []),
+            ("...and back", (slow, gone, slow), [s]),
+            ("no password set", (none, none), [])):
+        got = lines(*snaps)
+        check(f"login log: {why}: {want} ({got})", got == want)
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.2: a battery or Wi-Fi reading that could not be taken is not a good one.
+# Each is a request of its own after the login. One that failed left its value
+# out of the snapshot, classify_cordless read nothing wrong, and an alert out on
+# a nearly dead battery was answered with "Cordless recovered - back to normal",
+# then raised again two polls later.
+# --------------------------------------------------------------------------- #
+_LOW = {**_HEALTHY_SNAP, "battery_pct": 10, "charging": False}
+_NO_BATTERY = {k: v for k, v in _HEALTHY_SNAP.items() if k not in ("battery_pct", "charging")}
+_NO_WIFI = {k: v for k, v in _HEALTHY_SNAP.items() if not k.startswith("wifi")}
+_SLOW = {"reachable": True, "api_ok": False, "api_error": "no-answer"}
+
+
+def test_a_missing_battery_reading_does_not_clear_a_battery_alert() -> None:
+    weak, lost = {**_HEALTHY_SNAP, "wifi_signal": 1}, {**_HEALTHY_SNAP, "wifi_connected": False}
+    no_signal = {k: v for k, v in _HEALTHY_SNAP.items() if k != "wifi_signal"}
+    gone = {"reachable": False, "api_ok": False}
+    low = {**_LOW, "battery_pct": 22}
+    for why, snaps, states, titles in (
+            ("battery, unread once", (_LOW, _LOW, _NO_BATTERY, _LOW), ["critical"] * 4, [_CL_CRIT]),
+            ("battery, unread for long, then charged", (_LOW, _LOW, *[_NO_BATTERY] * 5, _HEALTHY_SNAP),
+             ["critical"] * 7 + ["ok"], [_CL_CRIT, _CL_OK]),
+            ("battery, the login failing too", (_LOW, _LOW, _SLOW, _NO_BATTERY, _HEALTHY_SNAP),
+             ["critical", "critical", "degraded", "critical", "ok"], [_CL_CRIT, _CL_OK]),
+            ("low battery, the handset gone (worse) and back",
+             (low, low, gone, gone, _NO_BATTERY, low, _HEALTHY_SNAP),
+             ["degraded"] * 2 + ["critical"] * 2 + ["degraded"] * 2 + ["ok"],
+             [_CL_DEG, _CL_CRIT, _CL_OK]),
+            ("low battery, gone (worse), the login failing, and back",
+             (low, low, gone, gone, _SLOW, _NO_BATTERY, _HEALTHY_SNAP),
+             ["degraded"] * 2 + ["critical"] * 2 + ["degraded"] * 2 + ["ok"],
+             [_CL_DEG, _CL_CRIT, _CL_OK]),
+            ("battery, the handset gone and back", (_LOW, _LOW, gone, _NO_BATTERY, _HEALTHY_SNAP),
+             ["critical"] * 4 + ["ok"], [_CL_CRIT, _CL_OK]),
+            ("weak Wi-Fi", (weak, weak, _NO_WIFI, _HEALTHY_SNAP), ["degraded"] * 3 + ["ok"],
+             [_CL_DEG, _CL_OK]),
+            ("weak Wi-Fi, connected but no signal read", (weak, weak, no_signal, _HEALTHY_SNAP),
+             ["degraded"] * 3 + ["ok"], [_CL_DEG, _CL_OK]),
+            ("lost Wi-Fi", (lost, lost, _NO_WIFI, _HEALTHY_SNAP), ["degraded"] * 3 + ["ok"],
+             [_CL_DEG, _CL_OK]),
+            # Controls: a reading that says it is over, and one of the other kind.
+            ("lost Wi-Fi, connected but no signal read", (lost, lost, no_signal), ["degraded"] * 2 + ["ok"],
+             [_CL_DEG, _CL_OK]),
+            ("battery, Wi-Fi unread", (_LOW, _LOW, _NO_WIFI), ["critical"] * 2 + ["ok"],
+             [_CL_CRIT, _CL_OK]),
+            ("weak Wi-Fi, battery unread", (weak, weak, _NO_BATTERY), ["degraded"] * 2 + ["ok"],
+             [_CL_DEG, _CL_OK]),
+            ("battery, read charged", (_LOW, _LOW, _HEALTHY_SNAP), ["critical"] * 2 + ["ok"],
+             [_CL_CRIT, _CL_OK]),
+            ("battery, recovered, then unread", (_LOW, _LOW, _HEALTHY_SNAP, _NO_BATTERY),
+             ["critical"] * 2 + ["ok"] * 2, [_CL_CRIT, _CL_OK]),
+            ("nothing wrong, nothing read", (_HEALTHY_SNAP, _NO_BATTERY, _NO_WIFI), ["ok"] * 3, []),
+            # Two things wrong, and the one that clears is not the one unread.
+            ("battery unread while the Wi-Fi is weak, then neither",
+             (_LOW, _LOW, {**_NO_BATTERY, "wifi_signal": 1}, _NO_BATTERY, _HEALTHY_SNAP),
+             ["critical", "critical", "degraded", "critical", "ok"], [_CL_CRIT, _CL_OK])):
+        pubs, notes = _cordless_cycles(*snaps)
+        check(f"unread: {why}: states {states} ({[st for st, _a in pubs]})",
+              [st for st, _a in pubs] == states)
+        check(f"unread: {why}: {titles} ({[t for t, _m in notes]})", [t for t, _m in notes] == titles)
+
+
+def test_the_sensor_keeps_the_reason_while_its_reading_is_missing() -> None:
+    pubs, _notes = _cordless_cycles(_LOW, _LOW, _NO_BATTERY)
+    st, a = pubs[2]
+    check(f"unread: the reason stays on the sensor ({a['reasons']})",
+          st == a["health"] == "critical" and a["reasons"] == pubs[1][1]["reasons"]
+          and a["reasons"][0].startswith("battery 10%"))
+    check("unread: ...but not the battery figure, which this cycle did not read",
+          "battery_pct" not in a and pubs[1][1]["battery_pct"] == 10)
+    check("unread: ...and what it did read is there", a["wifi_signal"] == 4 and a["reachable"] is True)
+    # What it did read is no longer a reason: not beside a reading that says otherwise.
+    low, gone = {**_LOW, "battery_pct": 22}, {"reachable": False, "api_ok": False}
+    for why, snaps in (("the handset unreachable", (low, low, gone, _NO_BATTERY, _NO_BATTERY)),
+                       ("weak Wi-Fi", ({**low, "wifi_signal": 1},) * 2 + (_NO_BATTERY,)),
+                       ("a failed login", (low, low, _SLOW, _NO_BATTERY))):
+        pubs, _notes = _cordless_cycles(*snaps)
+        st, a = pubs[-1]
+        check(f"unread: after {why}, the battery alone ({st}, {a['reasons']})",
+              st == a["health"] == "degraded" and a["reasons"] == ["battery 22% and discharging (low)"])
+    pubs, _notes = _cordless_cycles(_LOW, _LOW, _HEALTHY_SNAP, _NO_BATTERY)
+    check("unread: after a recovery, nothing is kept", pubs[3][0] == "ok" and pubs[3][1]["reasons"] == [])
+
+
+def test_the_registration_reason_goes_when_it_registers_with_the_battery_unread() -> None:
+    """The battery holds the alert; "it cannot ring" does not stay beside
+    sip_registered true."""
+    off = [False] * 4 + [True] * 8 + [False] * 4
+    snaps = [_LOW] * 4 + [_NO_BATTERY] * 12
+    left = list(snaps)
+    sets, notes = _drive_loop(_reg_rollup(lambda c: off[min(c, len(off) - 1)]), len(snaps),
+                              interval=300, probe=lambda *a, **k: dict(left.pop(0)),
+                              env={"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"})
+    pubs = [(st, a) for eid, st, a in sets if eid == "sensor.switchboard_cordless_health"]
+    check("registration: precondition — it was the reason while it lasted",
+          any(dh.UNREGISTERED_REASON in a["reasons"] for _st, a in pubs[4:12]))
+    check("registration: never beside sip_registered true",
+          not any(dh.UNREGISTERED_REASON in a["reasons"] for _st, a in pubs
+                  if a["sip_registered"] is True))
+    st, a = pubs[-1]
+    check(f"registration: the battery is what is left ({st}, {a['reasons']})",
+          st == "critical" and len(a["reasons"]) == 1 and a["reasons"][0].startswith("battery 10%"))
+    check("registration: no recovery for a battery not read", _CL_OK not in [t for t, _m in notes])
+    # ...and it stays while registration is unknown: no recovery until that is read.
+    left = [_LOW] * 7 + [_NO_BATTERY] + [_HEALTHY_SNAP] * 4
+    unregistered = _reg_rollup(True)
+    _sets, notes = _drive_loop(lambda c, clk: unregistered(c, clk) if c < 7 else None, len(left),
+                               interval=300, probe=lambda *a, **k: dict(left.pop(0)),
+                               env={"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"})
+    titles = [t for t, _m in notes]
+    check(f"registration: unknown is no recovery ({titles})",
+          _CL_CRIT in titles and _CL_OK not in titles)
+
+
+def test_an_unreachable_cordless_stays_critical_when_there_is_nothing_to_probe() -> None:
+    """cordless_ip blank: a weak or dying cordless drops off the LAN, then loses
+    its registration, and with it the address to probe. That cycle reads no
+    battery, no Wi-Fi and no reachability, so it disproves nothing."""
+    gone = {"reachable": False, "api_ok": False}
+    for why, first in (("low battery", {**_LOW, "battery_pct": 22}),
+                       ("weak Wi-Fi", {**_HEALTHY_SNAP, "wifi_signal": 1})):
+        left = [first] * 2 + [gone] * 2
+        sets, notes = _drive_loop(_reg_rollup(lambda c: c >= 10), 11, interval=120,
+                                  probe=lambda *a, **k: dict(left.pop(0)),
+                                  contact_at=lambda c, clk: "192.0.2.1" if c < 4 else None,
+                                  env={"CORDLESS_EXT": "19"})
+        pubs = [(st, a) for eid, st, a in sets if eid == "sensor.switchboard_cordless_health"]
+        check(f"{why}, gone: precondition — the last cycles probed nothing",
+              left == [] and all(a["reachable"] is None for _st, a in pubs[4:]))
+        check(f"{why}, gone: critical ever since ({[st for st, _a in pubs]})",
+              len(pubs) > 5 and all(st == "critical" for st, _a in pubs[2:]))
+        check(f"{why}, gone: and unreachable",
+              all(dh.UNREACHABLE_REASON in a["reasons"] for _st, a in pubs[2:-1]))
+        check(f"{why}, gone: no recovery ({notes})", _CL_OK not in [t for t, _m in notes])
+
+
+def test_a_missing_reading_does_not_restart_the_count() -> None:
+    """No alert is out yet: the unread cycle counts neither way, so the second low
+    reading still raises it."""
+    pubs, notes = _cordless_cycles(_LOW, _NO_BATTERY, _LOW)
+    check(f"unread: counted across ({[st for st, _a in pubs]}, {notes})",
+          [st for st, _a in pubs] == ["critical"] * 3 and [t for t, _m in notes] == [_CL_CRIT])
+    pubs, notes = _cordless_cycles(_LOW, _NO_BATTERY, _NO_BATTERY)
+    check("unread: an unread cycle never raises one", notes == [])
+    pubs, notes = _cordless_cycles(_LOW, _NO_BATTERY, _HEALTHY_SNAP, _LOW)
+    check("unread: ...and a good reading still starts the count over",
+          [st for st, _a in pubs] == ["critical", "critical", "ok", "critical"] and notes == [])
+
+
+def test_a_missing_reading_holds_the_alert_across_a_restart(tmp_path) -> None:
+    latch, at = tmp_path / "latch.json", {"wall": _Clock().start_wall}
+
+    def run(*snaps):
+        left = list(snaps)
+        clk = _Clock(wall=at["wall"])
+        at["wall"] += 3600
+        _s, notes = _drive_loop(_reg_rollup(False), len(snaps), interval=120, mod=_process(),
+                                clock=clk, state_path=str(latch), probe=lambda *a, **k: dict(left.pop(0)),
+                                env={"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"})
+        return [t for t, _m in notes if "cordless" in t.lower()]
+    check("restart: the alert is raised", run(_LOW, _LOW) == [_CL_CRIT])
+    check("restart: an unread battery says nothing", run(_NO_BATTERY, _NO_BATTERY) == [])
+    check("restart: a failed login, then an unread battery, say nothing",
+          run(_SLOW, _NO_BATTERY) == [])
+    check("restart: the battery read charged is the recovery", run(_HEALTHY_SNAP) == [_CL_OK])
+
+
+def test_which_reasons_a_cycle_could_not_read() -> None:
+    f = dh.unread_reasons
+    bat, weak, lost = "battery 10% and discharging (low)", "Wi-Fi signal weak (1/5)", "Wi-Fi disconnected"
+    mos = f"{dh.MOS_REASON} (MOS 2.2, 10s ago)"
+    every = [bat, weak, lost, mos, dh.API_REASON, dh.UNREGISTERED_REASON]
+    check("unread: nothing to ask", f(None, {}) == [] and f([], {}) == [])
+    check("unread: no reading at all", f(every, {}) == [bat, weak, lost])
+    check("unread: every reading", f(every, _HEALTHY_SNAP) == [])
+    check("unread: a battery known to be charging is read",
+          f([bat], {"charging": True}) == [] and f([bat], {"charging": False}) == [bat])
+    check("unread: a battery at 0 % is read", f([bat], {"battery_pct": 0}) == [])
+    check("unread: no signal is a reading of lost Wi-Fi, not of weak",
+          f([weak, lost], {"wifi_connected": True}) == [weak])
+    check("unread: a signal of 0 is a reading", f([weak], {"wifi_connected": True, "wifi_signal": 0}) == [])
+    check("unread: no Wi-Fi at all is one of both", f([weak, lost], {"wifi_connected": False}) == [])
+    check("unread: the reasons classify_cordless gives are the ones it knows",
+          all(f(dh.classify_cordless(s, TH)[1], {}) for s in (
+              _LOW, {**_LOW, "battery_pct": 25}, {**_HEALTHY_SNAP, "wifi_signal": 1},
+              {**_HEALTHY_SNAP, "wifi_connected": False})))
+
+
+def test_the_reasons_kept_while_a_reading_is_missing() -> None:
+    after = dh.reasons_after
+    bat, weak = "battery 10% and discharging (low)", "Wi-Fi signal weak (1/5)"
+    mos, slow = f"{dh.MOS_REASON} (MOS 2.2, 850s ago)", dh.API_REASONS["no-answer"]
+    out = {"alerted": "critical", "reasons": [bat]}
+    check("kept: any failed login leaves the battery, the Wi-Fi and the poor call",
+          all(after({**out, "reasons": rs}, [r]) == rs for rs in ([bat], [weak], [mos], [bat, mos])
+              for r in (*dh.API_REASONS.values(), dh.API_REASON)))
+    check("kept: an unread battery stays beside what was read",
+          after(out, [weak], {"wifi_connected": True, "wifi_signal": 1}) == [bat, weak])
+    check("kept: ...and beside an unreachable handset's reason",
+          after(out, ["cordless unreachable"], {"reachable": False}) == [bat, "cordless unreachable"])
+    check("kept: a battery read again is not kept",
+          after(out, [weak], {**_HEALTHY_SNAP, "wifi_signal": 1}) == [weak])
+    check("kept: with no alert out, what was read",
+          after({"alerted": None, "reasons": [bat]}, [slow]) == [slow])
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

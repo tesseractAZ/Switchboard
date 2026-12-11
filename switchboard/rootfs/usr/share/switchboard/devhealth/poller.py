@@ -125,6 +125,10 @@ class _WP:
         self.cert_pin = cert_pin
         self.cookies: dict[str, str] = {}
         self.sid = None
+        # Why the last login failed (see login): None before one, or after one
+        # that worked.
+        self.login_error: str | None = None
+        self.login_detail: str | None = None
 
     def _req(self, method: str, path: str, body: str | None = None):
         conn = http.client.HTTPSConnection(self.ip, 443, timeout=self.timeout, context=_ctx())
@@ -163,18 +167,32 @@ class _WP:
             conn.close()
 
     def login(self) -> bool:
+        """Log in: True, or False with why in `login_error`, one of API_REASONS'
+        keys, and in `login_detail` the class of the exception behind it, if
+        any. Never raises. The exception's own text is not kept: it can name
+        the handset's address."""
+        self.login_error, self.login_detail = "no-answer", None
         try:
-            st, a = self._req("POST", "/access", f"access={_SHA(self.user)}")
+            _st, a = self._req("POST", "/access", f"access={_SHA(self.user)}")
             salt = (json.loads(a) or {}).get("body")
             if not salt:
                 return False
-            st, d = self._req("POST", "/dologin", f"username={self.user}&password={_SHA(self.pw + salt)}")
+            _st, d = self._req("POST", "/dologin", f"username={self.user}&password={_SHA(self.pw + salt)}")
             dj = json.loads(d)
-            if dj.get("response") != "success":
+            answer = dj.get("response")
+            if answer != "success":
+                if isinstance(answer, str):
+                    self.login_error = "refused"
                 return False
             self.sid = dj["body"]["sid"]
+            self.login_error = None
             return True
-        except Exception:
+        except ssl.SSLCertVerificationError as e:
+            # Only _req's pin check raises it: _ctx() verifies nothing.
+            self.login_error, self.login_detail = "certificate", type(e).__name__
+            return False
+        except Exception as e:  # noqa: BLE001 — any failure is a failed login
+            self.login_detail = type(e).__name__
             return False
 
     def get(self, path: str):
@@ -189,7 +207,8 @@ class _WP:
 def probe_cordless(ip: str, password: str, cert_pin: str = "",
                    cordless_ext: str = "", dial_plan_cache: dict | None = None) -> dict:
     """Return a raw device-health snapshot for the WP826, best-effort. Keys:
-    reachable(bool: TCP:443 open), api_ok(bool: logged in + read), and — when api_ok —
+    reachable(bool: TCP:443 open), api_ok(bool: logged in + read), api_error and
+    api_error_detail (why the login failed, _WP.login's), and — when api_ok —
     battery_pct/charging/battery_health, wifi_connected/wifi_signal/wifi_ssid,
     last_mos/last_mos_age_s/last_mos_end_ts/last_mos_ledger_tx, rtp_judged
     (every scored record, see judge_rtp_records) and dial_plan
@@ -204,6 +223,8 @@ def probe_cordless(ip: str, password: str, cert_pin: str = "",
         return out
     wp = _WP(ip, password, cert_pin=cert_pin)
     if not wp.login():
+        out["api_error"] = getattr(wp, "login_error", None)
+        out["api_error_detail"] = getattr(wp, "login_detail", None)
         return out
     out["api_ok"] = True
     # The handset's Account 1 dial plan against the one the numbering needs, on
@@ -974,12 +995,27 @@ def dial_plan_warn(verdict: str | None, st: dict) -> bool:
 # that can clear WITHOUT a new measurement (the call ages out of mos_window), so
 # run() tells a recovery from a lapse by it (see clear_is_fresh).
 MOS_REASON = "last call quality poor"
-# The reason classify_cordless gives when the handset answers but the login
-# fails. Such a cycle read nothing else off it (see reasons_after).
-API_REASON = ("cordless answers on the network but its admin API is unreadable "
-              "(wrong cordless_password, or a cordless_cert_sha256 mismatch)")
+# The reasons classify_cordless gives when the handset answers but the login
+# fails, each starting with API_UNREADABLE. Such a cycle read nothing else off
+# it (see reasons_after). API_REASONS says why, by _WP.login's `login_error`;
+# API_REASON is for a login whose failure is not known. Through v0.130.1 it was
+# the only one, so a login that merely timed out blamed the password and the
+# certificate.
+API_UNREADABLE = "cordless answers on the network but its admin API is unreadable"
+API_REASON = f"{API_UNREADABLE} (wrong cordless_password, or a cordless_cert_sha256 mismatch)"
+API_REASONS = {
+    "no-answer": f"{API_UNREADABLE} (no usable reply to the login; it may be asleep or busy)",
+    "refused": f"{API_UNREADABLE} (it refused the login; check cordless_password)",
+    "certificate": f"{API_UNREADABLE} (its certificate does not match cordless_cert_sha256, "
+                   "so no password was sent)",
+}
+# How the battery and Wi-Fi reasons begin (see unread_reasons).
+BATTERY_REASON = "battery "
+WIFI_LOST_REASON = "Wi-Fi disconnected"
+WIFI_WEAK_REASON = "Wi-Fi signal weak"
 UNREGISTERED_REASON = ("not registered with Switchboard — it cannot ring "
                        "(alarm/announce endpoint offline)")
+UNREACHABLE_REASON = "cordless unreachable (alarm/announce endpoint offline)"
 # The registration critical needs the cordless unregistered in this many
 # consecutive rtpmon SAMPLES, told apart by their `measured_at`
 # (note_registration), all read after the startup grace. Counting this
@@ -1024,23 +1060,22 @@ def classify_cordless(snap: dict, th: dict,
                     and (uptime_s is None or uptime_s >= GATEWAY_STARTUP_GRACE_S))
     if (snap.get("reachable") is not None and not snap.get("reachable")
             and not snap.get("api_ok")):
-        return "critical", (["cordless unreachable (alarm/announce endpoint offline)"]
-                            + ([UNREGISTERED_REASON] if unregistered else []))
+        reasons = [UNREACHABLE_REASON] + ([UNREGISTERED_REASON] if unregistered else [])
+        return reasons_level(reasons), reasons
 
     bp, charging = snap.get("battery_pct"), snap.get("charging")
     if bp is not None and not charging:
         if bp <= th["battery_crit"]:
-            reasons.append(f"battery {bp}% and discharging (below {th['battery_crit']}% — endpoint will drop)")
-            level = "critical"
+            reasons.append(f"{BATTERY_REASON}{bp}% and discharging (below {th['battery_crit']}% — endpoint will drop)")
         elif bp <= th["battery_warn"]:
-            reasons.append(f"battery {bp}% and discharging (low)")
+            reasons.append(f"{BATTERY_REASON}{bp}% and discharging (low)")
         # else fine
 
     if snap.get("api_ok"):
         if snap.get("wifi_connected") is False:
-            reasons.append("Wi-Fi disconnected")
+            reasons.append(WIFI_LOST_REASON)
         elif snap.get("wifi_signal") is not None and snap["wifi_signal"] < th["wifi_min"]:
-            reasons.append(f"Wi-Fi signal weak ({snap['wifi_signal']}/5)")
+            reasons.append(f"{WIFI_WEAK_REASON} ({snap['wifi_signal']}/5)")
         # Call quality: only flag when the phone's LAST call was BOTH poor AND recent
         # (within mos_window). The phone retains a few historical RTP records, so a bad
         # call hours ago must not pin this sensor 'degraded' — and callqos already owns
@@ -1056,15 +1091,21 @@ def classify_cordless(snap: dict, th: dict,
                 and snap.get("last_mos_ledger_tx") == "impaired"):
             reasons.append(f"{MOS_REASON} (MOS {m:.1f}, {age}s ago)")
     elif snap.get("reachable"):
-        reasons.append(API_REASON)
+        reasons.append(API_REASONS.get(snap.get("api_error"), API_REASON))
 
-    # Its own return: the level below is derived from the reason TEXT, and only
-    # a battery reason is promoted to critical there.
     if unregistered:
-        return "critical", [UNREGISTERED_REASON] + reasons
-    if any("battery" in r and "will drop" in r for r in reasons):
-        return "critical", reasons
-    return ("degraded", reasons) if reasons else ("ok", [])
+        reasons = [UNREGISTERED_REASON] + reasons
+    return reasons_level(reasons), reasons
+
+
+def reasons_level(reasons: list[str]) -> str:
+    """The level `reasons` make: critical for a cordless that is unreachable or
+    not registered or a battery about to die, degraded for any other, ok for
+    none."""
+    if UNREACHABLE_REASON in reasons or UNREGISTERED_REASON in reasons or any(
+            "battery" in r and "will drop" in r for r in reasons):
+        return "critical"
+    return "degraded" if reasons else "ok"
 
 
 # When THIS add-on starts with no usable registrations, the GXW re-REGISTERs its
@@ -1231,9 +1272,9 @@ def clear_is_fresh(last_reasons: list[str] | None, call_end: float | None,
 
     Only the call-quality reason can lapse: it holds while the poor call is
     inside mos_window and then clears on its own. Every other reason
-    (registration, reachability, battery, Wi-Fi, the API) is measured afresh
-    each cycle, so its clearing IS new evidence: a cordless that re-registers
-    has recovered. Before v0.119.0 freshness was judged from the call end alone,
+    (registration, reachability, battery, Wi-Fi, the API) clears only on a new
+    measurement (unread_reasons), so its clearing IS new evidence: a cordless
+    that re-registers has recovered. Before v0.119.0 freshness was judged from the call end alone,
     so a clear of any of those with no newer call came out as "alert lapsed ...
     nothing new was measured". A poor call clears with fresh evidence only when
     a newer call was scored (`call_end` later than `prev_end`)."""
@@ -1242,18 +1283,60 @@ def clear_is_fresh(last_reasons: list[str] | None, call_end: float | None,
     return call_end is not None and (prev_end is None or call_end > prev_end + 1)
 
 
-def reasons_after(st: dict, reasons: list[str]) -> list[str]:
+def unread_reasons(reasons: list[str] | None, snap: dict) -> list[str]:
+    """Those of `reasons` that the handset gave no new reading for in `snap`.
+
+    Only the battery and the Wi-Fi are read one by one, each by a request of its
+    own after the login, so either can be missing from a cycle that logged in. A
+    missing reading is not a good one: through v0.130.1 it counted as one, and a
+    cycle that could not read a nearly dead battery posted "Cordless recovered -
+    back to normal". A poor call is not among them: it clears by ageing
+    (clear_is_fresh)."""
+    battery = snap.get("battery_pct") is not None or bool(snap.get("charging"))
+    lost = snap.get("wifi_connected") is not None
+    weak = snap.get("wifi_connected") is False or snap.get("wifi_signal") is not None
+    return [r for r in reasons or []
+            if (r.startswith(BATTERY_REASON) and not battery)
+            or (r.startswith(WIFI_LOST_REASON) and not lost)
+            or (r.startswith(WIFI_WEAK_REASON) and not weak)]
+
+
+def reasons_after(st: dict, reasons: list[str], snap: dict | None = None) -> list[str]:
     """The reasons to keep on the cordless's alert state `st` after an unhealthy
-    cycle that read `reasons`: those, except that a cycle which could not log in
-    does not replace a poor call an alert out rests on. That cycle measured
-    nothing about the call. Through v0.130.0 it did replace it, so one failed
-    login on the poll before the call left mos_window made clear_is_fresh read
-    the clear as "recovered", though no call had been measured again."""
+    cycle that read `reasons` off `snap`: those, and with them what an alert out
+    rests on and this cycle could not read.
+
+    A cycle that could not log in and found nothing else wrong measured neither
+    the call, the battery nor the Wi-Fi, so it replaces none of them. Through
+    v0.130.0 it replaced a poor call, so one failed login on the poll before the
+    call left mos_window made clear_is_fresh read the clear as "recovered",
+    though no call had been measured again; through v0.130.1 it replaced the
+    other two. On any other cycle a battery or Wi-Fi reason stays
+    until it is read again (unread_reasons)."""
     last = st.get("reasons") or []
-    if (st.get("alerted") and reasons == [API_REASON]
-            and last and all(r.startswith(MOS_REASON) for r in last)):
+    if not st.get("alerted"):
+        return list(reasons)
+    readings = (MOS_REASON, BATTERY_REASON, WIFI_LOST_REASON, WIFI_WEAK_REASON)
+    if (len(reasons) == 1 and reasons[0].startswith(API_UNREADABLE)
+            and last and all(r.startswith(readings) for r in last)):
         return list(last)
-    return list(reasons)
+    return unread_reasons(last, snap or {}) + list(reasons)
+
+
+def login_note(snap: dict, st: dict) -> str | None:
+    """The line to log about this cycle's login, or None. One line when a
+    handset that answers stops letting the poller in, and another if why
+    changes; `st` carries it from cycle to cycle. An unreachable handset has
+    its own reason, and one not probed has no login."""
+    if snap.get("api_ok"):
+        st.clear()
+        return None
+    why = snap.get("api_error") if snap.get("reachable") else None
+    if why is None or why == st.get("why"):
+        return None
+    st["why"] = why
+    detail = snap.get("api_error_detail")
+    return f"cordless login failed: {why}" + (f" ({detail})" if detail else "")
 
 
 # --------------------------------------------------------------------------- #
@@ -1963,14 +2046,15 @@ def _card_status(device: str) -> str:
 
 def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> None:
     """Post a device's event and note on its alert state what the latch
-    saves: for an alert, its reasons, when it was raised and whether its card
-    was shown. `kept[device]` says notify_retry holds the card, refused (a
+    saves: for an alert, when it was raised and whether its card was shown.
+    Its reasons are run()'s to keep: the cordless's can rest on more than this
+    card says (reasons_after), and through v0.130.1 the card's replaced them. `kept[device]` says notify_retry holds the card, refused (a
     card accepted at once is never held). A refused recovery is held too:
     once posted it marks `announced`, which no latch reads while no alert is
     out, and the next event sets both afresh."""
     shown = _notify(device, ev, reasons)
     if ev in ALERT_LEVELS:
-        st["reasons"], st["at"], st["announced"] = list(reasons), time.time(), bool(shown)
+        st["at"], st["announced"] = time.time(), bool(shown)
     kept[device] = _card_status(device) == "pending"
 
 
@@ -2021,6 +2105,8 @@ def run() -> None:
     # (cordless_dial_plan).
     dial_st: dict = {}
     dial_read: dict = {}
+    # Why the cordless's login last failed, for the log (login_note).
+    login_st: dict = {}
     last_ip = None
     follow = f"auto-follow ext {cordless_ext}" if cordless_ext else "static"
     print(f"[devhealth] up: cordless={cordless_ip or '(disabled)'} ({follow}) "
@@ -2097,6 +2183,9 @@ def run() -> None:
                 # Logged, never judged: classify_cordless does not read it.
                 if dial_plan_warn(snap.get("dial_plan"), dial_st):
                     print(f"[devhealth] WARNING: {DIAL_PLAN_DIFFERS}", flush=True)
+                note = login_note(snap, login_st)
+                if note:
+                    print(f"[devhealth] {note}", flush=True)
                 level, reasons = classify_cordless(snap, th, time.monotonic() - _started)
                 # An outstanding alert is neither raised nor cleared while
                 # registration is unknown (no usable rollup) and the alert
@@ -2105,9 +2194,23 @@ def run() -> None:
                 # rollup has the cordless unregistered: 'ok' then means only
                 # that one sample is below the registration gate (or inside the
                 # startup grace), and a second would make it critical again.
-                held = bool(cst.get("alerted")) and (
+                # An 'ok' is none either while the last unhealthy cycle rests on
+                # a battery or Wi-Fi reading this cycle could not take, alert out
+                # or not: it neither clears the alert nor restarts the count
+                # toward one (unread_reasons).
+                unread = (level == "ok" and cst.get("level") in ALERT_LEVELS
+                          and bool(unread_reasons(cst.get("reasons"), snap)))
+                if unread:
+                    # What this cycle did read is no longer a reason. With
+                    # nothing probed that is the registration alone.
+                    missing = unread_reasons(cst["reasons"], snap)
+                    cst["reasons"] = [
+                        r for r in cst["reasons"]
+                        if (registered is not True if r == UNREGISTERED_REASON
+                            else r in missing or not probe_ip)]
+                held = unread or (bool(cst.get("alerted")) and (
                     (registered is None and UNREGISTERED_REASON in (cst.get("reasons") or []))
-                    or (level == "ok" and registered is False))
+                    or (level == "ok" and registered is False)))
                 # With nothing probed such a cycle measured only the
                 # registration, so its 'ok' is not published over the alert
                 # either. The last judged level and kept reasons stay on the sensor
@@ -2115,8 +2218,12 @@ def run() -> None:
                 # cycle did read, sip_registered false and reachable null, with
                 # a fresh stamp. Publishing nothing left the previous cycle's
                 # sip_registered true, and reachable false from a probe of an
-                # address the unregistered handset no longer had.
-                if probe_ip or not held:
+                # address the unregistered handset no longer had. For a missing
+                # reading, its own reason and level are what stays.
+                if unread:
+                    _publish_cordless(reasons_level(cst["reasons"]), list(cst["reasons"]),
+                                      snap, th)
+                elif probe_ip or not held:
                     _publish_cordless(level, reasons, snap, th)
                 else:
                     _publish_cordless(cst["level"], list(cst.get("reasons") or []), snap, th)
@@ -2146,7 +2253,7 @@ def run() -> None:
                 # call can lapse without a new measurement (clear_is_fresh).
                 fresh = clear_is_fresh(cst.get("reasons"), call_end, prev_end)
                 if level != "ok" and not held:
-                    cst["reasons"] = reasons_after(cst, reasons)
+                    cst["reasons"] = reasons_after(cst, reasons, snap)
                     if call_end is not None:
                         cst["mos_call_end"] = call_end
                 # A registration loss has already passed its own gate, two
@@ -2198,6 +2305,8 @@ def run() -> None:
                 ev = gateway_transition(level, gst, sampled, uptime)
                 if ev:
                     print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)
+                    if ev in ALERT_LEVELS:
+                        gst["reasons"] = list(reasons)
                     _raise("gateway", ev, reasons, gst, kept)
             else:
                 # No usable rollup (link-health poller down, stale, or HA

@@ -333,7 +333,8 @@ _TIME_PROMPT = ("A time of day, for example: seven a.m., six thirty, "
 # THE COST IS LOPSIDED. A missed cancel rings a caller who is already awake. A
 # FALSE cancel deletes the wake-up, and they oversleep. So the new tier is narrow
 # and fenced:
-#   * timeparse runs first, so nothing it reads as a time is ever a cancel;
+#   * timeparse runs first, so nothing it reads as a time is ever a cancel,
+#     nor is a reply in which it reads two times and cannot tell which;
 #   * a sound-alike is a separate answer, CANCEL-LIKE, which the wake-up AGI acts
 #     on only when a wake-up is set — the one time cancel was offered;
 #   * it must be the WHOLE reply (at most two words once fillers are dropped);
@@ -350,10 +351,10 @@ _CANCEL_FILLER = frozenset({"okay", "ok", "um", "uh", "so", "oh", "please", "yea
 # "never mind, keep it". Both directions of doubt end in a retry, never a delete.
 _CANCEL_VETO = frozenset({"dont", "not", "didnt", "wont", "doesnt", "keep", "leave"})
 # The prompt's own framing. whisper can hand a prompt back on a near-silent
-# recording; read as a reply, the full prompt parses as 18:53 and its tail as a
-# cancel. Any 4-word run of these does nothing. Each must stay a run of
-# _TIME_PROMPT's words (test_wakeup_cancel holds it), so a prompt edit forces an
-# update here.
+# recording; read as a reply, the full prompt parsed as 18:53 (through v0.130.1)
+# and its tail as a cancel. Any 4-word run of these does nothing. Each must stay
+# a run of _TIME_PROMPT's words (test_wakeup_cancel holds it), so a prompt edit
+# forces an update here.
 _PROMPT_FRAMING = ("a time of day for example", "or say cancel to clear it")
 # One word, or two run together ("Can sell", "Can't feel"), shaped like
 # "cancel": a /k/ or /p/ onset, a vowel, a nasal, then the smeared middle — a
@@ -414,20 +415,25 @@ def _sounds_like_cancel(tokens: list[str]) -> bool:
             and bool(_CANCEL_TAIL.fullmatch(rest[1])))
 
 
-def time_reply(text: str, parse) -> tuple[str, str]:
+def time_reply(text: str, parse, unsettled=None) -> tuple[str, str]:
     """The wake-up flow's decision on one transcript. Pure (no I/O, no logging):
-    `parse` is timeparse.parse, passed in so tests can stub it.
+    `parse` is timeparse.parse and `unsettled` timeparse.unsettled (None: never),
+    passed in so tests can stub them.
 
     Returns (stdout, outcome). stdout is what the wake-up AGI reads: 'HH:MM',
     'CANCEL', 'CANCEL-LIKE', or '' (nothing). outcome is a constant label for
-    the log line — time, cancel, cancel-like, echo, negated or none — and never
-    a word from the transcript."""
+    the log line — time, unsettled, cancel, cancel-like, echo, negated or none —
+    and never a word from the transcript."""
     tokens = _reply_tokens(text)
     if _grams(tokens) & _ECHO:
         return "", "echo"
     hhmm = parse(text)
     if hhmm:
         return hhmm, "time"
+    if unsettled is not None and unsettled(text):
+        # Two times and no telling which: ask again. Never a cancel, even with
+        # "cancel" in it, as no reply with a time in it ever was.
+        return "", "unsettled"
     joined = " ".join(tokens)
     literal = bool(_CANCEL_WORDS.search(joined))
     alike = not literal and _sounds_like_cancel(tokens)
@@ -520,7 +526,7 @@ def main() -> int:
         sys.path.insert(0, "/usr/share/switchboard/wakeup")
         import timeparse  # noqa: E402
         text = _recording_to_text(args.infile, _TIME_PROMPT)
-        out, outcome = time_reply(text, timeparse.parse)
+        out, outcome = time_reply(text, timeparse.parse, getattr(timeparse, "unsettled", None))
         # One said()-gated line per outcome (test_privacy_invariants counts them).
         if outcome == "time":
             log(f"heard={said(text, words)} -> time={out}")
@@ -530,6 +536,8 @@ def main() -> int:
             log(f"heard={said(text, words)} -> CANCEL-LIKE")
         elif outcome == "negated":
             log(f"heard={said(text, words)} -> ignored (negated cancel)")
+        elif outcome == "unsettled":
+            log(f"heard={said(text, words)} -> ignored (more than one time)")
         elif outcome == "echo":
             log(f"heard={said(text, words)} -> ignored (prompt echo)")
         else:
