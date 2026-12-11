@@ -45,10 +45,15 @@ jobs:
 
       # The suite is deliberately near-stdlib: it never imports fastapi/uvicorn
       # (the webui's HTML is extracted by regex, not by importing the app), so
-      # only the test runner and the YAML parser used by test_translations are
-      # needed. Keeping this list short is what lets the tests run anywhere.
+      # only the test runner, the YAML parser used by test_translations and the
+      # SSH library test_console_ssh drives its server with are needed. Keeping
+      # this list short is what lets the tests run anywhere.
+      #
+      # asyncssh and cryptography are the versions the image's Alpine release
+      # ships (py3-asyncssh, py3-cryptography): move them with the base image.
+      # publish-release.yml's gate carries the same line.
       - name: Install test dependencies
-        run: python3 -m pip install --disable-pip-version-check pytest pyyaml
+        run: python3 -m pip install --disable-pip-version-check pytest pyyaml "asyncssh==2.18.*" "cryptography==44.0.*"
 
       - name: Run the suite
         working-directory: switchboard

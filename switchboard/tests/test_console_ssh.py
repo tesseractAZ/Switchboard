@@ -10,11 +10,13 @@ door: who may log in, what is refused, and what bytes reach the console.
 
 asyncssh is an Alpine package in the image (py3-asyncssh). On a dev box without
 it, every test that needs it prints a SKIP line (pytest reports it skipped) and
-the structural checks — run script, s6 wiring, Dockerfile — still run. To run
-the whole file, use a throwaway venv:
+the structural checks — run script, s6 wiring, Dockerfile, workflows — still
+run. In GitHub Actions they fail instead: through v0.130.2 no workflow installed
+asyncssh, so every one of them was skipped under a green check. To run the whole
+file, use a throwaway venv:
 
     python3 -m venv --system-site-packages /tmp/sbssh && \\
-        /tmp/sbssh/bin/pip install "asyncssh==2.18.*" && \\
+        /tmp/sbssh/bin/pip install "asyncssh==2.18.*" "cryptography==44.0.*" && \\
         /tmp/sbssh/bin/python -m pytest switchboard/tests/test_console_ssh.py
 """
 
@@ -59,10 +61,12 @@ _BARE_SIBLINGS = ("consoleproto", "webauth")
 
 
 def _skip_without_asyncssh(name: str) -> bool:
-    """True (after reporting the skip) when asyncssh is not importable."""
+    """True (after reporting the skip) when asyncssh is not importable; a
+    failure in GitHub Actions, which installs it."""
     if asyncssh is not None:
         return False
     reason = f"{name}: asyncssh not installed here (it is in the image)"
+    assert os.environ.get("GITHUB_ACTIONS") != "true", reason
     if os.environ.get("PYTEST_CURRENT_TEST"):
         import pytest
         pytest.skip(reason)
@@ -968,6 +972,20 @@ def test_the_image_installs_asyncssh_and_marks_the_service_executable():
     assert "chmod +x /usr/share/switchboard/console-ssh/server.py" in dockerfile
     # The service script is not a pip dependency: nothing installs asyncssh twice.
     assert not re.search(r'"asyncssh[=<>~!]', dockerfile)
+
+
+def test_every_workflow_that_runs_the_suite_installs_asyncssh():
+    """...and the same versions of it, so what passes on a pull request is what
+    the release gate runs."""
+    found = {}
+    for path in sorted((ADDON.parent / ".github" / "workflows").glob("*.yml")):
+        text = path.read_text()
+        if re.search(r"^\s+run:.*\bpytest tests/", text, re.M):
+            found[path.name] = re.findall(r"run: (python3 -m pip install .*)$", text, re.M)
+    assert set(found) >= {"ci.yml", "publish-release.yml"}, found
+    lines = {line for installs in found.values() for line in installs}
+    assert all(found.values()) and len(lines) == 1, found
+    assert re.search(r'"asyncssh==[\d.]+\*?"', lines.pop()), found
 
 
 def test_no_shipped_module_shadows_asyncssh_or_what_it_imports():
