@@ -183,12 +183,13 @@ def test_every_apt_and_dpkg_command_is_bounded_and_reads_apt_opts():
                 assert want in opts, (job_name, want)
     # Named rather than "at least one", so an apt-get that slipped out of the
     # pattern (and out of this check) shows as a count change: 9 in the docs
-    # job, 3 in each screenshots job, 3 in ci.yml's AppArmor job.
-    assert seen == 18, seen
+    # job, 3 in each screenshots job, 3 in ci.yml's AppArmor job, and 3 in each
+    # job that runs the suite (ci.yml, publish-release.yml).
+    assert seen == 24, seen
     # And by file, the same way: a workflow gaining an apt-get joins this list.
     files = sorted({label.split(":")[0] for label, job in _bounded_jobs()
                     if any("apt-get" in str(s.get("run", "")) for s in job["steps"])})
-    assert files == ["ci.yml", "docs.yml"], files
+    assert files == ["ci.yml", "docs.yml", "publish-release.yml"], files
 
 
 def test_every_install_downloads_first_then_installs_from_the_cache():
@@ -225,3 +226,27 @@ def test_every_job_bound_covers_the_sum_of_its_steps():
     for job_name, job in _bounded_jobs():
         total = sum(s["timeout-minutes"] for s in job["steps"])
         assert job.get("timeout-minutes", 0) >= total + JOB_SLACK_MIN, (job_name, job.get("timeout-minutes"), total)
+
+
+def test_every_job_that_runs_the_suite_installs_ffmpeg_from_the_main_archive():
+    """The mastering tests need a real ffmpeg, and in GitHub Actions they fail
+    without one; through v0.130.2 no job installed it and they were skipped.
+    Its download goes through docs.yml's mirror step, word for word."""
+    mirror = _step("docs", "Prefer the main Ubuntu archive")["run"]
+    jobs = {}
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in (yaml.safe_load(path.read_text()).get("jobs") or {}).items():
+            if any("pytest tests/" in str(s.get("run", "")) for s in job["steps"]):
+                jobs[f"{path.name}:{name}"] = job["steps"]
+    assert sorted(jobs) == ["ci.yml:tests", "publish-release.yml:tests"], sorted(jobs)
+    for label, steps in jobs.items():
+        names = [s.get("name") for s in steps]
+        suite = next(i for i, s in enumerate(steps) if "pytest tests/" in str(s.get("run", "")))
+        first_fetch = min(i for i, s in enumerate(steps)
+                          if re.search(r"apt-get|dpkg|curl", str(s.get("run", ""))))
+        assert names[first_fetch] == "Prefer the main Ubuntu archive", (label, names)
+        assert steps[first_fetch]["run"] == mirror, label
+        ffmpeg = names.index("Ensure ffmpeg")
+        assert first_fetch < ffmpeg < suite, (label, names)
+        assert re.search(r"install -y --no-install-recommends ffmpeg$",
+                         _lines(steps[ffmpeg]["run"])[2]), label
