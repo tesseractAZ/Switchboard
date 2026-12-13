@@ -10,6 +10,7 @@ unreachable, and nothing here wedges the channel — the wake-up still delivers.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 
@@ -93,15 +94,49 @@ def _in_background(fn) -> None:
         os._exit(0)
 
 
+def record_ring_end(args: list) -> None:
+    """`ended <ext> <reason>`: write how an unanswered wake-up ring ended.
+
+    ★ 2026-12-12. A ring nobody answered left no trace of its own: the originate
+    is asynchronous, the scheduler hears only that AMI accepted it, and the PBX
+    logs unanswered calls nowhere. Asterisk does run [wakeup-deliver]'s `failed`
+    handler for one, with ${REASON}, on a stand-in channel named
+    OutgoingSpoolFailed, so the extension arrives as an argument (the
+    SW_WAKEUP_EXT the originate set), never from the channel name.
+
+    Telemetry only: nothing here changes what the scheduler decides."""
+    ext = (args[0] if args else "").strip()
+    code = (args[1] if len(args) > 1 else "").strip()
+    if not ext.isdigit():
+        sp.log("wakeup-deliver", "a wake-up ring ended, for no extension it could name")
+        return
+    why = delivery.RING_END_REASONS.get(code, "other") if delivery is not None else "?"
+    sp.log("wakeup-deliver",
+           f"wake-up ring for ext {ext} ended without an answer: {why} "
+           f"(Asterisk reason {code or '?'})")
+    if delivery is None:
+        return
+    try:
+        # stdout is the AGI protocol; record() reports a failed write with print().
+        with contextlib.redirect_stdout(sys.stderr):
+            delivery.record(ext, "wakeup", delivery.WAKEUP_RING_ENDED, reason=why,
+                            code=int(code) if code.isdigit() else None)
+    except Exception as exc:  # noqa: BLE001  (telemetry never breaks anything)
+        sp.log("wakeup-deliver", f"could not record the ring's end: {exc}")
+
+
 def main() -> None:
     env = sp.read_env()
-    wk = (sp.load_features() or {}).get("wakeup", {}) or {}
-
     # Optional mode argument, so the dialplan can fire the SCENE on answer and
     # speak the extras later:
     #   "scene" -> fire the scene and return    "speak" -> extras only
     #   absent  -> both, in the original order (backward compatible)
+    #   "ended" -> the ring went unanswered; see record_ring_end()
     mode = (sys.argv[1].strip().lower() if len(sys.argv) > 1 else "")
+    if mode == "ended":
+        record_ring_end(sys.argv[2:])
+        return
+    wk = (sp.load_features() or {}).get("wakeup", {}) or {}
     do_scene = mode in ("", "scene")
     do_speak = mode in ("", "speak")
     # "heard" is a milestone-only pass: it writes the delivery record and returns

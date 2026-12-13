@@ -1,7 +1,44 @@
 # Changelog
 
-Recent releases. Releases up to 0.119.2 are in the
+Recent releases. Releases up to 0.119.3 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.3
+
+**Dialling `32` while a wake-up rings plays that wake-up, a time for tomorrow is
+read back as tomorrow, an unanswered ring says how it ended, and a restart no
+longer reads every phone as unavailable.**
+
+- **Dialling `32` from the ringing room plays the wake-up on that call.** The
+  call found nothing set, because a ringing wake-up's entry is already used up,
+  so it asked for a time: a handset that dialled `32` a minute into its ring and
+  said nothing was rung again a minute later. The call now stops the ring and
+  plays the scene, greeting, time and weather (without the repeat), then asks
+  once for a new time; silence sets nothing. A call after the ring stopped but
+  before the scheduler judged it does the same, and one during the wait for a
+  room on a call starts that wait again. Hanging up before the greeting leaves
+  the ring to be judged as before, and the alert then says so. The ledger gets
+  a `dialled-in` row.
+- **A time already past is read back as tomorrow.** During a 6:10 ring, "six oh
+  five" sets 6:05 the next morning, and the read-back named only the time. Every
+  read-back of a time on a later date now ends with "tomorrow".
+- **A time for tomorrow set during the ring is not a snooze.** Where that rule
+  still applies (a call that could not read the ledger), a set for tomorrow no
+  longer stands this morning's alarm down, and the Log tab says why, once per
+  ring. A cancel or a same-day time earlier in the ring still does.
+- **A ring nobody answered says how it ended.** The ledger gets a `ring-ended`
+  row with Asterisk's reason: `no-answer`, `busy`, `congestion`, `hung-up`,
+  `failed` (which includes a ring a call to `32` stopped) or `other`. Ring rows
+  also carry `window_s`, how long a call to `32` can still take the ring.
+- **A restart no longer reads every phone as unavailable.** In the first link
+  sample after a restart Asterisk has checked none of the registrations it
+  saved (`NonQualified`), and each phone was read as unreachable: every link
+  sensor and both rollups showed unavailable for about 16 s. Such a phone now
+  reads `unknown`, is listed in `pending_exts`, and holds the start-up checks
+  until it answers; a phone whose check fails reads unavailable as before. A
+  sample with such a phone is no evidence for the outage alerts either way, so
+  the gateway reads `unknown` when those ports could be hiding a gateway that
+  is down.
 
 ## 0.130.2
 
@@ -442,24 +479,3 @@ documentation pass are corrected.**
   beside the registration as before.
 - The operator console showed only the registration and is unchanged. The
   add-on's Log tab still names the host on a trunk registration retry.
-
-## 0.119.3
-
-**The readable Asterisk log no longer names the trunk provider's server.**
-
-- `/share/switchboard/asterisk.log` kept the provider's host on every trunk
-  registration retry, on the reasoning that it identified nobody. A provider's
-  host is usually a regional point of presence, so it can say roughly where the
-  house is. Both scrub passes now take out every whole-host occurrence, on any
-  line, of the host name set in `trunk.provider_host` or `trunk.from_domain`
-  (in the options or the options overlay, with or without a `sip:` scheme, a
-  port or a trailing dot), and the host name in each `sip:` URI on a
-  registration line, configured or not. An address set there is not a host
-  name: a private one is masked as before, a public one stays. The boot pass
-  writes `<trunk-host>`, the per-poll pass a mask of the same length; the port,
-  the masked account and the retry interval stay.
-- The boot pass scans the whole file at every start, so the lines already there
-  go at the first start of this version: on a copy shaped like an affected log,
-  130 retry lines naming the host 260 times, it left none and changed no other
-  line. Backups taken before that start, the private `/data/state/asterisk.log`
-  and the add-on's Log tab still carry the host.

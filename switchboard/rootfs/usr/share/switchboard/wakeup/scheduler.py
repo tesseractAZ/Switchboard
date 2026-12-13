@@ -123,6 +123,66 @@ def log(msg: str) -> None:
     print(f"[switchboard-wakeup] {msg}", flush=True)
 
 
+def _ring_window() -> int:
+    """How long after a ring row the ring may still be open: until this process
+    could have judged it (RETRY_AFTER), plus the longest hold for a room on a call
+    (SNOOZE_HOLD_SECONDS), plus three ticks. Written on every ring row as
+    `window_s` for delivery.pending_wakeup_ring(), the dial-32 AGI's reader, which
+    must not keep a copy of these timings of its own. A function, not a constant:
+    the timings are read when the row is written.
+
+    ★ THREE TICKS, NOT ONE (v0.130.3 review). The verdict is reached on a tick,
+    and so is the end of a hold, so each of the two waits ends up to a whole POLL
+    late; every pass of the loop also runs a little over POLL, and the row's time
+    is floored to the second. With the default timings one tick of margin was
+    exactly zero: the window closed a fraction of a second before a held verdict,
+    and a call to 32 in that gap took the ordinary path. Two ticks cover the
+    rounding and the third the drift. A longer window never reopens a judged
+    ring: every verdict writes a settling row or a newer ring row."""
+    return int(RETRY_AFTER + SNOOZE_HOLD_SECONDS + 3 * POLL)
+
+
+_NOBODY_ONCE = "The phone was rung once and nobody picked up"
+
+
+def _second_ring_story(answered: bool, dialled: bool, first) -> str:
+    """The push for a wake-up whose second ring also failed. The second ring's
+    own evidence first; when it shows nothing, what the first ring showed, so a
+    room that dialled 32 on the first ring is not told nobody picked up."""
+    story = _ring_story(answered, dialled, "the second ring")
+    if story:
+        return f"{story}."
+    earlier = _ring_story(*first, "the first ring") if first else None
+    if earlier:
+        return f"{earlier}, and the second ring went unanswered."
+    return "The phone was rung twice and nobody picked up."
+
+
+def _next_day_set(rec: dict) -> bool:
+    """A set from the room's phone for a time on a later date than the moment it
+    was made: not a snooze (store.is_another_day, as the read-back says it)."""
+    return (_delivery is not None and rec.get("outcome") == _delivery.WAKEUP_SET
+            and store.is_another_day(rec.get("target_epoch"), rec.get("_ts")))
+
+
+def _ring_story(answered: bool, dialled: bool, which: str = "") -> str | None:
+    """What the ledger shows about one ring, for an undelivered wake-up's push,
+    or None when it shows nothing: nobody picked up. `which` names the ring.
+
+    A call to 32 that took the ring over and never reached the greeting also
+    writes `answered`, from the call's own channel, so it is named first: the
+    ring itself was not picked up. Only what is recorded is said: the dial-in
+    may come after the ring stopped (an analog phone cannot dial while it
+    rings), and nothing records why the greeting was not heard."""
+    on = f" on {which}" if which else ""
+    if dialled:
+        return (f"The room's phone dialled 32{on} to take the wake-up, but the "
+                f"greeting was never heard")
+    if answered:
+        return f"The phone was picked up{on} but played no audio"
+    return None
+
+
 def _sig(*_):
     global _stop
     _stop = True
@@ -269,7 +329,7 @@ def _reconcile_rings(now: float) -> None:
         # woken by the escalation deserves to be told which one happened: a
         # phone that never rang through is a delivery problem, a phone that was
         # picked up in silence is an audio problem.
-        answered = spoken = False
+        answered = spoken = dialled = False
         if _delivery is not None:
             try:
                 spoken = _delivery.outcomes_since(ext, "wakeup", "spoken", r["started"])
@@ -297,6 +357,8 @@ def _reconcile_rings(now: float) -> None:
                     ext, "wakeup", _delivery.AUDIO_DELIVERED, r["started"])
                 answered = spoken or _delivery.outcomes_since(
                     ext, "wakeup", "answered", r["started"])
+                dialled = _delivery.outcomes_since(
+                    ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["started"])
             except Exception as exc:  # noqa: BLE001  (never let telemetry break the alarm)
                 log(f"could not read delivery outcomes for ext {ext}: {exc}")
                 _ringing.pop(ext, None)                 # unknowable -> stop tracking, do not guess
@@ -332,10 +394,29 @@ def _reconcile_rings(now: float) -> None:
         # existed. The join above stops tracking on a failed read; this must not,
         # because the two mistakes are not the same size — a missed snooze is one
         # unneeded push to somebody awake, a false one is silence for a sleeper.
+        # ★ 2026-12-12 — A SET FOR TOMORROW IS NOT A SNOOZE. store.next_epoch()
+        # moves a time already past to the next day, so a time spoken a minute
+        # or two behind the clock during a morning ring set an alarm 23 hours
+        # away, and this branch then stood THIS morning's alarm down: no second
+        # ring, no push. A snooze is a later time the same day. The dial-32
+        # read-back says "tomorrow" on exactly the sets this refuses
+        # (store.is_another_day, at the moment of the set), so the caller hears
+        # the same rule that is applied here. Such a set is SKIPPED, not taken as
+        # the answer: a cancel or a same-day set earlier in the same ring is still
+        # proof somebody is up (v0.130.3 review: "cancel", then "six" for
+        # tomorrow, rang the room again).
         snooze = None
         if _delivery is not None:
             try:
-                snooze = _delivery.room_changed_wakeup(ext, r["started"])
+                snooze = _delivery.room_changed_wakeup(ext, r["started"],
+                                                       skip=_next_day_set)
+                if snooze is None and not r.get("next_day_noted"):
+                    later = _delivery.room_changed_wakeup(ext, r["started"])
+                    if later is not None:
+                        r["next_day_noted"] = True
+                        log(f"wake-up for ext {ext} ({r['hhmm']}): the room's own "
+                            f"phone set {later.get('hhmm')} for TOMORROW while it "
+                            f"was ringing — not a snooze; judging this ring as usual")
             except Exception as exc:  # noqa: BLE001
                 log(f"could not read wake-up changes for ext {ext}: {exc} — "
                     f"judging the ring as usual")
@@ -377,13 +458,35 @@ def _reconcile_rings(now: float) -> None:
                 log(f"wake-up for ext {ext} ({r['hhmm']}): the room is "
                     f"'{state}' — holding the verdict up to "
                     f"{SNOOZE_HOLD_SECONDS}s for a change from its phone")
-            if now - r["held_since"] < SNOOZE_HOLD_SECONDS:
+            # ★ A CALL TO 32 THAT TOOK THIS RING OVER STARTS THE HOLD AGAIN
+            # (v0.130.3 review). The hold above began at the first verdict this
+            # room was busy for, perhaps on another call; a takeover dialled near
+            # its end was judged before its greeting had played, and the push
+            # said nobody picked up while the wake-up was playing on that call.
+            # BOUNDED as before: a takeover needs an open ring, so the newest
+            # one is at most the ring's window_s after it started.
+            held_from = r["held_since"]
+            if dialled:
+                try:
+                    took = _delivery.last_outcome_at(
+                        ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["started"])
+                except Exception:  # noqa: BLE001
+                    took = None
+                if took is not None and took > held_from:
+                    held_from = took
+                    if r.get("hold_restarted") != took:
+                        r["hold_restarted"] = took
+                        log(f"wake-up for ext {ext} ({r['hhmm']}): a call to 32 "
+                            f"took the ring over — holding the verdict "
+                            f"{SNOOZE_HOLD_SECONDS}s from that call")
+            if now - held_from < SNOOZE_HOLD_SECONDS:
                 continue
             log(f"wake-up for ext {ext} ({r['hhmm']}): still '{state}' after "
                 f"{SNOOZE_HOLD_SECONDS}s with no change from its phone — judging")
         # Everything below is an undelivered wake-up. `answered` now only
         # changes what we CALL it and what the escalation says.
-        how = ("was answered but played nothing" if answered
+        how = ("was taken over by a call to 32 that never reached the greeting"
+               if dialled else "was answered but played nothing" if answered
                else "went unanswered")
         if not r["retried"]:
             log(f"wake-up for ext {ext} ({r['hhmm']}) {how} — ringing again")
@@ -425,21 +528,28 @@ def _reconcile_rings(now: float) -> None:
                 # the owner was told nothing — the exact sentence below had been
                 # written for this case and was unreachable from it.
                 _escalate(ext, r["hhmm"],
-                          "The phone was rung once and nobody picked up; the "
-                          "second attempt was not made because the handset was "
-                          "not available.",
+                          f"{_ring_story(answered, dialled) or _NOBODY_ONCE}; the "
+                          f"second attempt was not made because the handset was "
+                          f"not available.",
                           reason="re-ring-skipped", attempt=2)
             else:
                 refused = ""
                 try:
                     if ami.originate_wakeup(ext, RING):
                         r["retried"] = True
+                        # What the first ring showed, for the final push: its
+                        # rows are older than the second ring's start, which is
+                        # all that is read from here on (v0.130.3 review).
+                        r["first_ring"] = (answered, dialled)
                         r["started"] = now
                         r["rang_again"] = True
                         # The second ring's verdict gets a hold of its own, not
                         # whatever the first one's left behind.
                         r.pop("held_since", None)
-                        _record(ext, "ring-requeued", hhmm=r["hhmm"], attempt=2)
+                        r.pop("hold_restarted", None)
+                        r.pop("next_day_noted", None)
+                        _record(ext, "ring-requeued", hhmm=r["hhmm"], attempt=2,
+                                window_s=_ring_window())
                         continue
                     refused = "the phone system refused it"
                 except Exception as exc:  # noqa: BLE001
@@ -450,7 +560,7 @@ def _reconcile_rings(now: float) -> None:
                 _record(ext, "re-ring-failed", hhmm=r["hhmm"], attempt=2,
                         detail=refused)
                 _escalate(ext, r["hhmm"],
-                          f"The phone was rung once and nobody picked up; the "
+                          f"{_ring_story(answered, dialled) or _NOBODY_ONCE}; the "
                           f"second attempt was not made because {refused}.",
                           reason="re-ring-failed", attempt=2)
             _ringing.pop(ext, None)
@@ -464,8 +574,7 @@ def _reconcile_rings(now: float) -> None:
                   # create the dialog (five such ERRORs are in the durable log) the
                   # phone never rang at all, and the person woken by this push at
                   # 6am was being told something false about their own house.
-                  "The phone was picked up but played no audio." if answered
-                  else "The phone was rung twice and nobody picked up.",
+                  _second_ring_story(answered, dialled, r.get("first_ring")),
                   reason="answered-silent" if answered else "no-answer",
                   attempt=2)
         _ringing.pop(ext, None)
@@ -1008,7 +1117,7 @@ def tick() -> None:
         # signal, and both now live in /share where they can be read together.
         if ok:
             _record(ext, "ring-queued", hhmm=entry.get("hhmm"),
-                    ring_seconds=RING)
+                    ring_seconds=RING, window_s=_ring_window())
             # Track it for reconciliation. The store entry is still consumed
             # below (so the next 20 s tick cannot re-fire it into a ring storm);
             # this is what remembers that the ring is unresolved.

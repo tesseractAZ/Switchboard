@@ -8,8 +8,10 @@ then SET / CHANGE / CANCEL the caller's wake-up. The AGI only records the reques
 in the store and sets channel vars (WAKEUP_RESULT, WAKEUP_EPOCH); the *dialplan*
 reads the confirmation back (Playback + SayUnixTime). The scheduler service rings
 the room at the chosen time. WAKEUP_RESULT is set, cancelled, kept (a wake-up
-was already set and nothing was understood, so it is read back as still set) or
-none.
+was already set and nothing was understood, so it is read back as still set),
+none, deliver (the room's own wake-up was ringing: this call takes it over, see
+take_over_ring) or declined (the offer after such a call heard no time).
+WAKEUP_DAY is "tomorrow" when the time read back falls on a later date.
 
 The caller's room ext is taken from the channel name (PJSIP/<ext>-...), so it
 works regardless of caller-ID config.
@@ -217,6 +219,128 @@ def recognize(attempt: int) -> str:
     return out
 
 
+_VALUE = re.compile(r"^200 result=1 \((.*)\)$")
+
+
+def get_value(expr: str) -> str:
+    """The value of a dialplan expression, or "" when Asterisk has none."""
+    m = _VALUE.match(agi(f'GET FULL VARIABLE "{expr}"'))
+    return m.group(1) if m else ""
+
+
+def set_epoch(epoch: int) -> None:
+    """WAKEUP_EPOCH for the dialplan's read-back, and WAKEUP_DAY with it, so the
+    read-back can say "tomorrow" — see store.is_another_day()."""
+    set_var("WAKEUP_EPOCH", str(epoch))
+    set_var("WAKEUP_DAY", "tomorrow" if store.is_another_day(epoch) else "today")
+
+
+def say_time(epoch: int) -> None:
+    """Read `epoch` back the way the dialplan does: the time, then "tomorrow"
+    when it falls on a later date."""
+    agi(f"EXEC SayUnixTime {epoch},,IMp")
+    if store.is_another_day(epoch):
+        stream("digits/tomorrow")
+
+
+def pending_ring(ext: str):
+    """The ledger's open wake-up ring for `ext`, or None. Never raises: a doubt
+    means no ring, and the call takes the path it always took."""
+    if delivery is None:
+        return None
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return delivery.pending_wakeup_ring(ext)
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[wakeup] could not read the ring ledger: {exc}\n")
+        return None
+
+
+def ringing_wakeups(ext: str, own: str) -> list:
+    """The wake-up rings still ringing `ext`'s phone, by channel name.
+
+    Only a channel the scheduler's originate marked SW_WAKEUP_RING, and only one
+    not yet answered: [wakeup-deliver] sets SW_STAGE from its first line, which
+    runs on answer. A real call on the same phone carries neither mark and is
+    never listed, and neither is this call itself."""
+    found = []
+    for name in get_value(f"${{CHANNELS(^PJSIP/{ext}-)}}").split():
+        if name == own or get_value(f"${{IMPORT({name},SW_WAKEUP_RING)}}") != "1":
+            continue
+        if get_value(f"${{IMPORT({name},SW_STAGE)}}"):
+            continue
+        found.append(name)
+    return found
+
+
+def stop_ringing(names: list) -> int:
+    """Hang up the rings ringing_wakeups() listed. Without this the phone would
+    keep ringing under the caller until the ring timed out. Returns how many."""
+    for name in names:
+        agi(f"EXEC SoftHangup {name}")
+    return len(names)
+
+
+def witness_delivery(ext: str) -> None:
+    """★ The second witness for a delivery on a dialled-in call (v0.130.3).
+
+    The hangup's call-quality pass writes `audio-delivered` for a delivery leg,
+    the witness that does not depend on the delivery AGI's own `spoken`. A
+    dialled-in call clears SW_TAG at the offer, so its hangup is not a delivery
+    leg: written at the END of the call, that row could be read as the delivery
+    of a wake-up the offer had just set and started ringing. The offer runs only
+    after [wakeup-deliver] has walked past the greeting, the time and the extras
+    on a live channel (SW_STAGE=complete; a hangup anywhere before ends the call
+    in `h`), so that is recorded here instead, before anything is heard or set."""
+    if delivery is None or get_value("${SW_STAGE}") != "complete":
+        return
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            delivery.record(ext, "wakeup", delivery.AUDIO_DELIVERED,
+                            stage="complete", witness="offer")
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[wakeup] could not record the delivery witness: {exc}\n")
+
+
+def take_over_ring(ext: str, own: str, ring: dict) -> None:
+    """This room's wake-up is ringing, or waiting on its verdict, and the room
+    has dialled the wake-up code: deliver the wake-up on THIS call.
+
+    ★ 2026-12-12, 07:16:28. Ext 79's 07:15 wake-up had been ringing for 69 s
+    when that handset dialled the code. The entry was already consumed, so the
+    call asked "What time would you like your wake-up call?", heard nothing, and
+    the room was rung again a minute later. Somebody who picks up the phone
+    while their alarm rings is reaching for the alarm.
+
+    So the ring is stopped and the dialplan runs [wakeup-deliver] on this call:
+    the scene, the greeting, the time and the weather, exactly as an answered
+    ring, and its "heard" pass writes the `spoken` row the scheduler reads as
+    DELIVERED. SW_DIALLED then skips the repeat and offers a new time
+    (`offer` below), which is how such a call snoozes now. SW_TAG files the call
+    as the delivery it is, until the offer clears it.
+
+    ★ The `dialled-in` row is written BEFORE the hangup, so the ledger says why a
+    ring ended early before Asterisk's `failed` handler can say that it did: that
+    handler starts only once SoftHangup has been sent, and it writes `ring-ended`
+    from a process of its own. Writing this row after the hangup left the order
+    to a race (v0.130.3 review)."""
+    names = ringing_wakeups(ext, own)
+    sys.stderr.write(f"[wakeup] ext {ext} dialled in while its {ring.get('hhmm') or '?'} "
+                     f"wake-up was open: delivering it on this call "
+                     f"(rings to stop: {len(names)})\n")
+    if delivery is not None:
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                delivery.record(ext, "wakeup", delivery.WAKEUP_DIALLED_IN,
+                                hhmm=ring.get("hhmm"), stopped=len(names))
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"[wakeup] could not record the dial-in: {exc}\n")
+    stop_ringing(names)
+    set_var("SW_DIALLED", "1")
+    set_var("SW_TAG", "wakeup-deliver")
+    set_var("WAKEUP_RESULT", "deliver")
+
+
 def record_change(ext: str, entry: dict | None = None,
                   removed: bool | None = None) -> None:
     """Record a set (`entry`) or cancel (`removed`) made from THIS phone.
@@ -248,13 +372,26 @@ def record_change(ext: str, entry: dict | None = None,
         sys.stderr.write(f"[wakeup] could not record the change for ext {ext}: {exc}\n")
 
 
-def main() -> None:
+def main(mode: str = "") -> None:
+    """`mode` is "" for a call to the wake-up code, or "offer" for the question
+    [wakeup-deliver] asks after delivering a wake-up the room dialled in for:
+    one attempt, and silence is "declined" rather than "No wake-up call was set"
+    — the caller has just heard their wake-up."""
     env = read_env()
-    ext = channel_ext(env.get("agi_channel", ""))
+    own = env.get("agi_channel", "")
+    ext = channel_ext(own)
     if not ext:
         # Can't identify the room -> nothing to schedule against.
         set_var("WAKEUP_RESULT", "none")
         return
+    offer = mode == "offer"
+    if offer:
+        witness_delivery(ext)
+    if not offer:
+        ring = pending_ring(ext)
+        if ring is not None:
+            take_over_ring(ext, own, ring)
+            return
 
     # A store READ hiccup must not skip the recording prompt — degrade to the
     # "ask for a time" path and still let the caller speak (the set below will
@@ -265,7 +402,7 @@ def main() -> None:
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"[wakeup] store read failed, proceeding to record: {exc}\n")
         existing = None
-    for attempt in range(MAX_ATTEMPTS):
+    for attempt in range(1 if offer else MAX_ATTEMPTS):
         if existing:
             # Read back what's set (guarding a corrupt/empty epoch), then keep
             # offering change/cancel — including across the retry.
@@ -273,7 +410,7 @@ def main() -> None:
                 stream(prompt("sw-wakeup-exists"))  # "You have a wake-up set for…"
                 tgt = existing.get("target_epoch")
                 if isinstance(tgt, int) and tgt > 0:
-                    agi(f"EXEC SayUnixTime {tgt},,IMp")
+                    say_time(tgt)
             else:
                 stream(prompt("sw-wakeup-didnt-catch"))
             stream(prompt("sw-wakeup-change"))  # "To set a new time, say it now. To cancel, say cancel."
@@ -300,7 +437,7 @@ def main() -> None:
         if re.fullmatch(r"\d{2}:\d{2}", result):
             entry = store.set_wakeup(ext, result)
             record_change(ext, entry=entry)
-            set_var("WAKEUP_EPOCH", str(entry["target_epoch"]))
+            set_epoch(entry["target_epoch"])
             set_var("WAKEUP_RESULT", "set")
             return
 
@@ -311,10 +448,10 @@ def main() -> None:
         # again: the claim must be about what is set NOW.
         epoch = _still_set(ext)
         if epoch:
-            set_var("WAKEUP_EPOCH", str(epoch))
+            set_epoch(epoch)
             set_var("WAKEUP_RESULT", "kept")
             return
-    set_var("WAKEUP_RESULT", "none")
+    set_var("WAKEUP_RESULT", "declined" if offer else "none")
 
 
 def _still_set(ext: str) -> int | None:
@@ -334,7 +471,7 @@ def _still_set(ext: str) -> int | None:
 
 if __name__ == "__main__":
     try:
-        main()
+        main(sys.argv[1].strip().lower() if len(sys.argv) > 1 else "")
     except Exception as exc:  # noqa: BLE001  (never wedge the channel)
         sys.stderr.write(f"[wakeup] fatal: {exc}\n")
         try:

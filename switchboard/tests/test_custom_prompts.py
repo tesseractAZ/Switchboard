@@ -793,6 +793,12 @@ def test_the_dialplan_embeds_the_resolved_reference():
                                      "trunk": {"enabled": True, "provider_host": "sip.example.com",
                                                "username": "u", "secret": "x"}})
         played = re.findall(r"Playback\(([^)$]+)\)", ext)
+        # The one recording that is not Switchboard's: "tomorrow", after a
+        # read-back's time (v0.130.3). It is Asterisk's own, in the voice
+        # SayUnixTime speaks the time in, so it stays beside it.
+        check("dialplan: the only core recording played is digits/tomorrow",
+              {r for r in played if r.startswith("digits/")} == {"digits/tomorrow"})
+        played = [r for r in played if not r.startswith("digits/")]
         for ref in played:
             name = ref.rsplit("/", 1)[-1]
             want = f"{d}/{name}" if name in custom else f"switchboard/{name}"

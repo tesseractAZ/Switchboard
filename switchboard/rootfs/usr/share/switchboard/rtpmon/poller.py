@@ -46,9 +46,28 @@ sys.path.insert(0, "/usr/share/switchboard/webui")
 
 # ContactList Status wire values that mean a qualified phone is answering its
 # OPTIONS keepalive. Anything else (Unavail / Removed / Unknown) is not reachable.
-# NonQual is deliberately excluded — a qualified phone never reports it; only the
-# qualify-off SIP trunk does, and we filter the trunk out of phone health entirely.
-_REACHABLE = {"avail", "reachable", "created", "updated"}
+#
+# ★ 2026-12-12 — NonQualified IS "created", AND QUALIFIED PHONES DO REPORT IT.
+# This set always meant to count a just-created contact as reachable, but it
+# named the state by Asterisk's enum ("created") while ContactList prints its
+# label, "NonQualified" (short form "NonQual"). The comment here said a
+# qualified phone never reports it; every add-on restart contradicts that. A
+# contact is NonQualified until its first OPTIONS comes back, and the first
+# sample after each restart caught all nine that way: each link sensor and both
+# rollups read 'unavailable' for about 16 seconds, and the rollup named the
+# whole fleet unreachable.
+#
+# ★ PENDING IS "NOT CHECKED YET", NOT "ANSWERED" (v0.130.3 review). After a
+# restart those contacts are the registrations Asterisk restored from before it
+# (astdb, since v0.112.0): a phone that went away in the meantime looks exactly
+# the same until its first qualify fails. So a pending phone is counted with the
+# reachable ones only so that it is not reported DOWN on no evidence. Its
+# sensor reads 'unknown', warm-up waits for it (warmup_holdouts), a sample that
+# holds one is a gap for the outage cause (outage_transition), and the rollup
+# names it in `pending_exts` so devhealth can treat it as no reading. The qualify-off trunk reports the same label forever, and is
+# filtered out of phone health by name.
+_PENDING = {"created", "nonqual", "nonqualified"}
+_REACHABLE = {"avail", "reachable", "updated"} | _PENDING
 
 STATE_PATH = os.environ.get("SWITCHBOARD_LINKHEALTH", "/data/state/linkhealth.jsonl")
 OPTIONS_PATH = os.environ.get("SWITCHBOARD_OPTIONS", "/data/options.json")
@@ -82,6 +101,12 @@ def rtt_ms(raw) -> float | None:
 
 def is_reachable(status: str) -> bool:
     return str(status or "").strip().lower() in _REACHABLE
+
+
+def is_pending(status: str) -> bool:
+    """A contact Asterisk has not checked yet (NonQualified): counted reachable so
+    it is not reported down on no evidence, but with no RTT and no verdict."""
+    return str(status or "").strip().lower() in _PENDING
 
 
 def room_names(opts: dict) -> dict:
@@ -130,11 +155,13 @@ def build_phone_health(endpoints: list, contacts: dict, names: dict) -> list:
             status = c.get("status", "Unknown")
             rtt = rtt_ms(c.get("rtt"))
             reachable = is_reachable(status)
+            pending = is_pending(status)
             contact_ip = ip_from_uri(c.get("uri"))
         else:
             status = "Unregistered"  # configured but no contact -> offline
             rtt = None
             reachable = False
+            pending = False
             contact_ip = None
         rows.append({
             "ext": ext,
@@ -142,6 +169,7 @@ def build_phone_health(endpoints: list, contacts: dict, names: dict) -> list:
             "status": status,
             "rtt_ms": rtt,
             "reachable": reachable,
+            "pending": pending,      # contact not checked yet (NonQualified)
             "registered": registered,
             "contact_ip": contact_ip,  # current registered IP (auto-follows DHCP)
         })
@@ -329,6 +357,9 @@ def summarize(phones: list, wired_exts: list | None = None,
         "unreachable_exts": [p["ext"] for p in unreachable],
         "offline": len(offline),
         "offline_exts": [p["ext"] for p in offline],
+        # Counted reachable but not checked yet (NonQualified): warm-up waits
+        # for these (warmup_holdouts) and their sensors read 'unknown'.
+        "pending_exts": [p["ext"] for p in phones if p.get("pending")],
         "down_wired_exts": [e for e in down_expected if str(e) in wired_set],
         "down_other_exts": [e for e in down_expected if str(e) not in wired_set],
         "wired_expected": len(wired_expected),
@@ -791,8 +822,19 @@ def outage_transition(summ: dict, st: dict, settled: bool = True) -> str:
             return "down"
         return ""
     st["cycles"] = 0
-    st["last_clear"] = {"other_down": list(summ.get("down_other_exts") or []),
-                        "ports_down": _every_port_down(summ)}
+    # ★ A sample with phones still unchecked is a GAP, like a cycle with no
+    # sample at all (v0.130.3 review). After a restart every phone is pending,
+    # so that first sample has nothing down in it; kept here, an outage that
+    # was already there read as all nine dropping TOGETHER, and the alert
+    # blamed the host. Nor may the sample before it stand in: it can be older
+    # than something the pending sample would have shown down. So the cause of
+    # an outage that follows gets the gateway wording, as devhealth gives it
+    # for the same sample (down_run_readings), and the two monitors agree.
+    if summ.get("pending_exts"):
+        st.pop("last_clear", None)
+    else:
+        st["last_clear"] = {"other_down": list(summ.get("down_other_exts") or []),
+                            "ports_down": _every_port_down(summ)}
     if not st.get("alerted") or not settled:
         return ""
     if not outage_is_clear(summ):
@@ -1671,6 +1713,8 @@ def _publish(phones: list, summ: dict) -> None:
             state = "offline"           # configured but de-registered (e.g. cordless asleep)
         elif p["reachable"] and p["rtt_ms"] is not None:
             state = p["rtt_ms"]         # graphable RTT
+        elif p.get("pending"):
+            state = "unknown"           # just registered; first qualify not back yet
         else:
             state = "unavailable"       # registered but qualify failing
         numeric = not isinstance(state, str)
@@ -1716,6 +1760,9 @@ def _publish(phones: list, summ: dict) -> None:
              "reachable": summ["reachable"], "unreachable": summ["unreachable"],
              "unreachable_exts": summ["unreachable_exts"],
              "offline": summ["offline"], "offline_exts": summ["offline_exts"],
+             # Counted in `reachable` but not checked yet (NonQualified): right
+             # after a restart, every phone. devhealth reads these as no reading.
+             "pending_exts": summ.get("pending_exts", []),
              # The denominator a human reads, and the configured extensions that
              # have never registered (absent by nature, not down). Both are
              # already in the heartbeat; `unreachable_exts` above still lists
@@ -1822,7 +1869,11 @@ def warmup_holdouts(summ: dict, wired: list | None,
     down = {str(e) for e in (summ.get("unreachable_exts") or [])}
     down |= {str(e) for e in (summ.get("offline_exts") or [])}
     wait_for = {str(e) for e in (wired or [])} | {str(e) for e in (ever_registered or ())}
-    return sorted(wait_for & down)
+    # ★ A phone registered but not yet qualified holds warm-up whoever it is: it
+    # is plainly on its way, and settling now would leave its sensor 'unknown'
+    # for a whole steady interval. WARMUP_MAX_POLLS still caps the wait.
+    pending = {str(e) for e in (summ.get("pending_exts") or [])}
+    return sorted((wait_for & down) | pending)
 
 
 def warmup_done(settled: bool, prev_reachable: int, reachable: int, polls: int,

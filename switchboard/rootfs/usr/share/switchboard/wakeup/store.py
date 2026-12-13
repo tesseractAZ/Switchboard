@@ -166,6 +166,33 @@ def next_epoch(hhmm: str, now_epoch: float | None = None) -> int:
     return int(target.timestamp())
 
 
+def is_another_day(target_epoch, at_epoch: float | None = None) -> bool:
+    """True when `target_epoch` falls on a later local date than `at_epoch` (now
+    by default). False for a time later the same day, and for anything that is
+    not a positive epoch, which this cannot place on a date at all.
+
+    ★ 2026-12-12 — next_epoch() above moves a time that has already passed to
+    TOMORROW without saying so. During a morning ring, a time spoken a few minutes
+    behind the clock ("seven ten" at 07:16) became a wake-up 23 hours away; the
+    read-back named only the time, and the scheduler took the set as a snooze and
+    stood that morning's alarm down. One answer serves both: the dial-32 read-back
+    adds "tomorrow" exactly when this is True, and a set this calls another day is
+    not a snooze.
+
+    Never raises: the scheduler hands it a value read back from the ledger, and
+    NaN, infinity or an epoch past the platform's range would otherwise escape
+    from fromtimestamp() into the alarm clock's own loop."""
+    if (not isinstance(target_epoch, (int, float)) or isinstance(target_epoch, bool)
+            or not target_epoch > 0):
+        return False
+    try:
+        now = (datetime.datetime.now() if at_epoch is None
+               else datetime.datetime.fromtimestamp(at_epoch))
+        return datetime.datetime.fromtimestamp(target_epoch).date() > now.date()
+    except (ValueError, OverflowError, OSError, TypeError):
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # Public API (each call takes the lock).
 # --------------------------------------------------------------------------- #
