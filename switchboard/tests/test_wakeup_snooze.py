@@ -19,6 +19,12 @@ These tests drive the real dial-42 AGI (the only thing that writes `phone`) into
 the real scheduler tick, against a real store and a real ledger, on a clock that
 replays the morning. The dashboard and console setters are driven through their
 own callers in test_app.py and test_console.py.
+
+★ v0.130.3 — A CALL FROM THE RINGING ROOM NOW TAKES THE WAKE-UP ITSELF. The AGI
+reads the ledger, finds the room's ring still open, stops it and delivers the
+wake-up on the call, then offers a new time (section 3, `dial_32`). The snooze
+rule above is reached only by a call whose AGI could not read the ledger, and
+sections 1 and 2 drive exactly that (`dial_42`), which is why they still hold.
 """
 import datetime
 import json
@@ -146,17 +152,54 @@ class _World:
         self.sched._ringing.clear()
         assert self.sched.store is self.store and self.sched._delivery is self.delivery
         assert self.agi.store is self.store and self.agi.delivery is self.delivery
+        self._pending_ring = self.agi.pending_ring
 
     def at(self, t):
         self.clock[0] = t
         return self
 
     def dial_42(self, ext, heard):
-        """`ext` dials the wake-up code and the recogniser hears `heard`."""
+        """`ext` dials the wake-up code and the recogniser hears `heard`, on an
+        AGI that could NOT read the ring ledger. Since v0.130.3 that is the only
+        way a call from a ringing room reaches the snooze rule; `dial_32` is the
+        same call when the ledger can be read."""
+        self.agi.pending_ring = lambda ext: None
+        try:
+            self._call(ext, heard)
+        finally:
+            self.agi.pending_ring = self._pending_ring
+
+    def _call(self, ext, heard, mode=""):
+        self.sent = []
+
+        def agi(cmd):
+            self.sent.append(cmd)
+            return "200 result=0"
         self.agi.read_env = lambda: {"agi_channel": f"PJSIP/{ext}-0000000d"}
-        self.agi.agi = lambda cmd: "200 result=0"
+        self.agi.agi = agi
         self.agi.recognize = lambda attempt: heard
-        self.agi.main()
+        self.agi.main(mode)
+        vals = [c.split('"')[1] for c in self.sent
+                if c.startswith("SET VARIABLE WAKEUP_RESULT ")]
+        return vals[-1] if vals else None
+
+    def dial_32(self, ext, heard, hangs_up_before_greeting=False):
+        """`ext` dials the wake-up code, as the dialplan runs the call.
+
+        When the AGI hands the call the wake-up (WAKEUP_RESULT=deliver), the
+        dialplan runs [wakeup-deliver] on it: its scene pass writes `answered`
+        and its heard pass `spoken`, then the offer runs the AGI again with
+        mode "offer", where the recogniser hears `heard` too. A caller who
+        hangs up before the greeting gets only the `answered` row. Returns the
+        WAKEUP_RESULT of each AGI run."""
+        first = self._call(ext, heard)
+        if first != "deliver":
+            return [first]
+        self.milestone(ext, "answered")
+        if hangs_up_before_greeting:
+            return [first]
+        self.milestone(ext, "spoken")
+        return [first, self._call(ext, heard, mode="offer")]
 
     def milestone(self, ext, outcome):
         """What [wakeup-deliver] and the hangup handler write on a live leg."""
@@ -194,6 +237,10 @@ def test_the_morning_of_2026_09_14_replayed(tmp_path, mst):
     Before the fix this exact replay rings ext 19 at 13:12:03 and 13:22:03 and
     pushes four times. After it, the only push is ext 14's — which nobody
     answered and nobody snoozed — and all three snoozes stand down.
+
+    Each call here is `dial_42`, an AGI that cannot read the ring ledger: the
+    path that still reaches this rule. The same morning with the ledger
+    readable is test_the_morning_of_2026_09_14_with_the_dial_in below.
     """
     w = _World(tmp_path)
     # The night before: ext 19 set its 05:40 by phone (21:34 MST), and ext 14's
@@ -501,3 +548,331 @@ def test_a_state_that_is_not_a_call_never_holds(tmp_path, mst, state):
     w.at(Z("13:12:03")).tick()
     assert len(w.rings) == 1 and len(w.pushes) == 1, (w.rings, w.pushes)
     assert not any("holding the verdict" in m for m in w.logs), w.logs
+
+
+# --------------------------------------------------------------------------- #
+# 3. Dialling in while the wake-up rings (v0.130.3).
+# --------------------------------------------------------------------------- #
+def D(hms: str) -> float:
+    """An epoch for HH:MM:SS UTC on 2026-12-12."""
+    h, m, s = (int(x) for x in hms.split(":"))
+    return datetime.datetime(2026, 12, 12, h, m, s,
+                             tzinfo=datetime.timezone.utc).timestamp()
+
+
+def _delivered(w):
+    return [m for m in w.logs if m.endswith(") DELIVERED")]
+
+
+def test_the_morning_of_2026_12_12_replayed(tmp_path, mst):
+    """★ Ext 79's 07:15 wake-up (set from the dashboard the evening before) rang
+    at 14:15:19Z. At 14:16:28Z, 69 s into the ring, that handset dialled 32 and
+    said nothing. Through v0.130.2 the call asked for a time, heard silence, and
+    the room was rung again at 14:17:19Z. Now that call IS the wake-up: one ring,
+    no push, and the ledger says why the ring ended early."""
+    w = _World(tmp_path)
+    w.states["79"] = "Not in use"
+    w.at(D("02:46:00")).store.set_wakeup("79", "07:15")
+    results = []
+    w.run([(D("14:16:28"), lambda: results.append(w.dial_32("79", "")))],
+          D("14:15:19"), D("14:21:19"))
+
+    assert [t for t, _ in w.rings] == [D("14:15:19")], w.rings
+    assert results == [["deliver", "declined"]], results
+    assert w.pushes == [] and w.cards == []
+    assert [m for m in _delivered(w)] == ["wake-up for ext 79 (07:15) DELIVERED"]
+    order = [r["outcome"] for r in w.rows(ext="79")]
+    assert order == ["ring-queued", "dialled-in", "answered", "spoken"], order
+    [dial] = w.rows(outcome="dialled-in")
+    assert (dial["hhmm"], dial["stopped"]) == ("07:15", 0)
+    assert w.rows(outcome="no-answer") == w.rows(outcome="ring-requeued") == []
+    assert w.store.get("79") is None, "silence at the offer set nothing"
+
+
+def test_a_time_said_at_the_offer_is_a_new_wake_up_and_the_ring_stays_delivered(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    assert w.at(Z("13:10:31")).dial_32("19", "06:20") == ["deliver", "set"]
+    w.run([], Z("13:10:43"), Z("13:20:03"))
+    assert [t for t, _ in w.rings] == [Z("13:10:03"), Z("13:20:03")], w.rings
+    assert w.rows(outcome="snoozed") == [], "heard, so delivered — not snoozed"
+    assert _delivered(w) == ["wake-up for ext 19 (06:10) DELIVERED"]
+    [s] = w.rows(outcome="set", source="phone")
+    assert s["hhmm"] == "06:20" and w.pushes == []
+
+
+def test_a_call_in_the_gap_after_the_ring_ended_still_takes_it(tmp_path, mst):
+    """The ring stopped at 90 s; the verdict is due at 120 s. A call between
+    the two is still reaching for that wake-up."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    assert w.at(Z("13:11:50")).dial_32("19", "") == ["deliver", "declined"]
+    w.run([], Z("13:12:03"), Z("13:16:03"))
+    assert len(w.rings) == 1 and w.pushes == []
+
+
+def test_a_call_after_the_verdict_is_an_ordinary_call(tmp_path, mst):
+    """Rung twice, escalated: the ring is settled, and the call asks for a time."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.run([], Z("13:10:23"), Z("13:14:03"))
+    assert len(w.rings) == 2 and len(w.pushes) == 1
+    assert w.at(Z("13:14:30")).dial_32("19", "") == ["none"]
+    assert w.rows(outcome="dialled-in") == []
+
+
+def test_hanging_up_before_the_greeting_is_judged_as_usual(tmp_path, mst):
+    """The ring was stopped but nothing was heard: the second ring still goes
+    out, and calling back gets the wake-up again."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    assert w.at(Z("13:10:31")).dial_32("19", "", hangs_up_before_greeting=True) == ["deliver"]
+    w.at(Z("13:12:03")).tick()
+    assert [t for t, _ in w.rings] == [Z("13:10:03"), Z("13:12:03")], w.rings
+    assert w.rows(outcome="answered-silent")
+    assert w.at(Z("13:12:20")).dial_32("19", "") == ["deliver", "declined"]
+    w.run([], Z("13:12:23"), Z("13:16:03"))
+    assert len(w.rings) == 2 and w.pushes == []
+    assert len(w.rows(outcome="dialled-in")) == 2
+
+
+def test_another_rooms_open_ring_does_not_take_this_call(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "14", "06:10", Z("13:00:45"), Z("13:10:03"))
+    assert w.at(Z("13:10:31")).dial_32("19", "06:30") == ["set"]
+    assert w.rows(outcome="dialled-in") == []
+
+
+@pytest.mark.parametrize("after, takes_it", [(270, True), (271, False)])
+def test_the_ring_stays_open_for_its_window(tmp_path, mst, after, takes_it):
+    """window_s on the row (RETRY_AFTER + the 90 s hold + three polls) bounds it,
+    so a ring the scheduler lost track of (a restart) does not stay open."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    [q] = w.rows(outcome="ring-queued")
+    assert q["window_s"] == 120 + 90 + 3 * 20
+    w.sched._ringing.clear()
+    got = w.at(Z("13:10:03") + after).dial_32("19", "")
+    assert (got[0] == "deliver") is takes_it, got
+
+
+def test_both_ring_rows_carry_the_window(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:12:03")).tick()
+    assert [r["window_s"] for r in w.rows(ext="19")
+            if r["outcome"] in ("ring-queued", "ring-requeued")] == [270, 270]
+
+
+# --------------------------------------------------------------------------- #
+# 4. A set for tomorrow is not a snooze (v0.130.3).
+# --------------------------------------------------------------------------- #
+def test_a_time_already_past_is_read_back_as_tomorrow_and_is_not_a_snooze(tmp_path, mst):
+    """★ During the 06:10 ring (13:10Z), "six oh five" is a time already past:
+    store.next_epoch makes it tomorrow. The read-back now says so, and the ring
+    is judged as usual instead of standing the alarm down."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:10:31")).dial_42("19", "06:05")
+    assert 'SET VARIABLE WAKEUP_DAY "tomorrow"' in w.sent
+    w.at(Z("13:12:03")).tick()
+    assert [t for t, _ in w.rings] == [Z("13:10:03"), Z("13:12:03")], w.rings
+    assert w.rows(outcome="snoozed") == []
+    notes = [m for m in w.logs if "for TOMORROW" in m]
+    assert len(notes) == 1 and "06:05" in notes[0], w.logs
+
+
+def test_a_later_time_today_is_read_back_without_tomorrow_and_snoozes(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:10:31")).dial_42("19", "06:20")
+    assert 'SET VARIABLE WAKEUP_DAY "today"' in w.sent
+    w.at(Z("13:12:03")).tick()
+    assert len(w.rings) == 1 and [r["new_hhmm"] for r in w.rows(outcome="snoozed")] == ["06:20"]
+
+
+def test_a_next_day_set_while_on_the_call_is_noted_once(tmp_path, mst):
+    """The judge waits while the room is on a call; the refusal is logged once,
+    not on every pass of the hold."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:10:31")).dial_42("19", "06:05")
+    w.states["19"] = "In use"
+    for t in ("13:12:03", "13:12:23", "13:12:43"):
+        w.at(Z(t)).tick()
+    assert len([m for m in w.logs if "for TOMORROW" in m]) == 1
+
+
+def test_the_morning_of_2026_09_14_with_the_dial_in(tmp_path, mst):
+    """The same morning as section 1, with each call able to read the ledger.
+    The phone rings at exactly the same moments and ext 14 is still the only
+    push, but every call from a ringing room is now a DELIVERED wake-up whose
+    new time came from the offer, not a snooze."""
+    w = _World(tmp_path)
+    w.at(Z("16:53:40", day=13)).store.set_wakeup("14", "05:50")
+    w.at(Z("04:34:25")).dial_32("19", "05:40")
+    events = [
+        (Z("12:42:25"), lambda: w.dial_32("19", "06:00")),   # during the RE-ring
+        (Z("13:00:11"), lambda: w.milestone("19", "answered")),
+        (Z("13:00:18"), lambda: w.milestone("19", "spoken")),
+        (Z("13:00:45"), lambda: w.dial_32("19", "06:10")),   # after a DELIVERED ring
+        (Z("13:10:31"), lambda: w.dial_32("19", "06:20")),   # during the ring
+        (Z("13:20:46"), lambda: w.dial_32("19", "06:25")),   # during the ring
+        (Z("13:25:10"), lambda: w.milestone("19", "answered")),  # picked up in silence
+        (Z("13:27:13"), lambda: w.milestone("19", "answered")),
+        (Z("13:27:18"), lambda: w.milestone("19", "spoken")),
+    ]
+    w.run(events, Z("12:40:03"), Z("13:29:03"))
+    rang = [(datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+             .strftime("%H:%M:%S"), ext) for t, ext in w.rings]
+    assert rang == [
+        ("12:40:03", "19"), ("12:42:03", "19"),
+        ("12:50:03", "14"), ("12:52:03", "14"),
+        ("13:00:03", "19"), ("13:10:03", "19"), ("13:20:03", "19"),
+        ("13:25:03", "19"), ("13:27:03", "19"),
+    ], rang
+    assert len(w.pushes) == 1 and "extension 14" in w.pushes[0], w.pushes
+    assert w.rows(outcome="snoozed") == []
+    assert [r["hhmm"] for r in w.rows(outcome="dialled-in")] == ["05:40", "06:10", "06:20"]
+    assert [m.split("(")[1][:5] for m in _delivered(w)] == [
+        "05:40", "06:00", "06:10", "06:20", "06:25"]
+
+
+# --------------------------------------------------------------------------- #
+# 5. The v0.130.3 review.
+# --------------------------------------------------------------------------- #
+def test_the_window_outlasts_a_held_verdict_on_the_default_timings(tmp_path, mst):
+    """★ With the add-on's defaults (ring 60, retry 90) a ring judged on the
+    tick 100 s in, and held for a room on a call, reaches its verdict on the tick
+    200 s in, later still when the loop runs over. A window of one tick closed at
+    200 s exactly, so a call to 32 just before that late tick asked for a time."""
+    w = _World(tmp_path)
+    w.sched.RING, w.sched.RETRY_AFTER = 60, 90
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:00"))
+    w.states["19"] = "In use"
+    for k in range(1, 10):                              # up to 13:13:00
+        w.at(Z("13:10:00") + 20 * k).tick()
+    assert len(w.rings) == 1 and w.pushes == []
+    [q] = w.rows(outcome="ring-queued")
+    assert q["window_s"] == 90 + 90 + 3 * 20
+    # The verdict is due on the 13:13:20 tick, which runs a few seconds late.
+    assert w.at(Z("13:13:23")).dial_32("19", "") == ["deliver", "declined"]
+    w.at(Z("13:13:27")).tick()
+    assert w.pushes == [] and _delivered(w) == ["wake-up for ext 19 (06:10) DELIVERED"]
+
+
+def test_a_takeover_near_the_end_of_a_hold_starts_it_again(tmp_path, mst):
+    """★ The room was on another call when the verdict fell due, which started
+    the 90 s hold. That call ended, the room dialled 32 just before the hold ran
+    out, and the tick between the takeover and its greeting judged the ring
+    undelivered and pushed while the wake-up was playing on that call."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.states["19"] = "In use"                            # an unrelated call
+    for t in ("13:12:03", "13:12:23", "13:12:43", "13:13:03", "13:13:23"):
+        w.at(Z(t)).tick()
+    w.states["19"] = "Not in use"
+    assert w.at(Z("13:13:38"))._call("19", "") == "deliver"
+    w.milestone("19", "answered")
+    w.states["19"] = "In use"                            # the takeover call
+    w.at(Z("13:13:43")).tick()
+    assert w.rows(outcome="undelivered") == [] and w.pushes == []
+    w.at(Z("13:13:45")).milestone("19", "spoken")
+    w.at(Z("13:14:03")).tick()
+    assert w.pushes == [] and _delivered(w) == ["wake-up for ext 19 (06:10) DELIVERED"]
+
+
+def test_a_takeover_that_never_reaches_the_greeting_is_still_judged(tmp_path, mst):
+    """The hold a takeover starts is the same 90 s, and no longer."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.states["19"] = "In use"
+    for t in ("13:12:03", "13:12:23", "13:12:43", "13:13:03", "13:13:23"):
+        w.at(Z(t)).tick()
+    assert w.at(Z("13:13:38"))._call("19", "") == "deliver"
+    w.milestone("19", "answered")
+    for t in ("13:13:43", "13:14:03", "13:14:23", "13:14:43", "13:15:03"):
+        w.at(Z(t)).tick()
+    assert w.pushes == []
+    w.at(Z("13:15:23")).tick()                           # 105 s after the dial-in
+    assert len(w.pushes) == 1
+    assert ("The room's phone dialled 32 to take the wake-up, but the greeting was "
+            "never heard; the second attempt was not made") in w.pushes[0], w.pushes
+    restarted = [m for m in w.logs if "took the ring over" in m]
+    assert len(restarted) == 1 and "holding the verdict 90s" in restarted[0], w.logs
+
+
+def test_a_takeover_of_the_second_ring_says_so_in_the_push(tmp_path, mst):
+    """The scene pass writes `answered` from the caller's own channel, so the
+    push used to say the phone was picked up but played no audio: the ring
+    itself was never picked up."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:12:03")).tick()
+    assert len(w.rings) == 2
+    assert w.at(Z("13:12:40")).dial_32("19", "", hangs_up_before_greeting=True) == ["deliver"]
+    w.run([], Z("13:12:43"), Z("13:17:03"))
+    assert len(w.pushes) == 1
+    assert ("The room's phone dialled 32 on the second ring to take the wake-up, "
+            "but the greeting was never heard.") in w.pushes[0], w.pushes
+
+
+def test_a_takeover_of_the_first_ring_is_still_named_after_the_second(tmp_path, mst):
+    """★ Round two of the review. The second ring's verdict reads only rows
+    since the second ring started, so a room that dialled 32 on the first ring
+    and then let the second ring out was told nobody had picked up."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    assert w.at(Z("13:11:30")).dial_32("19", "", hangs_up_before_greeting=True) == ["deliver"]
+    w.run([], Z("13:11:43"), Z("13:16:03"))
+    assert len(w.rings) == 2 and len(w.pushes) == 1
+    assert ("The room's phone dialled 32 on the first ring to take the wake-up, but "
+            "the greeting was never heard, and the second ring went unanswered."
+            ) in w.pushes[0], w.pushes
+
+
+def test_a_silent_pickup_of_the_first_ring_is_named_after_the_second(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:10:20")).milestone("19", "answered")
+    w.run([], Z("13:10:23"), Z("13:16:03"))
+    assert len(w.pushes) == 1
+    assert ("The phone was picked up on the first ring but played no audio, and "
+            "the second ring went unanswered.") in w.pushes[0], w.pushes
+
+
+def test_an_unanswered_ring_still_says_nobody_picked_up(tmp_path, mst):
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.run([], Z("13:10:23"), Z("13:16:03"))
+    assert len(w.pushes) == 1 and "rung twice and nobody picked up." in w.pushes[0]
+
+
+def test_a_cancel_is_not_hidden_by_a_later_set_for_tomorrow(tmp_path, mst):
+    """★ Fallback path. "Cancel", then "six" (already past, so tomorrow), in
+    the same ring: the set for tomorrow is not a snooze, but the cancel before
+    it is still somebody at the phone and awake."""
+    w = _World(tmp_path)
+    _ring(w, "19", "06:10", Z("13:00:45"), Z("13:10:03"))
+    w.at(Z("13:10:31")).dial_42("19", "CANCEL")
+    w.at(Z("13:11:20")).dial_42("19", "06:00")
+    w.run([], Z("13:12:03"), Z("13:16:03"))
+    assert len(w.rings) == 1 and w.pushes == []
+    assert [(r["change"], r.get("new_hhmm")) for r in w.rows(outcome="snoozed")] == [
+        ("cancelled", None)]
+    assert not [m for m in w.logs if "for TOMORROW" in m]
+
+
+def test_a_set_for_tomorrow_is_judged_at_the_moment_it_was_made(tmp_path, mst):
+    """★ Across midnight. During the 23:58 ring, "midnight oh five" at 23:59:30
+    is read back as tomorrow; the verdict falls after midnight, when 00:05 is
+    today. The scheduler must apply the date rule as the caller heard it."""
+    w = _World(tmp_path)
+    w.at(Z("06:00:00", day=15)).store.set_wakeup("19", "23:58")
+    w.run([(Z("06:59:30", day=15), lambda: w.dial_42("19", "00:05"))],
+          Z("06:58:00", day=15), Z("07:01:00", day=15))
+    assert 'SET VARIABLE WAKEUP_DAY "tomorrow"' in w.sent
+    assert w.rows(outcome="snoozed") == []
+    assert [t for t, _ in w.rings] == [Z("06:58:00", day=15), Z("07:00:00", day=15)]
+    assert len([m for m in w.logs if "for TOMORROW" in m]) == 1
+

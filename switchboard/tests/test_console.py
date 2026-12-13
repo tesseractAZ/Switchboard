@@ -879,6 +879,14 @@ def test_a_console_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path):
             def originate_wakeup(ext, ring):
                 return True
 
+            # This stub also stands in for the `store` module. The scheduler
+            # asks it whether a phone's set is for another day (v0.130.3);
+            # that rule is test_wakeup_snooze's, and every set here is for
+            # later the same day.
+            @staticmethod
+            def is_another_day(target_epoch, at_epoch=None):
+                return False
+
         class _HA:
             @staticmethod
             def push(msg, **k):

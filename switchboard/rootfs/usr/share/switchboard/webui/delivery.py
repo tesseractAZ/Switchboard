@@ -192,6 +192,24 @@ WAKEUP_SNOOZED = "snoozed"
 WAKEUP_MISSED = "missed"
 MISSED_NOT_RUNNING = "not-running"
 MISSED_GRACE_EXPIRED = "grace-expired"
+# ...and the two ends of a ring nobody answered (2026-12-12). The scheduler's
+# ring rows say a ring was QUEUED; nothing said how it ended, or that the room
+# dialled the wake-up code while it rang. `ring-ended` is written by the
+# dialplan's `failed` handler with Asterisk's own reason; `dialled-in` by the
+# dial-32 AGI when that call takes the wake-up over (see pending_wakeup_ring).
+WAKEUP_RING_QUEUED = ("ring-queued", "ring-requeued")
+WAKEUP_RING_ENDED = "ring-ended"
+WAKEUP_DIALLED_IN = "dialled-in"
+# Asterisk's ${REASON} on a failed originate, as a word a reader can use.
+RING_END_REASONS = {"0": "failed", "1": "hung-up", "3": "no-answer",
+                    "5": "busy", "8": "congestion"}
+# Rows after a ring that settle it: the wake-up was heard, the room snoozed it,
+# or the scheduler gave up and said so. A later ring row opens a new ring.
+WAKEUP_RING_SETTLED = ("spoken", AUDIO_DELIVERED, WAKEUP_SNOOZED, "undelivered",
+                       "unjudgeable")
+# A ring row from before `window_s` existed (or a garbled one) stays open this
+# long: comfortably past the scheduler's verdict on the default timings.
+PENDING_RING_DEFAULT_WINDOW = 300.0
 
 # The longest an announcement may be. Read here rather than in app.py because the
 # reconciler MUST NOT judge an announcement undelivered while it is still
@@ -551,9 +569,11 @@ def record_wakeup_change(ext: str, source: str, entry: dict | None = None,
                   removed=removed)
 
 
-def room_changed_wakeup(ext: str, since_ts: float):
+def room_changed_wakeup(ext: str, since_ts: float, skip=None):
     """The newest wake-up set or cancel dialled on `ext`'s OWN phone at or after
-    `since_ts`, or None.
+    `since_ts`, or None. With `skip`, the newest one for which skip(row) is false:
+    the scheduler passes the rule that a set for another day is not a snooze, so
+    a cancel earlier in the same ring is not hidden by a later set for tomorrow.
 
     ★ THE SNOOZE READER (2026-09-14). The store cannot answer this: `set_at` is
     written the same whoever set the wake-up, and a cancel leaves no entry at
@@ -572,9 +592,65 @@ def room_changed_wakeup(ext: str, since_ts: float):
     for rec in reversed(_read_records(int(since_ts))):
         if (rec.get("ext") == str(ext) and rec.get("kind") == "wakeup"
                 and rec.get("outcome") in (WAKEUP_SET, WAKEUP_CANCELLED)
-                and rec.get("source") == SOURCE_PHONE):
+                and rec.get("source") == SOURCE_PHONE
+                and not (skip is not None and skip(rec))):
             return rec
     return None
+
+
+def last_outcome_at(ext: str, kind: str, outcome: str, since_ts: float):
+    """The time (epoch, whole seconds) of the newest `kind`/`outcome` row for
+    `ext` at or after `since_ts`, or None, also when the ledger cannot be read.
+    The scheduler reads `dialled-in` with it: a call to 32 that took a ring over
+    restarts the verdict's hold, so the hold cannot run out while that call is
+    still on its way to the greeting."""
+    for rec in reversed(_read_records(int(since_ts))):
+        if (rec.get("ext") == str(ext) and rec.get("kind") == kind
+                and rec.get("outcome") == outcome):
+            return rec["_ts"]
+    return None
+
+
+def pending_wakeup_ring(ext: str):
+    """The ring row of a wake-up still ringing `ext`, or waiting on its verdict,
+    or None.
+
+    ★ 2026-12-12, 07:16:28. Ext 79's 07:15 wake-up had been ringing for 69 s
+    when that handset dialled the wake-up code. The scheduler consumes the stored
+    entry the moment it queues the ring, so the call found nothing set and asked
+    "What time would you like your wake-up call?"; the caller said nothing and
+    hung up, and the room was rung again a minute later. A call from the ringing
+    room is somebody reaching for the alarm, and the dial-32 AGI now hands such a
+    call the wake-up itself. This is how it knows one is open.
+
+    OPEN means: the newest ring row for this room (ring-queued or ring-requeued)
+    is younger than the `window_s` the scheduler wrote on it, and nothing after it
+    settled it (WAKEUP_RING_SETTLED). The window is the scheduler's, written on the
+    row, so this reader does not carry a second copy of its timings to drift.
+    `dialled-in` does not settle a ring: a caller who hangs up before the greeting
+    has heard nothing, and calling back should get the wake-up again.
+
+    An unreadable ledger reads as no ring open, and the call takes the ordinary
+    path it always took.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    ring = None
+    for rec in _read_records(now - 3600):
+        if rec.get("ext") != str(ext) or rec.get("kind") != "wakeup":
+            continue
+        if rec.get("outcome") in WAKEUP_RING_QUEUED:
+            ring = rec
+        elif ring is not None and rec.get("outcome") in WAKEUP_RING_SETTLED:
+            ring = None
+    if ring is None:
+        return None
+    try:
+        window = float(ring.get("window_s") or PENDING_RING_DEFAULT_WINDOW)
+    except (TypeError, ValueError):
+        window = PENDING_RING_DEFAULT_WINDOW
+    if not 0 <= now - ring["_ts"] <= window:
+        return None
+    return ring
 
 
 def clip_key(sound) -> str:

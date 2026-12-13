@@ -136,9 +136,9 @@ and any extras you configured: a scene, the next calendar event. If nobody
 hears it, the room is rung a second time `wakeup_retry_seconds` (90 s) after
 the first ring started, provided the phone
 is registered and idle; if it still is not heard, a **critical** alert goes to
-`wakeup_push_target`, which sounds through Do Not Disturb. Setting or cancelling
-a wake-up from the ringing room's own phone counts as a snooze: no second ring
-and no alert. A room that stays busy or offline through the 10-minute grace
+`wakeup_push_target`, which sounds through Do Not Disturb. Dialling `32` from
+the ringing room plays the wake-up on that call and offers a snooze: no second
+ring. A room that stays busy or offline through the 10-minute grace
 window is skipped, with a Home Assistant notification.
 
 Full details: [Wake-up calls](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/wake-ups-and-clock.md#wake-up-calls--dial-32).

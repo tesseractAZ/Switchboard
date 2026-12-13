@@ -1542,6 +1542,38 @@ def note_down_run(run: dict, down: bool | None, at: float) -> None:
         run["since"] = at
 
 
+def down_run_readings(attrs: dict, cordless_ext: str, gw_exts: list) -> dict:
+    """What one rollup sample says for each down run (note_down_run): True down,
+    False up, None no reading.
+
+    ★ A phone rtpmon has not checked yet (`pending_exts`) is no reading, not "up"
+    (v0.130.3). Right after a restart every phone is pending, and the contacts
+    Asterisk holds then are the ones it saved before the restart: read as up, a
+    device that was already down would count as seen up, and its down run as one
+    seen to start. A device the sample already shows down stays down."""
+    pending = _ext_set(attrs, "pending_exts")
+    down = set(rollup_down_exts(attrs))
+    gw = {str(e) for e in gw_exts}
+    cordless = cordless_down_in(attrs, cordless_ext)
+    if not cordless and cordless_ext and str(cordless_ext).strip() in pending:
+        cordless = None
+    ports = bool(gw) and gw <= down
+    if not ports and gw & pending:
+        ports = None
+    fleet = fleet_outage_in(attrs)
+    if not fleet and pending:
+        fleet = None
+    return {"cordless": cordless, "ports": ports, "fleet": fleet}
+
+
+def unread_gateway_ports(attrs: dict, gw_exts: list, down: list) -> list:
+    """The gateway ports the rollup lists as not yet checked by Asterisk
+    (`pending_exts`) and does not already show down, in gw_exts order."""
+    pending = _ext_set(attrs, "pending_exts")
+    shown = {str(e) for e in down}
+    return [str(e) for e in gw_exts if str(e) in pending and str(e) not in shown]
+
+
 # rtpmon's fleet-outage threshold (rtpmon/poller.py OUTAGE_MIN_PORTS and
 # outage_threshold): half the phones that have ever registered, rounded up, and
 # never fewer than this. test_devhealth holds fleet_outage_in to rtpmon's
@@ -2273,15 +2305,16 @@ def run() -> None:
         # --- gateway (derived from rtpmon rollup) ---
         try:
             down = rollup_down_exts(rollup) if rollup is not None else None
+            unread = ""
             if down is None:
                 for run in runs.values():
                     note_down_run(run, None, 0.0)
             if down is not None:
                 sampled = rollup_measured_at(rollup)
                 at = sampled or time.time()
-                note_down_run(runs["cordless"], cordless_down_in(rollup, cordless_ext), at)
-                note_down_run(runs["ports"], bool(gw_exts) and set(gw_exts) <= set(down), at)
-                note_down_run(runs["fleet"], fleet_outage_in(rollup), at)
+                readings = down_run_readings(rollup, cordless_ext, gw_exts)
+                for key in ("cordless", "ports", "fleet"):
+                    note_down_run(runs[key], readings[key], at)
                 try:
                     rollup_interval = float(rollup.get("poll_interval_s") or 300)
                 except (TypeError, ValueError):
@@ -2295,31 +2328,49 @@ def run() -> None:
                 # after the ports, say), because health_transition fires again
                 # only when the level rises.
                 uptime = time.monotonic() - _started
-                level, reasons = classify_gateway(
-                    down, gw_exts, uptime,
-                    cordless_dropped_too=dropped_together(runs["cordless"], runs["ports"],
-                                                          runs["fleet"], rollup_interval))
-                # Published every cycle, the startup grace included; the alert
-                # is fed once per rtpmon sample, and nothing inside the grace.
-                _publish_gateway(level, reasons, down, gw_exts)
-                ev = gateway_transition(level, gst, sampled, uptime)
-                if ev:
-                    print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)
-                    if ev in ALERT_LEVELS:
-                        gst["reasons"] = list(reasons)
-                    _raise("gateway", ev, reasons, gst, kept)
-            else:
+                together = dropped_together(runs["cordless"], runs["ports"],
+                                            runs["fleet"], rollup_interval)
+                level, reasons = classify_gateway(down, gw_exts, uptime,
+                                                  cordless_dropped_too=together)
+                # ★ A PORT ASTERISK HAS NOT CHECKED YET IS NO READING (v0.130.3).
+                # rtpmon counts it with the reachable ones (pending_exts), so it
+                # is in neither down list, and after an Asterisk restart every
+                # port is: a gateway already down read "8 of 8 up" for that
+                # sample, sent its recovery, and went critical again. When the
+                # pending ports are all that stands between this sample and a
+                # critical one, it is treated as a blind one; otherwise (one
+                # port registering afresh on a working gateway, which is
+                # itself a sign of life) it is judged as usual.
+                pending_ports = unread_gateway_ports(rollup, gw_exts, down)
+                if pending_ports and classify_gateway(
+                        list(down) + pending_ports, gw_exts, uptime,
+                        cordless_dropped_too=together)[0] == "critical":
+                    unread = (f"gateway port(s) {', '.join(pending_ports)} not yet "
+                              f"checked by Asterisk — gateway health cannot be derived")
+                else:
+                    # Published every cycle, the startup grace included; the
+                    # alert is fed once per rtpmon sample, and nothing inside
+                    # the grace.
+                    _publish_gateway(level, reasons, down, gw_exts)
+                    ev = gateway_transition(level, gst, sampled, uptime)
+                    if ev:
+                        print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)
+                        if ev in ALERT_LEVELS:
+                            gst["reasons"] = list(reasons)
+                        _raise("gateway", ev, reasons, gst, kept)
+            if down is None or unread:
                 # No usable rollup (link-health poller down, stale, or HA
-                # unreadable). Publish the blindness instead of leaving the last
-                # reading standing — and reset the transition state so recovery
-                # re-announces cleanly rather than comparing against a level we
-                # can no longer vouch for. The last sample fed is forgotten
-                # too, so the samples on either side of this cycle are not
-                # taken for consecutive ones. An alert already out stays out
-                # until a fresh sample clears it.
+                # unreadable), or one whose ports are not checked yet. Publish
+                # the blindness instead of leaving the last reading standing —
+                # and reset the transition state so recovery re-announces
+                # cleanly rather than comparing against a level we can no
+                # longer vouch for. The last sample fed is forgotten too, so the
+                # samples on either side of this cycle are not taken for
+                # consecutive ones. An alert already out stays out until a
+                # fresh sample clears it.
                 _publish_gateway_unknown(
-                    "link-health rollup unavailable or stale — gateway health "
-                    "cannot be derived", gw_exts)
+                    unread or "link-health rollup unavailable or stale — gateway "
+                    "health cannot be derived", gw_exts)
                 gst["level"] = None
                 gst["cycles"] = 0
                 gst["sample"] = None

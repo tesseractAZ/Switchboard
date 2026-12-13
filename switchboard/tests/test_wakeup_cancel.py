@@ -405,15 +405,20 @@ def test_a_sound_alike_then_a_time_with_nothing_set_sets_the_time(call):
 def test_two_misses_with_a_wake_up_set_say_it_is_still_set(call):
     call.store.set_wakeup("19", "06:30")
     epoch = call.store.get("19")["target_epoch"]
+    # 06:30 is tomorrow whenever this runs after 06:30, and the opening
+    # read-back says so (v0.130.3).
+    tomorrow = ["tomorrow"] if call.store.is_another_day(epoch) else []
     assert call.dial("19", ["", ""]) == 2
     assert call.var("WAKEUP_RESULT") == "kept"
     assert call.var("WAKEUP_EPOCH") == str(epoch)
+    assert call.var("WAKEUP_DAY") == ("tomorrow" if tomorrow else "today")
     assert call.store.get("19")["target_epoch"] == epoch      # untouched
     assert call.rows() == []                                  # nothing changed
     # It was offered change-or-cancel both times, as before.
     streamed = [c for c in call.sent if c.startswith("STREAM FILE")]
     assert [s.split()[2].rsplit("/", 1)[-1] for s in streamed] == [
-        "sw-wakeup-exists", "sw-wakeup-change", "sw-wakeup-didnt-catch", "sw-wakeup-change"]
+        "sw-wakeup-exists", *tomorrow, "sw-wakeup-change", "sw-wakeup-didnt-catch",
+        "sw-wakeup-change"]
 
 
 def test_kept_never_claims_a_wake_up_that_is_gone(call, monkeypatch):

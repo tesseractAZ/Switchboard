@@ -950,7 +950,13 @@ def connect_extensions(a: str, b: str, allowed_exts, caller_id: str = "Operator 
 def originate_wakeup(room_ext: str, ring_seconds: int = 60) -> bool:
     """Ring a room and deliver its wake-up: originate the room into the fixed
     [wakeup-deliver] dialplan context. room_ext is digit-guarded; the context is
-    constant (not caller-supplied), so this can only ring a known room."""
+    constant (not caller-supplied), so this can only ring a known room.
+
+    The two variables mark the ringing channel as a wake-up ring (2026-12-12).
+    SW_WAKEUP_RING is what lets the dial-32 AGI stop THIS ring, and only this
+    one, when the same room dials the wake-up code while it rings. SW_WAKEUP_EXT
+    survives onto the channel Asterisk runs [wakeup-deliver]'s `failed` handler
+    on, which is named OutgoingSpoolFailed and carries no extension of its own."""
     if not _EXT_RE.fullmatch(room_ext or ""):
         return False
     action_id = _next_action_id()
@@ -964,6 +970,8 @@ def originate_wakeup(room_ext: str, ring_seconds: int = 60) -> bool:
             "CallerID: Wake-up <0>",
             f"Timeout: {int(ring_seconds * 1000)}",
             "Async: true",
+            "Variable: SW_WAKEUP_RING=1",
+            f"Variable: SW_WAKEUP_EXT={room_ext}",
         ],
         single_response=True,
         action_id=action_id,

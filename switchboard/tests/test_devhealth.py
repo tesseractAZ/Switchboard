@@ -5005,6 +5005,116 @@ def test_the_reasons_kept_while_a_reading_is_missing() -> None:
           after({"alerted": None, "reasons": [bat]}, [slow]) == [slow])
 
 
+def test_a_pending_phone_is_no_reading_for_a_down_run() -> None:
+    """v0.130.3: rtpmon counts a phone it has not checked yet (pending_exts)
+    with the reachable ones, so it is not reported down. Here it is no reading:
+    right after a restart every phone is pending, on contacts saved before it."""
+    gw = [str(e) for e in _GW]
+    base = {"unreachable_exts": ["20"], "offline_exts": ["20"],
+            "never_registered_exts": ["20"], "expected": 9}
+    r = dh.down_run_readings({**base, "pending_exts": gw + ["19"]}, "19", gw)
+    check("pending: all pending -> no reading for any run",
+          r == {"cordless": None, "ports": None, "fleet": None})
+    r = dh.down_run_readings({**base, "pending_exts": ["19"]}, "19", gw)
+    check("pending: the cordless pending, the ports up -> only the cordless unread",
+          r == {"cordless": None, "ports": False, "fleet": None})
+    down = {**base, "unreachable_exts": gw + ["20"], "offline_exts": gw + ["20"],
+            "pending_exts": ["19"]}
+    r = dh.down_run_readings(down, "19", gw)
+    check("pending: ports the sample shows down stay down, and so does the fleet",
+          r == {"cordless": None, "ports": True, "fleet": True})
+    r = dh.down_run_readings(base, "19", gw)
+    check("pending: none pending -> as before",
+          r == {"cordless": False, "ports": False, "fleet": False})
+
+
+def test_a_restart_into_a_gateway_outage_keeps_the_gateway_wording() -> None:
+    """The first rollup after a restart has every phone pending and nothing
+    down; read as up, it made the ports and the cordless look seen up, so their
+    down runs started together on the next rollup and the CRITICAL named the
+    host. It is the case of both already down at the first reading."""
+    base = _reg_rollup(lambda c: c >= 1, ports_down=lambda c: c >= 1)
+
+    def restart(cycle, clk):
+        attrs = base(cycle, clk)
+        if cycle == 0:
+            attrs["pending_exts"] = [str(e) for e in _GW] + ["19"]
+            attrs["other_rtt_ms"] = None
+        return attrs
+    _sets, notes = _drive_loop(restart, cycles=5, interval=200, env={"CORDLESS_EXT": "19"})
+    gw = [m for t, m in notes if t == "Switchboard: gxw gateway CRITICAL"]
+    check("restart: one gateway CRITICAL with the gateway wording",
+          len(gw) == 1 and "GXW gateway likely lost power" in gw[0])
+
+
+def _dead_gateway_rollup(pending_at, pending):
+    """A GXW that is down from the start, read every 120 s against an rtpmon
+    sample every 300 s; sample `pending_at` lists `pending` (all nine, as after
+    an Asterisk restart, unless given) as not yet checked, with nothing down."""
+    def at(_cycle, clk):
+        k = int((clk.time() - clk.start_wall) // 300)
+        base = {"measured_at": _iso(clk.start_wall + k * 300 + 5),
+                "poll_interval_s": 300, "expected": 9,
+                "never_registered_exts": [], "offline_exts": []}
+        if k == pending_at:
+            down = [e for e in _GW if e not in pending]
+            return dict(base, unreachable_exts=down, pending_exts=list(pending))
+        return dict(base, unreachable_exts=list(_GW), pending_exts=[])
+    return at
+
+
+def test_an_unchecked_gateway_is_not_a_recovery() -> None:
+    """★ Round two of the review. A pending port is in neither down list, so
+    the sample after an Asterisk restart read the dead gateway as "8 of 8 up":
+    it sent the recovery, then a second CRITICAL. Pending ports that could
+    change the level make the sample a blind one."""
+    tl = []
+    sets, _notes = _drive_loop(_dead_gateway_rollup(4, [str(e) for e in _GW] + ["19"]),
+                               cycles=18, interval=120, timeline=tl)
+    gw = [t for _c, t, _m in tl if "gateway" in t]
+    check("unchecked gateway: one CRITICAL, no recovery",
+          gw == ["Switchboard: gxw gateway CRITICAL"])
+    states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
+    check("unchecked gateway: reads unknown for that sample, never ok",
+          "unknown" in states and "ok" not in states[states.index("critical"):])
+    why = [a.get("reasons") or [] for e, st, a in sets
+           if e == "sensor.switchboard_gateway_health" and st == "unknown"]
+    check("unchecked gateway: the unknown says why",
+          any("not yet checked by Asterisk" in r for rs in why for r in rs))
+
+
+def test_one_unchecked_port_on_a_dead_gateway_keeps_it_critical() -> None:
+    """Seven ports down and one pending: counted either way the gateway is not
+    up, so the pending port is a blind sample only if it could lift the level;
+    all seven down plus one unread is still CRITICAL with no recovery."""
+    tl = []
+    _drive_loop(_dead_gateway_rollup(4, [str(_GW[0])]), cycles=18, interval=120, timeline=tl)
+    gw = [t for _c, t, _m in tl if "gateway" in t]
+    check("one unchecked port on a dead gateway: no recovery",
+          "Switchboard: gxw gateway OK" not in gw and gw.count("Switchboard: gxw gateway CRITICAL") == 1)
+
+
+def test_one_port_registering_afresh_on_a_working_gateway_is_judged() -> None:
+    """A port that has just registered again is pending for a sample; with the
+    other seven answering, the gateway is judged as usual, not blind."""
+    def at(_cycle, clk):
+        return {"measured_at": _iso(max(clk.time() - 5, clk.start_wall)),
+                "poll_interval_s": 300, "expected": 9, "never_registered_exts": [],
+                "offline_exts": [], "unreachable_exts": [], "pending_exts": [str(_GW[0])]}
+    sets, notes = _drive_loop(at, cycles=6, interval=200)
+    states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
+    check("one port registering afresh: ok every cycle", states == ["ok"] * 6)
+    check("one port registering afresh: no gateway notification",
+          not [t for t, _m in notes if "gateway" in t])
+
+
+def test_unread_gateway_ports() -> None:
+    attrs = {"pending_exts": ["12", "19", "11"]}
+    check("unread ports: gateway ports only, in port order, not those down",
+          dh.unread_gateway_ports(attrs, ["11", "12", "13"], ["12"]) == ["11"])
+    check("unread ports: none listed", dh.unread_gateway_ports({}, ["11"], []) == [])
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

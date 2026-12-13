@@ -64,10 +64,17 @@ def test_rtt_ms() -> None:
 
 
 def test_is_reachable() -> None:
-    for s in ("Avail", "avail", "Reachable", "Created", "Updated"):
+    # NonQualified/NonQual is how ContactList prints a CREATED contact: a phone
+    # that has registered and not yet answered its first qualify (v0.130.3).
+    for s in ("Avail", "avail", "Reachable", "Created", "Updated",
+              "NonQualified", "NonQual", "nonqualified"):
         check(f"reachable: {s!r} -> True", pm.is_reachable(s) is True)
-    for s in ("Unavail", "NonQual", "Removed", "Unknown", ""):
+    for s in ("Unavail", "Unreachable", "Removed", "Unknown", ""):
         check(f"reachable: {s!r} -> False", pm.is_reachable(s) is False)
+    for s in ("NonQualified", "NonQual", "Created"):
+        check(f"pending: {s!r} -> True", pm.is_pending(s) is True)
+    for s in ("Avail", "Reachable", "Updated", "Unavail", "Unknown", ""):
+        check(f"pending: {s!r} -> False", pm.is_pending(s) is False)
 
 
 def test_build_phone_health() -> None:
@@ -3516,6 +3523,162 @@ def test_an_outage_save_never_writes_through_a_name_planted_beside_the_file(tmp_
     finally:
         os.unlink = real_unlink
     check(f"failed clean-up: still refused, never raised ({refused!r})", refused is False)
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.3 — the first sample after a restart.
+# --------------------------------------------------------------------------- #
+def _restart_sample(statuses):
+    """build_phone_health over the live roster, each phone in `statuses`
+    registered with that ContactList status (RTT `nan` unless Reachable), and
+    ext 20 configured but never registered, as on the live system."""
+    exts = _ALL9 + ["20"]
+    eps = [{"name": e, "state": "Not in use", "channels": ""} for e in exts]
+    contacts = {e: {"status": st, "uri": f"sip:{e}@192.0.2.10:5060",
+                    "rtt": "2500" if st == "Reachable" else "nan"}
+                for e, st in statuses.items()}
+    return pm.build_phone_health(eps, contacts, {})
+
+
+def test_the_first_sample_after_a_restart_is_not_a_fleet_outage() -> None:
+    """★ 2026-12-12. The link history held 9 `NonQualified` rows in two days, all
+    in the first sample after the add-on restart, one per phone. That sample read
+    every phone unreachable: each link sensor and both rollups said
+    'unavailable' for about 16 s, and the rollup named all nine down. They had
+    registered; their first qualify had not come back yet."""
+    phones = _restart_sample({e: "NonQualified" for e in _ALL9})
+    summ = pm.summarize(phones, _WIRED8, ever_registered=_EVER9)
+    check("restart: all nine are reachable and pending, none down",
+          summ["reachable"] == 9 and summ["pending_exts"] == _ALL9
+          and summ["unreachable_exts"] == ["20"] and summ["down_wired_exts"] == []
+          and summ["down_other_exts"] == [])
+    check("restart: not a mass outage", not pm.is_mass_outage(summ))
+    out = _published(summ, phones)
+    check("restart: every phone's sensor reads unknown, not unavailable",
+          all(out[f"sensor.switchboard_link_{e}"][0] == "unknown" for e in _ALL9))
+    check("restart: ...and the never-registered ext 20 still reads offline",
+          out["sensor.switchboard_link_20"][0] == "offline")
+    check("restart: neither rollup says unavailable",
+          out["sensor.switchboard_link_health"][0] == "unknown"
+          and out["sensor.switchboard_wired_link_health"][0] == "unknown")
+    check("restart: warm-up waits for all nine, whatever else it knows",
+          pm.warmup_holdouts(summ, _WIRED8, _EVER9) == sorted(_ALL9)
+          and pm.warmup_holdouts(summ, [], set()) == sorted(_ALL9))
+    check("restart: so warm-up does not settle on that sample",
+          not pm.warmup_done(False, -1, summ["reachable"], 1,
+                             len(pm.warmup_holdouts(summ, _WIRED8, _EVER9))))
+
+
+def test_a_sample_with_some_phones_still_pending() -> None:
+    """Part-way through: the measured phones publish their RTT and set the
+    rollups; the pending one reads unknown and still holds warm-up."""
+    phones = _restart_sample({**{e: "Reachable" for e in _WIRED8}, "19": "NonQualified"})
+    summ = pm.summarize(phones, _WIRED8, ever_registered=_EVER9)
+    out = _published(summ, phones)
+    check("partial: the wired ports publish their RTT",
+          all(out[f"sensor.switchboard_link_{e}"][0] == 2.5 for e in _WIRED8))
+    check("partial: the pending cordless reads unknown",
+          out["sensor.switchboard_link_19"][0] == "unknown")
+    check("partial: the rollups carry the measured RTT",
+          out["sensor.switchboard_link_health"][0] == 2.5
+          and out["sensor.switchboard_wired_link_health"][0] == 2.5)
+    check("partial: the cordless is not down, but the sample says it is partial",
+          "19" not in summ["down_other_exts"] and summ["worst_rtt_is_partial"] is True)
+    check("partial: warm-up still waits for the cordless",
+          pm.warmup_holdouts(summ, _WIRED8, _EVER9) == ["19"])
+    done = _restart_sample({e: "Reachable" for e in _ALL9})
+    check("partial: and settles once it has answered",
+          pm.warmup_holdouts(pm.summarize(done, _WIRED8, ever_registered=_EVER9),
+                             _WIRED8, _EVER9) == [])
+
+
+def test_a_failing_qualify_still_reads_unavailable() -> None:
+    """The fix is for a phone not yet measured, not for one that failed."""
+    phones = _restart_sample({**{e: "Reachable" for e in _WIRED8}, "19": "Unreachable"})
+    summ = pm.summarize(phones, _WIRED8, ever_registered=_EVER9)
+    out = _published(summ, phones)
+    check("failing: an Unreachable phone is down and reads unavailable",
+          summ["down_other_exts"] == ["19"] and summ["pending_exts"] == []
+          and out["sensor.switchboard_link_19"][0] == "unavailable")
+
+def _replay_restart(first: str, then: str = "Unreachable", samples: int = 14):
+    """The run() loop's order over a restart: one sample of `first`, then
+    `then`, through warm-up and into settled samples. Returns the host verdict
+    of every 'down' and the outage state."""
+    st = {"cycles": 0, "clear": 0, "alerted": False}
+    settled, prev, fired = False, -1, []
+    for k in range(samples):
+        phones = _restart_sample({e: first if k == 0 else then for e in _ALL9})
+        summ = pm.summarize(phones, _WIRED8, ever_registered=_EVER9)
+        if pm.outage_transition(summ, st, settled) == "down":
+            fired.append(pm.outage_cause_is_host(summ, st))
+        holdouts = pm.warmup_holdouts(summ, _WIRED8, _EVER9)
+        settled, prev = (pm.warmup_done(settled, prev, summ["reachable"], k + 1,
+                                        len(holdouts)), summ["reachable"])
+    return fired, st
+
+
+def test_a_restart_into_an_outage_is_not_blamed_on_the_host() -> None:
+    """★ v0.130.3 review. The add-on restarts while the gateway and the cordless
+    are already unreachable. Its first sample has every phone pending, since the
+    contacts are the ones saved before the restart; counted reachable, that
+    sample was kept as the all-clear before the outage, so the outage read as
+    all nine dropping together and the alert named the host. A sample with a
+    pending phone is never that baseline, so the cause is judged as it is when
+    the first sample already shows them down."""
+    fired, st = _replay_restart("NonQualified")
+    baseline, _ = _replay_restart("Unreachable")
+    check("restart into an outage: one alert, not the host",
+          fired == [False] and fired == baseline)
+    check("restart into an outage: the pending sample was not kept",
+          st.get("before_outage") is None)
+
+
+def _cause_after(middle: dict) -> list:
+    """Two all-clear samples, then `middle` (states by extension), then four
+    with all nine unreachable: the host verdict of each 'down'."""
+    st = {"cycles": 0, "clear": 0, "alerted": False}
+    up = {e: "Reachable" for e in _ALL9}
+    fired = []
+    for phones in [up, up, middle] + [{e: "Unreachable" for e in _ALL9}] * 4:
+        summ = pm.summarize(_restart_sample(phones), _WIRED8, ever_registered=_EVER9)
+        if pm.outage_transition(summ, st, True) == "down":
+            fired.append(pm.outage_cause_is_host(summ, st))
+    return fired
+
+
+def test_a_pending_sample_is_a_gap_for_the_outage_cause() -> None:
+    """★ Round two of the review. A phone that has just registered again is
+    pending for a sample. Keeping the older all-clear across it let a sample
+    that predates what the pending one would have shown stand as the moment
+    before the outage, so rtpmon named the host while devhealth, which reads the
+    same sample as no reading, named the gateway. The pending sample is now a
+    gap, as a cycle with no sample is, and both give the gateway wording."""
+    up = {e: "Reachable" for e in _ALL9}
+    check("all clear before the outage: the host", _cause_after(up) == [True])
+    check("cordless pending before the outage: the gateway wording",
+          _cause_after({**up, "19": "NonQualified"}) == [False])
+    check("one port pending before the outage: the gateway wording",
+          _cause_after({**up, "11": "NonQualified"}) == [False])
+    check("cordless already down, a port pending: the gateway wording",
+          _cause_after({**up, "19": "Unreachable", "11": "NonQualified"}) == [False])
+    st = {"cycles": 0, "clear": 0, "alerted": False}
+    pm.outage_transition(pm.summarize(_restart_sample(up), _WIRED8,
+                                      ever_registered=_EVER9), st, True)
+    pm.outage_transition(pm.summarize(_restart_sample({**up, "19": "NonQualified"}),
+                                      _WIRED8, ever_registered=_EVER9), st, True)
+    check("pending blip: the baseline is dropped", "last_clear" not in st)
+
+
+def test_the_rollup_names_its_pending_phones() -> None:
+    phones = _restart_sample({**{e: "Reachable" for e in _WIRED8}, "19": "NonQualified"})
+    summ = pm.summarize(phones, _WIRED8, ever_registered=_EVER9)
+    attrs = _published(summ, phones)["sensor.switchboard_link_health"][1]
+    check("rollup: pending_exts published", attrs.get("pending_exts") == ["19"])
+    done = _restart_sample({e: "Reachable" for e in _ALL9})
+    attrs = _published(pm.summarize(done, _WIRED8, ever_registered=_EVER9),
+                       done)["sensor.switchboard_link_health"][1]
+    check("rollup: empty once measured", attrs.get("pending_exts") == [])
 
 
 if __name__ == "__main__":

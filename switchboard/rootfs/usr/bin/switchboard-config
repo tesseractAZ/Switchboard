@@ -851,7 +851,28 @@ def render_wakeup_context() -> list[str]:
     WAKEUP_RESULT=kept means a wake-up was set, nothing the caller said was
     understood, and it is still set: the call ends by reading it back with the
     same recording that opened it (sw-wakeup-exists), not with sw-wakeup-none's
-    "No wake-up call was set", which on that path is the opposite of the truth."""
+    "No wake-up call was set", which on that path is the opposite of the truth.
+
+    ★ 2026-12-12 — WAKEUP_RESULT=deliver: the room dialled the code while its
+    own wake-up was ringing or awaiting its verdict. The AGI has stopped the
+    ring, and this call becomes the wake-up: [wakeup-deliver] from the top
+    (Answer() on an answered call does nothing). SW_DIALLED makes it skip the
+    repeat and ask for a new time instead (`offer`); silence there is
+    "declined", which only says goodbye. The offer clears SW_TAG, so the call
+    hangs up as a call to the wake-up line, not as a delivery.
+
+    Every read-back adds "tomorrow" when WAKEUP_DAY says the time is on a later
+    date: SayUnixTime's IMp names the hour alone, and a time already past moves
+    to the next day without a word.
+
+    `failed` is where Asterisk sends a ring nobody answered (${REASON}: 3 no
+    answer, 5 busy, 8 congestion, 1 hung up, 0 failed, which includes a ring the
+    AGI stopped; anything else is recorded `other`). It records
+    the end in [wakeup-ring-ended], a context with NO `h` extension: Asterisk
+    runs `h` on that stand-in channel too, and here it would file a
+    call-quality row for a call that never connected."""
+    tomorrow = (' same = n,ExecIf($["${WAKEUP_DAY}" = "tomorrow"]'
+                '?Playback(digits/tomorrow))')
     return [
         ";; ----- Wake-up calls -----",
         "[wakeup]",
@@ -860,23 +881,37 @@ def render_wakeup_context() -> list[str]:
         " same = n,Set(CHANNEL(language)=en)",
         " same = n,Wait(1)",
         " same = n,AGI(switchboard-wakeup.agi)",
-        " same = n,NoOp(wakeup result=${WAKEUP_RESULT} epoch=${WAKEUP_EPOCH})",
+        " same = n(result),NoOp(wakeup result=${WAKEUP_RESULT} epoch=${WAKEUP_EPOCH})",
+        " same = n,GotoIf($[\"${WAKEUP_RESULT}\" = \"deliver\"]?wakeup-deliver,s,1)",
         " same = n,GotoIf($[\"${WAKEUP_RESULT}\" = \"set\"]?setdone)",
         " same = n,GotoIf($[\"${WAKEUP_RESULT}\" = \"cancelled\"]?cancelled)",
         " same = n,GotoIf($[\"${WAKEUP_RESULT}\" = \"kept\"]?kept)",
+        " same = n,GotoIf($[\"${WAKEUP_RESULT}\" = \"declined\"]?bye)",
         " same = n,Goto(none)",
         f" same = n(setdone),Playback({prompt('sw-wakeup-set')})",
         " same = n,SayUnixTime(${WAKEUP_EPOCH},,IMp)",
+        tomorrow,
         " same = n,Goto(bye)",
         f" same = n(cancelled),Playback({prompt('sw-wakeup-cancelled')})",
         " same = n,Goto(bye)",
         f" same = n(kept),Playback({prompt('sw-wakeup-exists')})",
         " same = n,SayUnixTime(${WAKEUP_EPOCH},,IMp)",
+        tomorrow,
         " same = n,Goto(bye)",
         f" same = n(none),Playback({prompt('sw-wakeup-none')})",
         f" same = n(bye),Playback({prompt('sw-goodbye')})",
         f" same = n,Playback({prompt('sw-endtone')})",
         " same = n,Hangup()",
+        # Cleared first: the call arrives here still carrying "deliver", and an
+        # AGI that never ran would otherwise send it round the delivery again.
+        # SW_TAG too: the delivery is over and `spoken` already says so. Left
+        # set, the hangup files this call as a delivery when it ENDS, and an
+        # `audio-delivered` row written after a time set here has started
+        # ringing reads as that new ring's delivery (v0.130.3 review).
+        "exten = offer,1,Set(WAKEUP_RESULT=)",
+        " same = n,Set(SW_TAG=)",
+        " same = n,AGI(switchboard-wakeup.agi,offer)",
+        " same = n,Goto(s,result)",
     ] + rtpqos_h("wakeup") + [
         "",
         "[wakeup-deliver]",
@@ -938,13 +973,25 @@ def render_wakeup_context() -> list[str]:
         # where they belong in the narration. The scene has already fired.
         " same = n,Set(SW_STAGE=extras)",
         " same = n,AGI(switchboard-wakeup-deliver.agi,speak)",
+        # A wake-up the room dialled in for (SW_DIALLED, set by the dial-32 AGI)
+        # skips the repeat, which is for somebody who may still be asleep, and
+        # asks for a new time instead: that is how such a call snoozes.
+        " same = n,GotoIf($[\"${SW_DIALLED}\" = \"1\"]?done)",
         " same = n,Wait(1)",
         " same = n,Set(SW_STAGE=repeat)",
         f" same = n,Playback({prompt('sw-wakeup-greeting')})",
         " same = n,SayUnixTime(,,IMp)",
-        " same = n,Set(SW_STAGE=complete)",
+        " same = n(done),Set(SW_STAGE=complete)",
+        " same = n,GotoIf($[\"${SW_DIALLED}\" = \"1\"]?wakeup,offer,1)",
         " same = n,Hangup()",
+        "exten = failed,1,NoOp(Wake-up ring ended unanswered: reason ${REASON})",
+        " same = n,Goto(wakeup-ring-ended,s,1)",
     ] + rtpqos_h("wakeup-deliver") + [
+        "",
+        "[wakeup-ring-ended]",
+        "exten = s,1,AGI(switchboard-wakeup-deliver.agi,ended,"
+        "${FILTER(0-9,${SW_WAKEUP_EXT})},${FILTER(0-9,${REASON})})",
+        " same = n,Hangup()",
         "",
     ]
 

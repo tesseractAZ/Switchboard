@@ -9,6 +9,11 @@ and reads it back before it hangs up. If it is wrong, dial the code again: it
 reads out the time that is set and asks for a new one or "cancel". Say
 "cancel" (or "clear", "never mind") to remove a pending wake-up.
 
+**"Tomorrow"** (v0.130.3). A time that has already passed today is set for
+tomorrow, and every read-back now says so: "6:00 a.m. tomorrow". Through v0.130.2
+the read-back named the time alone, so a time spoken a minute behind the clock
+became a wake-up nearly a day away without a word.
+
 **Said twice, or corrected in the same breath** (v0.130.2). A time said twice
 ("six thirty, six thirty a.m.") is that time; through v0.130.1 it set 6:36. After
 "no", "sorry", "wait", "I mean", "actually", "make it" or "make that", the time
@@ -137,14 +142,38 @@ If `wakeup_retry_seconds` is shorter than `wakeup_ring_seconds` plus one 20 s po
 the scheduler judges rings at ring + 20 s instead and logs a WARNING at start-up
 naming both values, so a call still ringing is never judged unanswered.
 
-**Snoozing from the ringing phone.** If the room's own phone sets a new wake-up or
+**Dialling `32` while the wake-up rings** (v0.130.3). A call to `32` from the
+room whose wake-up is ringing, or waiting for the scheduler to decide whether to
+ring it again, becomes the wake-up. The ringing stops, and the call plays what an
+answered ring plays (the scene, the greeting, the time and the weather) without
+the repeat, then asks "What time would you like your wake-up call?" A time said
+there is a new wake-up, read back like any other. Silence just says goodbye. The
+greeting writes `spoken`, so the ring counts as delivered: no second ring and no
+alert. The question writes `audio-delivered` as it starts, before anything can be
+set. The ledger records `dialled-in` (with `stopped`, the rings it hung up).
+Through v0.130.2 such a call found nothing set, because a ringing wake-up's entry
+is already used up, and asked for a time. On 2026-12-12 a handset dialled `32`
+69 seconds into its 07:15 ring, said nothing and hung up, and the room was rung
+again a minute later.
+
+A caller who hangs up before the greeting has heard nothing: the ring is judged
+as usual, and dialling `32` again plays the wake-up again. If the alert then
+goes out, it says the room's phone dialled `32` but the greeting was never
+heard, also when that was on the first ring and the second went unanswered.
+
+**Snoozing from the ringing phone.** Since v0.130.3 a call to `32` from the
+ringing room takes the path above, so the rule below applies only when that call
+could not read the ledger. If the room's own phone sets a new wake-up or
 cancels one while its wake-up is ringing — or in the short gap before the
 scheduler decides whether to ring it again — that is taken as proof somebody is
 up. The phone is not rung again and no alert is sent. The ring is recorded
 `snoozed`, with `change` (`set` or `cancelled`) and, when a new time was set,
 `new_hhmm`. The new time then rings, re-rings and escalates like any other
 wake-up. A cancel counts even when it removed nothing: by the time a wake-up
-rings, its entry has already been used up.
+rings, its entry has already been used up. A time set for **tomorrow** is not a
+snooze (v0.130.3): it is the same rule the read-back's "tomorrow" follows. A
+cancel or a same-day time earlier in the same ring still is; with neither, the
+ring is judged as usual, and the Log tab says why.
 
 Only the room's **own phone** counts:
 
@@ -165,7 +194,9 @@ a ring while the room's own phone is **on a call** — usually somebody part-way
 through that call — it waits up to **90 seconds** before judging, looking again
 on each scheduler pass for the change to land. A room still on a call after 90
 seconds is judged as usual, so a handset that is genuinely busy delays the alert
-by at most that long. A room the phone system cannot report on never waits, and
+by at most that long. A call to `32` that takes the ring over during the wait
+starts the 90 seconds again from that call (v0.130.3), so its greeting can land
+first. A room the phone system cannot report on never waits, and
 a phone that is merely ringing does not count as on a call.
 
 This is a fix for a real morning. On 2026-09-14 one handset snoozed three of its
@@ -179,10 +210,16 @@ all, `answered`, `spoken` and `audio-delivered`, `no-answer` or
 `answered-silent`, `ring-requeued`, `re-ring-skipped` or `re-ring-failed`, and
 finally `undelivered` — or `snoozed`, when the room's own phone changed the
 wake-up during the ring. Each set and cancel is a row of its own, `set` or
-`cancelled`, with its `source`. A wake-up whose time passed without it ringing is
-`missed` (since 0.108.2), with a `reason`: `grace-expired` when the room stayed
-busy or offline through its grace window, `not-running` when Switchboard itself was
-down at that time (after a power cut, for example).
+`cancelled`, with its `source`. Since v0.130.3 a ring nobody answered is closed
+by `ring-ended`, with Asterisk's `code` and a `reason`: `no-answer` (rang out),
+`busy`, `congestion`, `hung-up` or `failed` (`other` for a code Switchboard does
+not know). `failed` includes a ring a call to `32` stopped, and that call's
+`dialled-in` is written before it stops the ring. Each ring row also carries
+`window_s`, how long the ring may stay open for that call to `32`. A wake-up
+whose time passed without it ringing is `missed` (since 0.108.2), with a
+`reason`: `grace-expired` when the room stayed busy or offline through its grace
+window, `not-running` when Switchboard itself was down at that time (after a
+power cut, for example).
 
 A room holds **one** pending wake-up, so setting a second one replaces the
 first. Since v0.104.0 the `set` row for a replacement also names the time it

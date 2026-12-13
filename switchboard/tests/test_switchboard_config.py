@@ -821,9 +821,15 @@ def test_wakeup_dialplan() -> None:
     check("wakeup: kept is routed before the fall-through to none",
           kept_if in ctx and ctx.index(kept_if) < ctx.index(" same = n,Goto(none)"))
     i = ctx.index(" same = n(kept),Playback(switchboard/sw-wakeup-exists)")
-    check("wakeup: kept reads the wake-up back, then says goodbye",
-          ctx[i + 1:i + 3] == [" same = n,SayUnixTime(${WAKEUP_EPOCH},,IMp)",
-                               " same = n,Goto(bye)"])
+    tomorrow = (' same = n,ExecIf($["${WAKEUP_DAY}" = "tomorrow"]'
+                '?Playback(digits/tomorrow))')
+    check("wakeup: kept reads the wake-up back, says tomorrow when it is, then goodbye",
+          ctx[i + 1:i + 4] == [" same = n,SayUnixTime(${WAKEUP_EPOCH},,IMp)",
+                               tomorrow, " same = n,Goto(bye)"])
+    j = ctx.index(" same = n(setdone),Playback(switchboard/sw-wakeup-set)")
+    check("wakeup: a set reads back the same way",
+          ctx[j + 1:j + 4] == [" same = n,SayUnixTime(${WAKEUP_EPOCH},,IMp)",
+                               tomorrow, " same = n,Goto(bye)"])
     check("wakeup: none and cancelled still play their own recordings",
           " same = n(none),Playback(switchboard/sw-wakeup-none)" in ctx
           and " same = n(cancelled),Playback(switchboard/sw-wakeup-cancelled)" in ctx)
@@ -3369,7 +3375,10 @@ def test_comments_no_longer_describe_the_old_numbering() -> None:
     # The emitted direct-dial comment and the outbound docstring used to name
     # codes 41-46, rooms 12-19 and extension 20.
     conf = sbc.render_extensions(_house(_NEW_ROOMS, _DIRECT))
-    comments = "\n".join(l for l in conf.splitlines() if l.lstrip().startswith(";"))
+    # Not the GENERATED header: it carries the wall-clock time, and a run at
+    # hh:41 or hh:mm:41 read that as a code 41.
+    comments = "\n".join(l for l in conf.splitlines() if l.lstrip().startswith(";")
+                          and not l.startswith(";; GENERATED"))
     check("comments: the emitted outbound comment names no extension",
           "extension 20" not in comments and "41" not in comments)
     doc = sbc.render_outbound_rules.__doc__
