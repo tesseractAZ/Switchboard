@@ -398,6 +398,9 @@ def main() -> None:
     ok = ha_client.set_light(entity_id, action == "on")
     if ok:
         say_or(f"Turned {name} {action}. Goodbye.", PROMPT_GOODBYE)
+    elif ok is None:
+        # Sent, not answered in time (v0.130.5): it may well have switched.
+        say_or(f"I sent that to {name}, but it hasn't confirmed yet. Goodbye.", PROMPT_GOODBYE)
     else:
         say_or("Sorry, I couldn't reach that light. Goodbye.", PROMPT_GOODBYE)
 

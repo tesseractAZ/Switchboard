@@ -3681,6 +3681,25 @@ def test_the_rollup_names_its_pending_phones() -> None:
     check("rollup: empty once measured", attrs.get("pending_exts") == [])
 
 
+def test_a_push_with_no_answer_is_logged_as_sent_not_as_not_delivered() -> None:
+    """ha_client.push() returns None when the push was sent and Home Assistant
+    did not answer in time (v0.130.5): it may have reached the phone."""
+    import io
+    err, real_err = io.StringIO(), sys.stderr
+    pushes = []
+    try:
+        sys.stderr = err
+        _drive_samples([(_S_UP, []), (_S_ALL_DOWN, []), (_S_ALL_DOWN, [])],
+                       target=_TARGET, pushes=pushes, push_ok=None)
+    finally:
+        sys.stderr = real_err
+    log = err.getvalue()
+    check("no-answer push: sent once", len(pushes) == 1)
+    check("no-answer push: logged as sent, not confirmed",
+          "phone push for the outage alert (down) was sent; Home Assistant did not confirm it" in log)
+    check("no-answer push: never called not delivered", "was not delivered" not in log)
+    check("no-answer push: the log never carries the option's value", _TARGET not in log)
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

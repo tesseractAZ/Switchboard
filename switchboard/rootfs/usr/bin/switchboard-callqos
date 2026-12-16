@@ -1225,8 +1225,9 @@ def push_ha(rec: dict) -> str:
       skipped  the leg does not drive the sensor (not the dialplan source, a
                playback leg, or no MES to report)
       posted   Home Assistant accepted the state
-      failed   set_state() refused or raised, ha_client would not load, or
-               the push faulted anywhere else
+      failed   set_state() refused or raised, got no answer (None, v0.130.5:
+               it may still have landed), ha_client would not load, or the
+               push faulted anywhere else
 
     WHICH legs drive the sensor is unchanged; only the result is kept.
     """
@@ -1285,7 +1286,9 @@ def post_alert(rec: dict) -> str:
       skipped   the leg called for no alert
       disabled  it did, and `call_quality_alerts` is off
       posted    Home Assistant accepted the card
-      failed    the post was refused or raised, or ha_client would not load
+      failed    the post was refused or raised, got no answer (None, v0.130.5:
+                the card may still have been created), or ha_client would not
+                load. Not retried: see notify_retry for the alerts that are.
 
     WHEN a card is sent is unchanged; only the result is kept.
 
@@ -1479,8 +1482,9 @@ def main(argv=None) -> int:
         # (2026-10-14): it used to run last, after both writes, so nothing could
         # record whether it landed. It costs the write one Home Assistant round
         # trip on the legs that drive the sensor. When the card above has just
-        # found Home Assistant unreachable, ha_client's back-off answers this one
-        # at once; only a broker that timed out is waited on a second time.
+        # found Home Assistant unreachable, or got no answer from it (the broker
+        # timing out included, since 0.130.5), ha_client's back-off answers this
+        # one at once.
         # The trade, accepted: an add-on restart kills this detached process
         # outright (see webui/delivery.py), so a restart inside that wait now
         # loses the leg's row along with the push, the exposure alert legs have

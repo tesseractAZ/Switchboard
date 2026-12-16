@@ -178,15 +178,25 @@ def main() -> None:
     if scene and ha_client:
         def _fire_scene() -> None:
             # ★ "fired" ONLY ON A True. call_service() never raises for a refusal:
-            # Home Assistant unreachable, the broker timing out or refusing, and a
-            # non-2xx reply all come back as False, after ha_client has logged its
+            # Home Assistant unreachable, the broker refusing, and a non-2xx reply
+            # come back as False, and a scene sent and not answered in time (the
+            # broker timing out included) as None, after ha_client has logged its
             # own line. This used to drop the bool and log "fired" regardless, so
             # a refused scene left two lines contradicting each other and the
             # second one claimed success. True is still only "HA accepted the
             # call": HA answers 200 for a scene that does not exist.
+            # None (v0.130.5): sent, and Home Assistant did not answer in time.
+            # A scene is answered only once its lights have, so a slow light
+            # made a scene that ran read as one that never fired.
             try:
-                if ha_client.call_service("scene", "turn_on", {"entity_id": scene}):
+                fired = ha_client.call_service("scene", "turn_on", {"entity_id": scene})
+                if fired:
                     sp.log("wakeup-deliver", f"scene {scene} fired for ext {ext or '?'}")
+                elif fired is None:
+                    # ha_client's own line, just before, says how long it waited.
+                    sp.log("wakeup-deliver",
+                           f"scene {scene} sent for ext {ext or '?'}; Home Assistant did "
+                           f"not confirm it, so whether it ran is not known")
                 else:
                     sp.log("wakeup-deliver",
                            f"scene {scene} NOT fired for ext {ext or '?'} — Home "

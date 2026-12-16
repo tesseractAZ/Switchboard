@@ -148,6 +148,40 @@ def test_ha_speech_is_spoken_even_when_the_response_type_is_an_error():
           mod.reply_text(None, None) == "Sorry, I couldn't reach Home Assistant.")
 
 
+def test_a_command_with_no_answer_in_time_is_not_called_unreachable():
+    """converse() returns (None, NO_REPLY) when the command was sent and Home
+    Assistant did not answer in time (v0.130.5): it may have been carried out."""
+    no_reply = type("NoReply", (), {"__bool__": lambda self: False})()
+    mod, _, _ = _load()
+    mod.ha_client.NO_REPLY = no_reply
+    check("no answer in time: says it was sent",
+          mod.reply_text(None, no_reply) == "I sent that to Home Assistant, but it hasn't answered yet.")
+    check("unreachable is still unreachable",
+          mod.reply_text(None, None) == "Sorry, I couldn't reach Home Assistant.")
+    mod.ha_client.NO_REPLY = None
+    check("a stub without the sentinel: a None response_type is not mistaken for it",
+          mod.reply_text(None, None) == "Sorry, I couldn't reach Home Assistant.")
+
+
+def test_the_ledger_marks_a_turn_home_assistant_did_not_answer() -> None:
+    """With transcripts off the reply text is gone, so the row itself must say
+    a command was sent and not answered (it may have run), apart from an
+    unreachable Home Assistant (v0.130.5 review)."""
+    no_reply = type("NoReply", (), {"__bool__": lambda self: False})()
+    rows = {}
+    for label, answer in (("no answer", (None, no_reply)), ("unreachable", (None, None))):
+        mod, _, _ = _load(converse=lambda t, a=answer: a, heard=["turn on the porch light", "goodbye"])
+        mod.ha_client.NO_REPLY = no_reply
+        mod.main()
+        rows[label] = [r for r in mod.ledger if r["outcome"] == "answered"]
+    check("ledger: a turn with no answer is marked no_reply",
+          len(rows["no answer"]) == 1 and rows["no answer"][0].get("no_reply") is True
+          and rows["no answer"][0].get("response_type") is None)
+    # The stub keeps None-valued keys; assistant_log.record() drops them.
+    check("ledger: an unreachable Home Assistant is not", len(rows["unreachable"]) == 1
+          and rows["unreachable"][0].get("no_reply") is None)
+
+
 def test_an_unreachable_home_assistant_apologizes_instead_of_dead_air():
     """A silent channel is the worst outcome on a phone: the caller has no way to
     tell a broken feature from a slow one."""

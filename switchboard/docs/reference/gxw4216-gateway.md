@@ -75,7 +75,7 @@ them at the shell without the `P`):
 | `P37` | **Voice Frames per TX** (G.711 ptime = value × 10 ms) | `2` (20 ms) |
 | `P57` | Codec preference | µ-law first |
 | `P72` | Use `#` as dial key | `1` (enabled) |
-| `P81` | **Unregister On Reboot** (Profile 1) | `1` — a gateway restart then leaves `Removed contact … due to request` in `/data/state/asterisk.log` (and in the Log tab at `info`, `debug` or `trace`); see [Troubleshooting](troubleshooting.md) |
+| `P81` | **Unregister On Reboot** (Profile 1) | `1` — a gateway restart then leaves `Removed contact … due to request` (on some or all ports) in `/data/state/asterisk.log` (and in the Log tab at `info`, `debug` or `trace`); see [Troubleshooting](troubleshooting.md) |
 | `P85` | **No Key Entry Timeout** (global; seconds the gateway waits after the last digit before sending) | `4` (the factory value) — see [§7.4](#74-dial-plan--the-send-delay) |
 | `P4200`–`P4203` | **Dial Plan** (per profile; the FXS ports use Profile 1 = `P4200`) | see [§7.4](#74-dial-plan--the-send-delay) |
 | `P21929` | **Automatic Reboot** (global; `0` off, `1` daily, `2` weekly, `3` monthly) | `2` (weekly). Optional: every wired phone drops for about a minute at each scheduled reboot; see [Troubleshooting](troubleshooting.md) |

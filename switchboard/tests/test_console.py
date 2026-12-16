@@ -616,6 +616,22 @@ def test_lights_toggle_failure_no_flip() -> None:
           sess["lights"][0]["state"] == "on" and "failed" in sess.get("msg", "").lower())
 
 
+def test_lights_toggle_without_an_answer_no_flip() -> None:
+    """set_light() None (v0.130.5): sent, not answered in time. No optimistic
+    flip, and not 'failed' either."""
+    board = _board(ROOMS)
+    sess = {"mode": "lights", "lsel": 0, "lights": [dict(li) for li in _FAKE_LIGHTS], "w": 80}
+    orig = console.ha_client.set_light
+    console.ha_client.set_light = lambda eid, on: None
+    try:
+        console.apply_key(sess, " ", board, lambda m: None)
+    finally:
+        console.ha_client.set_light = orig
+    msg = sess.get("msg", "").lower()
+    check("lights: an unanswered toggle does NOT flip and says sent, not failed",
+          sess["lights"][0]["state"] == "on" and "not confirmed" in msg and "failed" not in msg)
+
+
 def test_help_and_bar_have_new_keys() -> None:
     board = _board(ROOMS)
     help_text = "\n".join(console.render(board.get(), {"sel": 0, "mode": "help", "w": 80}, 0.0))

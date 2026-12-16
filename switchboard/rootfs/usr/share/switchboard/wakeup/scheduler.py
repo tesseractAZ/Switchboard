@@ -1026,16 +1026,22 @@ def _flush_missed_notifications(now: float) -> None:
         return
     for ext, item in list(_pending_missed.items()):
         if now - item["since"] > NOTIFY_RETRY_FOR:
-            log(f"missed-wake-up notification for ext {ext} still not accepted "
+            # notify() returns None for a post sent and not answered (v0.130.5):
+            # Home Assistant may have created the card, so say so.
+            word = "confirmed" if item.get("unanswered") else "accepted"
+            log(f"missed-wake-up notification for ext {ext} still not {word} "
                 f"after {NOTIFY_RETRY_FOR}s; giving up (the ledger has the record)")
             del _pending_missed[ext]
             continue
         ok = False
         try:
-            ok = bool(ha_client.notify(item["message"],
-                                       title="Switchboard: missed wake-up",
-                                       notification_id=f"switchboard_missed_wakeup_{ext}"))
+            result = ha_client.notify(item["message"],
+                                      title="Switchboard: missed wake-up",
+                                      notification_id=f"switchboard_missed_wakeup_{ext}")
+            ok = bool(result)
+            item["unanswered"] = result is None
         except Exception as exc:  # noqa: BLE001
+            item["unanswered"] = False
             log(f"could not post missed-wake-up notification yet: {exc}")
         if ok:
             del _pending_missed[ext]

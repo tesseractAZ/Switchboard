@@ -267,9 +267,14 @@ A turn that worked looks like this (wrapped for print):
 | `ended-unheard` | Two turns in a row produced nothing, so it gave up. |
 | `fatal` | The assistant crashed. `detail` carries the exception. |
 | `goodbye` | The caller ended it themselves. |
-| `ha-unavailable` | Home Assistant could not be reached at all; the call was apologised out. |
+| `ha-unavailable` | Home Assistant could not be reached, or did not answer the opening check within 5 seconds; the call was apologised out. |
 | `no-speech` | The turn produced no text. `reason` says which: `silence` (nothing was said, and the recogniser is healthy), `timeout`, `spawn-error` or `error`. |
 | `tts-failed` | The voice failed twice on one call, so it apologised and hung up rather than continuing in silence. `tts_fails` carries the count. One failure is tolerated: a long answer can outrun the synthesiser's time limit while it is perfectly healthy, so one is a slow sentence and two is a broken voice. |
+
+`no_reply: true` marks a turn sent to Home Assistant that got no answer within
+15 seconds (since 0.130.5): the command may still have been carried out. A turn
+on which Home Assistant could not be reached has no `no_reply`; neither has a
+`response_type`.
 
 `rec_end` says how the recording finished — `timeout` (the caller stopped
 talking, or the 8-second recording limit was reached; `rec_ms` tells them

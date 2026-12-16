@@ -486,9 +486,13 @@ def reply_text(speech: str | None, response_type: str | None) -> str:
     HA returns speech for BOTH success and 'error' response types -- an
     unmatched command comes back as a perfectly good sentence ('Sorry, I am not
     aware of any device called ...'). So speech wins whenever it exists, and the
-    fallback is only for the transport failing outright."""
+    fallback is only for the transport failing outright. A command sent and not
+    answered in time (response_type is ha_client.NO_REPLY, v0.130.5) may still
+    have been carried out, so it is not called unreachable."""
     if speech:
         return speech
+    if response_type is not None and response_type is getattr(ha_client, "NO_REPLY", None):
+        return "I sent that to Home Assistant, but it hasn't answered yet."
     if response_type:
         return "Sorry, I didn't understand that."
     return "Sorry, I couldn't reach Home Assistant."
@@ -588,8 +592,11 @@ def main() -> None:
         reply = reply_text(speech, response_type)
         s_t0 = time.monotonic()
         spoke = say_or(reply, PROMPT_GOODBYE)
+        no_reply = (response_type is not None
+                    and response_type is getattr(ha_client, "NO_REPLY", None))
         note("answered", turn=turn, heard=text, reply=reply,
              response_type=response_type or None, converse_ms=converse_ms,
+             no_reply=(True if no_reply else None),
              tts_ms=int((time.monotonic() - s_t0) * 1000),
              turn_ms=int((time.monotonic() - turn_t0) * 1000),
              tts_fallback=(True if spoke is False else None), **meta)

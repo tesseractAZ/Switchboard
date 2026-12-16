@@ -1,7 +1,59 @@
 # Changelog
 
-Recent releases. Releases up to 0.119.4 are in the
+Recent releases. Releases up to 0.120.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.5
+
+**A scene, light, announcement or assistant request that Home Assistant took
+and did not answer in time is reported as sent and not confirmed, not as
+unreachable, and the add-on does not send it again.**
+
+- **A device action that Home Assistant was slow to answer is no longer
+  reported as not done.** Home Assistant answers a service call only once it
+  has carried it out; a scene, once every light in it has answered. At 04:00 on
+  2026-12-15 the wake-up scene took 5.7 seconds, with one Z-Wave light coming
+  on from off; every light came on, and the log said
+  `scene … NOT fired … could not be reached`.
+  - Scenes, lights, speakers and the assistant now get up to 15 seconds to
+    answer. Reads, notifications and pushes keep 5 seconds: they wait on no
+    device, and the wake-up scheduler posts its notifications before it rings
+    the wake-ups that are due.
+  - A device action sent and not answered in that time is reported as such:
+    the wake-up log says `scene <scene> sent … so whether it ran is not
+    known`, the light and announcement codes and the assistant say it was sent
+    and has not been confirmed, the dashboard's light button shows **Sent**,
+    the console's lights view says `sent, not confirmed yet`, and the
+    assistant's ledger marks the turn `no_reply`. None of them claims Home
+    Assistant could not be reached. The dashboard keeps the button busy until
+    the answer comes and the note on it through the grid's refresh; a
+    **Failed** button is put back, so clicking it again asks for the same.
+- **A request that was sent never goes on to the Supervisor's second
+  address.** A slow answer used to be handled like a refused connection: with
+  no address cached yet, the same request was sent again to the second
+  address, so a slow scene or light could be switched twice. Only a request
+  that never left (a failed connection or name lookup) moves on now.
+  Device-health, link-health and wake-up alerts are still kept and posted
+  again later when Home Assistant does not accept them, or does not answer
+  (logged, and re-posted, as not confirmed); each has a fixed id, so the
+  second post replaces the first. An
+  unanswered outage push is logged as sent, not as not delivered.
+- A read that gets no answer is treated as no data, as before. A phone feature
+  that has had no answer from Home Assistant yet then stops asking it for 20
+  seconds, as when it cannot be reached, so several reads wait once.
+- The log line is `[ha_client] Home Assistant did not answer <method> <path>
+  within <n> s (through the broker); it may still have carried it out` from a
+  phone feature. The dashboard and the other processes that hold the token
+  leave out `(through the broker)`, and it reads `from the broker` when the
+  broker itself has not answered. A connection that closed first gives
+  `: the connection ended after <n> s` in place of `within <n> s`. A read
+  leaves out the last clause, and a push to a phone does not name the phone.
+  The broker's hourly `traffic over` line counts these requests under
+  `noreply`, apart from `unreachable`.
+- The troubleshooting and gateway references now say a gateway restart leaves
+  `Removed contact … due to request` on some or all of its ports: the
+  reference gateway's weekly reboots have left it on four, six and eight of
+  eight.
 
 ## 0.130.4
 
@@ -458,31 +510,3 @@ documentation pass are corrected.**
   failing with HTTP 502. A WAV whose chunks the reader cannot follow, or with
   no frame rate, no longer raises an error; it is handed to ffmpeg, which
   usually cannot decode it either, so it still fails with HTTP 502.
-
-## 0.120.0
-
-**Recorded prompts can be replaced with your own recordings.**
-
-- A file in `/app_configs/<slug>/prompts` (`addon_configs` on older Home
-  Assistant releases) named after a prompt (`sw-greeting.wav`,
-  `sw-no-emergency.ulaw`, ...) replaces the built-in recording at the next
-  start: an 8 kHz mono 16-bit PCM `.wav`, raw µ-law `.ulaw`, or both. A `.wav`
-  given alone gets a µ-law copy, the phones' codec; given both, the phones play
-  the `.ulaw`, and the summary line counts those names. Removing the file and
-  restarting returns the built-in prompt. DOCS.md lists every prompt and what it
-  says, with conversion commands.
-- Each file is checked first: a built-in prompt's name, a regular file and not
-  a link, 0.1 s to 1 MiB, some sound above about -50 dBFS, for a `.wav` the
-  format above, and for a `.ulaw` not a WAV, MP3, FLAC, Ogg, AIFF, Sun/NeXT,
-  CAF or MP4 file renamed. A file that fails is skipped with one log line, and
-  that prompt keeps its built-in recording, the `911` notice included. Raw
-  16-bit PCM or A-law named `.ulaw` cannot be told from µ-law and plays as
-  noise; DOCS.md says how to make the file and to dial `933` to hear the
-  notice. Anything unexpected in this step leaves every prompt built-in and the
-  start carries on. One line sums up the start.
-- The shipped recordings stay write-locked. The accepted files are installed
-  under `/run/switchboard/prompts` and played from there by absolute path, so
-  a custom `.wav` can never lose to the built-in `.ulaw` beside it. The
-  dialplan, every voice flow, the test ring and the talking clock ask one
-  resolver which recording a prompt plays; the clock measures that same file,
-  so its tone stays on the second it names.

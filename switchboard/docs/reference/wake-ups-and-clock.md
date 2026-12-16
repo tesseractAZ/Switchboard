@@ -246,6 +246,14 @@ what happened to a wake-up without needing the call log.
   been handed off, can still stop it). Until 2026-09-14 the greeting waited for
   the scene — 1.7 to 3.8 seconds of silence after picking up, longer when Home
   Assistant was slow — and one pickup hung up two seconds into that silence.
+  Home Assistant answers a scene only once every light in it has answered, so the
+  log says `scene <scene> fired`, `scene <scene> NOT fired … rejected the call or
+  could not be reached`, or, when no answer came within 15 seconds, `scene
+  <scene> sent … so whether it ran is not known`; for that one, Home Assistant's
+  own history of the scene and its lights shows what happened. Since 0.130.5 a call that was sent is
+  never sent a second time, and a slow answer is no longer reported as
+  `NOT fired`: until then the limit was 5 seconds, and a scene that took 5.7 seconds
+  with every light coming on was logged as not fired.
 - **Weather** (`wakeup_weather`, on by default) — speaks a short local forecast.
 - **Calendar** (`wakeup_calendar`) — reads your next event in the coming 18 hours.
 
