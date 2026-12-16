@@ -91,6 +91,31 @@ def installed(ha, retry=True):
 
 
 T0 = 1794103551.0  # 2026-11-07 19:05:51 MST, the lost cordless CRITICAL
+
+
+def _pinned_tz(fn):
+    """Run a test in America/Phoenix (UTC-7, no DST), where its runs of alerts
+    from T0 stay inside the local days it expects. Since v0.130.6 a time from
+    an earlier local day than the post carries its date, so in a zone where a
+    run crosses local midnight (UTC-3: T0 is 23:05) those times are dated.
+    test_a_time_just_before_midnight_is_dated_after_it covers the dating in
+    whatever zone the suite runs in."""
+    import functools
+
+    @functools.wraps(fn)
+    def run():
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/Phoenix"
+        time.tzset()
+        try:
+            return fn()
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+    return run
 HHMM = lambda ts: time.strftime("%H:%M", time.localtime(ts))  # noqa: E731
 
 
@@ -219,6 +244,78 @@ def test_status_says_whether_an_id_is_kept_dropped_or_neither():
     check("status: refused past its window -> dropped", nr.status(nid) == "dropped")
     nr.clear()
     check("status: clear() forgets both", nr.status(nid) == "")
+
+
+def test_unanswered_says_whether_a_card_may_be_in_the_drawer():
+    """v0.130.6: the pollers save, with their alert latches, whether a card
+    kept for an id may have landed: any post of it that got no answer, or of
+    an earlier card of its id that it replaced. send() returns None for an
+    unanswered first post (falsy: still kept)."""
+    nr.clear()
+    ha = FakeHA(accept=None)
+    nid = "switchboard_gateway_health"
+    check("unanswered: nothing kept -> False", nr.unanswered(nid) is False)
+    ok = nr.send(ha, "GXW gateway critical: x", "Switchboard: gxw gateway CRITICAL", nid, now=T0)
+    check("unanswered: send returns None, and keeps it",
+          ok is None and nr.status(nid) == "pending")
+    check("unanswered: first post unanswered -> True", nr.unanswered(nid) is True)
+    check("unanswered: other ids are not affected",
+          nr.unanswered("switchboard_cordless_health") is False)
+    nr.clear()
+    ha.accept = False
+    check("unanswered: refused -> send returns False",
+          nr.send(ha, "x", "Switchboard: gxw gateway CRITICAL", nid, now=T0) is False)
+    check("unanswered: refused -> False", nr.unanswered(nid) is False)
+    ha.accept = None
+    nr.flush(ha, now=T0 + 120)
+    check("unanswered: a retry with no answer -> True, still kept",
+          nr.unanswered(nid) is True and nr.status(nid) == "pending")
+    ha.accept = False
+    nr.flush(ha, now=T0 + 240)
+    check("unanswered: a later refusal does not undo it", nr.unanswered(nid) is True)
+    nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)
+    check("unanswered: dropped, still True",
+          nr.status(nid) == "dropped" and nr.unanswered(nid) is True)
+    nr.send(ha, "GXW gateway critical: y", "Switchboard: gxw gateway CRITICAL", nid,
+            now=T0 + nr.RETRY_FOR + 60)
+    check("unanswered: a refused alert that replaces it carries it",
+          nr.status(nid) == "pending" and nr.unanswered(nid) is True)
+    ha.accept = True
+    nr.flush(ha, now=T0 + nr.RETRY_FOR + 180)
+    check("unanswered: once one is accepted, nothing is kept -> False",
+          nr.status(nid) == "" and nr.unanswered(nid) is False)
+    nr.clear()
+    ha.accept = False
+    nr.send(ha, "x", "Switchboard: gxw gateway CRITICAL", nid, now=T0)
+    nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)
+    check("unanswered: control — refused on every post, dropped -> False",
+          nr.status(nid) == "dropped" and nr.unanswered(nid) is False)
+    nr.clear()
+
+
+def test_unanswered_outlives_the_note_of_a_dropped_alert():
+    """Review round 1: a dropped alert is named in notes for LOST_KEEP, but its
+    card may be in the drawer for longer: nothing accepted has been posted
+    under the id since. A refused alert that replaces it after LOST_KEEP still
+    carries `unanswered`, and does not name it."""
+    nr.clear()
+    ha = FakeHA(accept=None)
+    nid = "switchboard_gateway_health"
+    nr.send(ha, "GXW gateway degraded: x", "Switchboard: gxw gateway degraded", nid, now=T0)
+    nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)
+    check("lost keep: precondition — dropped, unanswered",
+          nr.status(nid) == "dropped" and nr.unanswered(nid) is True)
+    ha.accept = False
+    later = T0 + nr.RETRY_FOR + nr.LOST_KEEP + 120
+    nr.send(ha, "GXW gateway critical: y", "Switchboard: gxw gateway CRITICAL", nid, now=later)
+    check("lost keep: the refused replacement still carries it",
+          nr.status(nid) == "pending" and nr.unanswered(nid) is True)
+    ha.accept = True
+    nr.flush(ha, now=later + 120)
+    note = ha.calls[-1]["message"]
+    check(f"lost keep: its note does not name the long-dropped alert ({note!r})",
+          "degraded" not in note)
+    nr.clear()
 
 
 def test_past_its_window_but_ha_answering_it_is_posted():
@@ -636,7 +733,7 @@ def test_an_unanswered_post_is_kept_as_not_confirmed_never_as_not_accepted():
         sys.stdout = real
     log = out.getvalue()
     last = ha.calls[-1]
-    check("unconfirmed: send returns False (not accepted on this call)", ok is False)
+    check("unconfirmed: send returns None (sent; the card may exist)", ok is None)
     check("unconfirmed: kept and posted again once answered", n0 == 0 and n1 == 1
           and nr.pending() == [] and len(ha.calls) == 3)
     check("unconfirmed: logged as not confirmed, never as not accepted",
@@ -720,6 +817,7 @@ def test_the_first_post_decides_whether_an_alert_may_have_been_shown():
           "Not confirmed at the time: cordless CRITICAL at " + HHMM(T0) in ha.calls[-1]["message"])
 
 
+@_pinned_tz
 def test_the_omitted_count_is_split_by_kind_and_placed_where_its_run_falls():
     """MISSED_KEEP keeps the first missed alert and the latest ones; the run cut
     from between them can hold both kinds (round 4 of the v0.130.5 review)."""
@@ -781,6 +879,82 @@ def test_a_full_queue_names_an_unanswered_alert_it_drops_as_unconfirmed():
         check(f"queue full ({answer}): the eviction line says '{word}'",
               f"{word} 'Switchboard: t0'" in out.getvalue())
     nr.clear()
+
+
+def _dated(ts):
+    """'HH:MM on Dow D Mon', written independently of notify_retry._when."""
+    lt = time.localtime(ts)
+    dow = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][lt.tm_wday]
+    mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+           "Dec"][lt.tm_mon - 1]
+    return f"{HHMM(ts)} on {dow} {lt.tm_mday} {mon}"
+
+
+def _next_local_midnight(ts):
+    lt = time.localtime(ts)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+
+
+@_pinned_tz
+def test_an_alert_from_an_earlier_day_is_named_with_its_date():
+    """The first alert of an episode is kept for as long as the episode runs.
+    Home Assistant refusing for a day while the cordless flaps named it 'at
+    19:00' on the next evening, reading as an hour ago (v0.130.5 fuzz pass)."""
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nid = "switchboard_cordless_health"
+    titles = ("Switchboard: cordless CRITICAL", "Switchboard: cordless OK")
+    t = T0
+    for i in range(50):                                   # every 30 min for 25 h
+        nr.send(ha, f"m{i}", titles[i % 2], nid, now=t)
+        nr.flush(ha, now=t + 120)
+        t += 1800
+    ha.accept = True
+    nr.send(ha, "Cordless recovered", "Switchboard: cordless OK", nid, now=t)
+    msg = ha.calls[-1]["message"]
+    check(f"day-old: the first alert carries its date ({msg!r})",
+          f"cordless CRITICAL at {_dated(T0)}" in msg)
+    check(f"day-old: same-day alerts keep the bare time ({msg!r})",
+          f"cordless OK at {HHMM(t - 1800)}." in msg and f"{HHMM(t - 1800)} on " not in msg)
+
+
+def test_a_dropped_alert_remembered_overnight_is_named_with_its_date():
+    """Every gap within LOST_KEEP, yet the first alert is a day old by the
+    time a card lands."""
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nid = "switchboard_cordless_health"
+    nr.send(ha, "a1", "Switchboard: cordless CRITICAL", nid, now=T0)
+    nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)               # dropped, remembered
+    t2 = T0 + nr.RETRY_FOR + 11 * 3600
+    nr.send(ha, "a2", "Switchboard: cordless OK", nid, now=t2)
+    nr.flush(ha, now=t2 + nr.RETRY_FOR + 1)
+    ha.accept = True
+    t3 = t2 + nr.RETRY_FOR + 11 * 3600
+    nr.send(ha, "a3", "Switchboard: cordless CRITICAL", nid, now=t3)
+    msg = ha.calls[-1]["message"]
+    check(f"overnight: the day-old alert carries its date ({msg!r})",
+          f"cordless CRITICAL at {_dated(T0)}" in msg)
+
+
+def test_a_time_just_before_midnight_is_dated_after_it():
+    nr.clear()
+    nid = "switchboard_cordless_health"
+    late = _next_local_midnight(T0) - 600                 # 23:50
+    after = late + 1200                                   # 00:10, the next day
+    ha = FakeHA(accept=False)
+    nr.send(ha, "a1", "Switchboard: cordless CRITICAL", nid, now=late)
+    ha.accept = True
+    nr.flush(ha, now=after)
+    msg = ha.calls[-1]["message"]
+    check(f"midnight: written-at carries the date across midnight ({msg!r})",
+          f"Sent late: written at {_dated(late)}," in msg)
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nr.send(ha, "a1", "Switchboard: cordless CRITICAL", nid, now=late - 3600)
+    ha.accept = True
+    nr.flush(ha, now=late)
+    check("same day: no date", f"written at {HHMM(late - 3600)}," in ha.calls[-1]["message"])
 
 
 if __name__ == "__main__":

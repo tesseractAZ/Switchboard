@@ -46,6 +46,10 @@ each cycle, posts what is kept, oldest first.
   never "not accepted" or "not delivered". Whether an alert may have been shown
   AT THE TIME depends on its FIRST post alone: a later refusal does not take
   down a card the first post created, so `unconfirmed` is set once, there.
+  Whether a card for the id may be in the drawer NOW is another question:
+  any post of it, or of an earlier alert of its id that it replaced, that got
+  no answer may have put one there (`unanswered`, see unanswered()). The
+  pollers save that with their alert latches, so a restart can close it.
 
 The client is passed in rather than imported, so the module works with
 anything that has `notify(message, title=, notification_id=) -> bool | None`.
@@ -75,9 +79,14 @@ MESSAGE_LIMIT = 500
 # Replaced alerts kept per id: the first (where the episode began) and the
 # newest few, with a count of the ones between.
 MISSED_KEEP = 4
-# How long a dropped alert is remembered for the next alert of its id. Bounded,
-# because the note gives only a time of day ("at 19:05"), not a date.
+# How long a dropped alert is remembered for the next alert of its id: an alert
+# dropped longer ago than this before the next one is old news. (An episode can
+# still span days while every gap is shorter, so a time from an earlier day
+# carries its date; see _when.)
 LOST_KEEP = 12 * 3600
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 _pending: dict[str, dict] = {}
 _lost: dict[str, dict] = {}
@@ -104,18 +113,33 @@ def _short_title(title: str) -> str:
     return t[len("Switchboard: "):] if t.startswith("Switchboard: ") else t
 
 
-def compose(item: dict, late: bool) -> str:
+def _when(ts: float, now: float | None) -> str:
+    """'19:05', or '19:05 on Mon 14 Dec' for a time on an earlier (or later)
+    calendar day than `now`, the time of the post: the first alert of an episode
+    is kept for as long as the episode runs, and a bare '19:05' from yesterday
+    reads as today. Names from fixed lists, so the locale cannot change them."""
+    hhmm = _hhmm(ts)
+    if now is None:
+        return hhmm
+    t, n = time.localtime(ts), time.localtime(now)
+    if (t.tm_year, t.tm_yday) == (n.tm_year, n.tm_yday):
+        return hhmm
+    return f"{hhmm} on {_DAYS[t.tm_wday]} {t.tm_mday} {_MONTHS[t.tm_mon - 1]}"
+
+
+def compose(item: dict, late: bool, now: float | None = None) -> str:
     """The text to post: the message itself, then a note saying it is late and
-    naming any alert it replaced that was never delivered."""
+    naming any alert it replaced that was never delivered. `now` is the wall
+    time of the post, against which a time from another day gets its date."""
     notes = []
     if late and item.get("unconfirmed"):
         # Every post so far went unanswered: the first may well have landed.
-        notes.append(f"Posted again: written at {_hhmm(item['raised'])}; Home "
+        notes.append(f"Posted again: written at {_when(item['raised'], now)}; Home "
                      "Assistant did not confirm the first post.")
     elif late:
         # "written at", not "raised at": the message may say "the phones are up
         # now", and that was true when it was written, not when it lands.
-        notes.append(f"Sent late: written at {_hhmm(item['raised'])}, while Home "
+        notes.append(f"Sent late: written at {_when(item['raised'], now)}, while Home "
                      "Assistant was not accepting notifications.")
     # A missed entry is (title, ts) or, for an alert whose first post went
     # unanswered, (title, ts, True): that one may have been shown at the time.
@@ -127,10 +151,10 @@ def compose(item: dict, late: bool) -> str:
     missed = item["missed"]
     unsure_omitted = item.get("omitted_unsure", 0)
     lost_omitted = item["omitted"] - unsure_omitted
-    lost = [f"{_short_title(m[0])} at {_hhmm(m[1])}" for m in missed if not m[2:]]
-    unsure = [f"{_short_title(m[0])} at {_hhmm(m[1])}" for m in missed if m[2:]]
+    lost = [f"{_short_title(m[0])} at {_when(m[1], now)}" for m in missed if not m[2:]]
+    unsure = [f"{_short_title(m[0])} at {_when(m[1], now)}" for m in missed if m[2:]]
     first_unsure = bool(missed and missed[0][2:])
-    span = (f"between {_hhmm(missed[0][1])} and {_hhmm(missed[1][1])}"
+    span = (f"between {_when(missed[0][1], now)} and {_when(missed[1][1], now)}"
             if len(missed) > 1 else "")
     for names, n, holds_first in ((lost, lost_omitted, not first_unsure),
                                   (unsure, unsure_omitted, first_unsure)):
@@ -161,23 +185,30 @@ def _remember_lost(key: str, item: dict, mono: float) -> None:
     _lost[key] = {"title": item["title"], "raised": item["raised"], "missed": item["missed"],
                   "omitted": item["omitted"], "omitted_unsure": item.get("omitted_unsure", 0),
                   "unconfirmed": item.get("unconfirmed", False),
+                  "unanswered": item.get("unanswered", False),
                   "until": mono + LOST_KEEP}
 
 
 def _take_prior(key: str, mono: float):
-    """The earlier undelivered alert for this id: still kept, or recently dropped."""
+    """(prior, unanswered): the earlier undelivered alert for this id, still
+    kept or recently dropped (None for neither), and whether it, or one
+    dropped longer ago than LOST_KEEP, had a post go unanswered. LOST_KEEP
+    bounds how long a note names a dropped alert, not whether its card may
+    still be in the drawer: nothing accepted has been posted under the id
+    since, or the drop would have been taken then."""
     prior = _pending.pop(key, None)
     lost = _lost.pop(key, None)
     if prior is None and lost is not None and lost["until"] >= mono:
         prior = lost
-    return prior
+    unanswered = bool((prior or lost or {}).get("unanswered"))
+    return prior, unanswered
 
 
-def _post(ha, item: dict, late: bool) -> bool | None:
+def _post(ha, item: dict, late: bool, wall: float | None = None) -> bool | None:
     """True: accepted. None: sent and not answered (it may have landed).
     False: refused, not sent, or the client raised."""
     try:
-        result = ha.notify(compose(item, late), title=item["title"],
+        result = ha.notify(compose(item, late, wall), title=item["title"],
                            notification_id=item["nid"])
     except Exception:  # noqa: BLE001 — a client error is a refusal, never a crash
         return False
@@ -185,15 +216,19 @@ def _post(ha, item: dict, late: bool) -> bool | None:
 
 
 def send(ha, message: str, title: str = "Switchboard", notification_id: str = "",
-         *, tag: str = "notify", now: float | None = None, episodic: bool = False) -> bool:
+         *, tag: str = "notify", now: float | None = None,
+         episodic: bool = False) -> bool | None:
     """Post a notification now; keep it for `flush()` if Home Assistant refuses.
 
     `episodic`: a one-off report under a fresh id each time (the mass-drop
     card), evicted first when the queue is full. Returns True only if Home
-    Assistant accepted it on this call."""
+    Assistant accepted it on this call; None when the post was sent and not
+    answered, so the card may exist (falsy, and kept as for a refusal: a caller
+    that saves whether an alert was shown records it as unconfirmed, v0.130.6);
+    False otherwise."""
     wall, mono = _clocks(now)
     key = notification_id or f"(no id) {title} {wall}"
-    prior = _take_prior(key, mono)
+    prior, prior_unanswered = _take_prior(key, mono)
     missed, omitted, omitted_unsure = [], 0, 0
     if prior is not None:
         entry = ((prior["title"], prior["raised"], True) if prior.get("unconfirmed")
@@ -209,10 +244,11 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     item = {"nid": notification_id, "message": message, "title": title,
             "raised": wall, "age_from": mono, "missed": missed, "omitted": omitted,
             "omitted_unsure": omitted_unsure, "episodic": episodic}
-    result = _post(ha, item, late=False)
+    result = _post(ha, item, late=False, wall=wall)
     if result:
         return True
     item["unconfirmed"] = result is None        # the first post decides; see the module doc
+    item["unanswered"] = result is None or prior_unanswered
     if len(_pending) >= MAX_PENDING:
         pool = [k for k in _pending if _pending[k]["episodic"]] or list(_pending)
         oldest = min(pool, key=lambda k: _pending[k]["age_from"])
@@ -229,7 +265,7 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     else:
         _log(tag, f"Home Assistant did not accept '{title}'; kept and retried each "
                   f"cycle until {RETRY_FOR // 60} min after it was raised")
-    return False
+    return None if item["unconfirmed"] else False
 
 
 def flush(ha, *, tag: str = "notify", now: float | None = None) -> int:
@@ -240,11 +276,13 @@ def flush(ha, *, tag: str = "notify", now: float | None = None) -> int:
     refused can be dropped there (if it is past its window), so nothing is
     dropped in a cycle where Home Assistant answers, and nothing is dropped
     before a retry of its own; the alerts behind it wait for later cycles."""
-    _wall, mono = _clocks(now)
+    wall, mono = _clocks(now)
     posted = 0
     for key in sorted(_pending, key=lambda k: _pending[k]["age_from"]):
         item = _pending[key]
-        result = _post(ha, item, late=True)
+        result = _post(ha, item, late=True, wall=wall)
+        if result is None:
+            item["unanswered"] = True
         if result:
             del _pending[key]
             posted += 1
@@ -276,6 +314,16 @@ def status(notification_id: str) -> str:
     if notification_id in _lost:
         return "dropped"
     return ""
+
+
+def unanswered(notification_id: str) -> bool:
+    """Whether the alert kept or dropped for an id has had a post sent and not
+    answered: its card, or an earlier one of its id that it replaced, may be
+    in the drawer. False for an id with nothing kept or dropped. A poller asks
+    this while its alert card is kept, so its latch can say the card may have
+    been shown though no post of it was accepted (v0.130.6)."""
+    rec = _pending.get(notification_id) or _lost.get(notification_id)
+    return bool(rec and rec.get("unanswered"))
 
 
 def clear() -> None:

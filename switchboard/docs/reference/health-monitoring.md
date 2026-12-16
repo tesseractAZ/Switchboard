@@ -55,7 +55,8 @@ still undelivered is what lands, never the stale "critical" after it. The
 replacing message names the alerts that were never shown: the first, how many
 came between, and the latest three, each with its time. An alert that was
 dropped is still named by the next alert for the same device or line, for 12
-hours (the note gives a time of day, not a date). At most 20 alerts are kept;
+hours. A time from an earlier day than the post carries its date (`at 19:00 on
+Mon 14 Dec`), since an episode can run for longer than a day. At most 20 alerts are kept;
 past that, one-off "phones dropped" cards are dropped first, so they
 cannot push out the current state of a device or line. The queue is held in
 memory; an add-on restart starts it empty.
@@ -170,9 +171,20 @@ Since v0.119.0:
   raised on (the kernel's boot id, since v0.119.1). An add-on restart during an
   outage no longer raises a shown "phones unreachable" (and its push) a second
   time, and the recovery still comes. A card Home Assistant refused counts as
-  shown once its retry posts it. One that was not shown (raised while
-  `link_health_alerts` was off, or refused by Home Assistant and lost with the
-  restart before its retry) is raised once the restarted monitor has two
+  shown once its retry posts it. Since 0.130.6, one that was not shown may
+  still have reached the reader on a channel: a post on it got no answer (the
+  card, a retry of the card, or the push), or, for the card, an earlier outage
+  card that was shown or may have been is still in the drawer (one shown before
+  a restart counts, since the latch does not record which channel showed it).
+  The latch lists those channels as unconfirmed, and keeps listing them when
+  the alert raised again after a restart is not shown (refused, unanswered, or
+  not sent because alerts are off). The restarted monitor raises the alert
+  again, card and push, if the outage is still on. If the phones are back, it
+  closes the alert with a recovery on those channels alone, and the card adds
+  that the latest outage alert was not confirmed as shown. One that was not
+  shown on any channel that could hold it (raised while `link_health_alerts`
+  was off, or refused on every post and lost with the restart before its retry,
+  with no earlier card out) is raised once the restarted monitor has two
   settled outage samples. A latch restored at start-up is cleared by two
   settled clear samples of the restarted monitor, never by warm-up ones, and
   the first of those comes one interval after its warm-up. A restart between
@@ -478,8 +490,9 @@ card was shown (accepted by Home Assistant, or posted later by its retry). It
 used to be kept in memory only, so a device that recovered while the add-on
 restarted got no recovery notice, and its card stayed. A restored alert is
 cleared by the first reading that would have cleared it before the restart,
-and the recovery replaces the card. The same condition, or a milder one, raises
-no second card; a worsening alerts as before. The cordless's holds above work
+and the recovery replaces the card. For an alert whose card was shown, the
+same condition, or a milder one, raises no second card; a worsening alerts as
+before. The cordless's holds above work
 from the restored reasons, and a restored poor-call alert whose call ages out
 is still titled "alert lapsed". The startup grace is unchanged. With the device
 already back at the restart, at the default cadences, a restored gateway alert
@@ -488,11 +501,19 @@ restored cordless registration alert on the first read of the first
 link-health sample taken after the start: 0 to 360 s after the start, by that
 sample's phase (both measured over 300 phases). Not restored: an alert raised
 before a host reboot (Home Assistant keeps notifications in memory, so the
-reboot cleared its card), one that was not shown (raised while
-`device_health_alerts` was off, refused and lost with the restart before its
-retry, or given up on by the retry), or one raised more than 7 days earlier.
-The restarted monitor raises such a condition again if it persists, as for a
-device down at the start, and posts no recovery for a card that is not there.
+reboot cleared its card), one of which no card can be in the drawer (raised
+while `device_health_alerts` was off, or refused on every post and lost with
+the restart before its retry or given up on by it, with no earlier alert card
+of the device out), or one raised more than 7 days earlier. The restarted
+monitor raises such a condition again if it persists, as for a device down at
+the start, and posts no recovery for a card that is not there. Since 0.130.6,
+an alert whose card was not shown, but which may have a card in the drawer, is
+restored as unconfirmed: a post of it got no answer, or an earlier alert card
+of the device that was shown or may have been is still there (a worsening
+refused over a card that landed, or an alert restored unconfirmed and raised
+again, refused or with alerts off). Its condition, or a milder one, is raised
+again, because its own card may never have landed, and a recovery closes it,
+adding that the latest alert was not confirmed as shown.
 Where the boot id cannot be read, a host reboot cannot be told from an add-on
 restart, and a shown alert is restored. No count is kept, so an alert raised
 after a restart needs its two cycles or two samples afresh. A Home Assistant
