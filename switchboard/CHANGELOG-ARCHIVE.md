@@ -3,6 +3,20 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.119.4
+
+**The dashboard no longer shows the trunk provider's server.**
+
+- The header and the Trunk position typed the host set in
+  `trunk.provider_host`, and `/api/status` sent it to the browser, where the
+  developer tools could read it whatever the page drew. A provider's host is
+  usually a regional point of presence, so it can say roughly where the house
+  is. The status now carries only whether the trunk is on and its
+  registration; the header reads `trunk: on` and the Trunk position `on`,
+  beside the registration as before.
+- The operator console showed only the registration and is unchanged. The
+  add-on's Log tab still names the host on a trunk registration retry.
+
 ## 0.119.3
 
 **The readable Asterisk log no longer names the trunk provider's server.**

@@ -1574,6 +1574,29 @@ def unread_gateway_ports(attrs: dict, gw_exts: list, down: list) -> list:
     return [str(e) for e in gw_exts if str(e) in pending and str(e) not in shown]
 
 
+def gateway_unread(attrs: dict, gw_exts: list, down: list,
+                   settled: bool = True) -> list:
+    """The gateway ports not yet checked by Asterisk when they leave the sample
+    blind, else []. Such a port counts as up only in steady state, where it is
+    a phone that has just registered again, which is a sign of life: `settled`
+    (this poller past its start-up grace, and no gateway alert out) and beside
+    a port that answers. Otherwise the sample cannot tell what the unchecked
+    ports are: every port down or unchecked; just after a restart, when the
+    contacts are the ones saved before it; or with an alert out, which may rest
+    on exactly those ports.
+
+    Through v0.130.3 the rule was "counting them down would make the level
+    critical". Inside the grace all ports down is only 'degraded', so the first
+    sample after an add-on restart (every port unchecked) was published 'ok, 8
+    of 8 up'; and with a 'degraded' alert out, its dead ports unchecked and the
+    others answering, the sample read 'ok' and sent a recovery, then the same
+    alert again (v0.130.4 review)."""
+    pending = unread_gateway_ports(attrs, gw_exts, down)
+    covered = {str(e) for e in down} | set(pending)
+    answering = any(str(e) not in covered for e in gw_exts)
+    return [] if settled and answering else pending
+
+
 # rtpmon's fleet-outage threshold (rtpmon/poller.py OUTAGE_MIN_PORTS and
 # outage_threshold): half the phones that have ever registered, rounded up, and
 # never fewer than this. test_devhealth holds fleet_outage_in to rtpmon's
@@ -2332,19 +2355,19 @@ def run() -> None:
                                             runs["fleet"], rollup_interval)
                 level, reasons = classify_gateway(down, gw_exts, uptime,
                                                   cordless_dropped_too=together)
-                # ★ A PORT ASTERISK HAS NOT CHECKED YET IS NO READING (v0.130.3).
-                # rtpmon counts it with the reachable ones (pending_exts), so it
-                # is in neither down list, and after an Asterisk restart every
-                # port is: a gateway already down read "8 of 8 up" for that
-                # sample, sent its recovery, and went critical again. When the
-                # pending ports are all that stands between this sample and a
-                # critical one, it is treated as a blind one; otherwise (one
-                # port registering afresh on a working gateway, which is
-                # itself a sign of life) it is judged as usual.
-                pending_ports = unread_gateway_ports(rollup, gw_exts, down)
-                if pending_ports and classify_gateway(
-                        list(down) + pending_ports, gw_exts, uptime,
-                        cordless_dropped_too=together)[0] == "critical":
+                # ★ A PORT ASTERISK HAS NOT CHECKED YET IS NO READING (v0.130.3,
+                # v0.130.4). rtpmon counts it with the reachable ones
+                # (pending_exts), so it is in neither down list, and after a
+                # restart every port is. After an Asterisk restart a gateway
+                # already down read "8 of 8 up" for that sample, sent its
+                # recovery, and went critical again; after an add-on restart,
+                # inside the grace, it was published "8 of 8 up" with no alert
+                # either way. Such a port counts as up only in steady state
+                # (gateway_unread); otherwise the sample is a blind one.
+                settled = (uptime >= GATEWAY_STARTUP_GRACE_S
+                           and gst.get("alerted") not in ALERT_LEVELS)
+                pending_ports = gateway_unread(rollup, gw_exts, down, settled)
+                if pending_ports:
                     unread = (f"gateway port(s) {', '.join(pending_ports)} not yet "
                               f"checked by Asterisk — gateway health cannot be derived")
                 else:

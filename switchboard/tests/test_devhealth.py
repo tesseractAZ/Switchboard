@@ -5095,17 +5095,155 @@ def test_one_unchecked_port_on_a_dead_gateway_keeps_it_critical() -> None:
 
 
 def test_one_port_registering_afresh_on_a_working_gateway_is_judged() -> None:
-    """A port that has just registered again is pending for a sample; with the
-    other seven answering, the gateway is judged as usual, not blind."""
-    def at(_cycle, clk):
+    """A port that has just registered again is pending for a sample; past the
+    start-up grace, with no alert out and the other seven answering, the
+    gateway is judged as usual, not blind."""
+    def at(cycle, clk):
         return {"measured_at": _iso(max(clk.time() - 5, clk.start_wall)),
                 "poll_interval_s": 300, "expected": 9, "never_registered_exts": [],
-                "offline_exts": [], "unreachable_exts": [], "pending_exts": [str(_GW[0])]}
+                "offline_exts": [], "unreachable_exts": [],
+                "pending_exts": [str(_GW[0])] if cycle >= 2 else []}
     sets, notes = _drive_loop(at, cycles=6, interval=200)
     states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
     check("one port registering afresh: ok every cycle", states == ["ok"] * 6)
     check("one port registering afresh: no gateway notification",
           not [t for t, _m in notes if "gateway" in t])
+
+
+def _restart_rollup(after_down: bool):
+    """The rollups an add-on restart produces, one per devhealth read (every
+    120 s, so devhealth starts inside its own 360 s grace): the first lists
+    every phone as not yet checked by Asterisk with nothing down, as rtpmon's
+    restart sample does; the later ones have the gateway's ports up, or all
+    down when `after_down`."""
+    def at(cycle, clk):
+        base = {"measured_at": _iso(max(clk.time() - 5, clk.start_wall)),
+                "poll_interval_s": 300, "expected": 9,
+                "never_registered_exts": [], "offline_exts": []}
+        if cycle == 0:
+            return dict(base, unreachable_exts=[],
+                        pending_exts=[str(e) for e in _GW] + ["19"])
+        down = list(_GW) if after_down else []
+        return dict(base, unreachable_exts=down, pending_exts=[])
+    return at
+
+
+def test_a_restart_reads_unknown_until_asterisk_checks_the_ports() -> None:
+    """★ The 2026-12-13 log check. On an add-on restart devhealth is inside its
+    start-up grace, where all ports down is only 'degraded'; the v0.130.3 rule
+    ("the unchecked ports would make it critical") could not fire there, so the
+    restart sample was published as 'ok, 8 of 8 up' from ports nobody had
+    checked (live: 04:02:50Z, ports checked at 04:02:52)."""
+    sets, notes = _drive_loop(_restart_rollup(after_down=False), cycles=5, interval=120)
+    gw = [(st, a) for e, st, a in sets if e == "sensor.switchboard_gateway_health"]
+    check("restart: the first reading is unknown, then ok",
+          [st for st, _a in gw] == ["unknown", "ok", "ok", "ok", "ok"])
+    check("restart: the unknown says the ports are not checked yet",
+          any("not yet checked by Asterisk" in r for r in gw[0][1].get("reasons") or []))
+    check("restart: no gateway notification", not [t for t, _m in notes if "gateway" in t])
+
+
+def test_a_restart_into_a_dead_gateway_never_reads_ok() -> None:
+    """The case the gap would have hidden: the gateway is already down when the
+    add-on restarts. Nothing reads 'ok' at any point, and the alert waits for
+    the grace and two samples, as before."""
+    sets, notes = _drive_loop(_restart_rollup(after_down=True), cycles=8, interval=120)
+    states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
+    check("restart into a dead gateway: never ok", "ok" not in states)
+    check("restart into a dead gateway: unknown, then degraded in the grace, then critical",
+          states[0] == "unknown" and states[1] == "degraded" and states[-1] == "critical")
+    gw = [t for t, _m in notes if "gateway" in t]
+    check("restart into a dead gateway: one CRITICAL, no recovery",
+          gw == ["Switchboard: gxw gateway CRITICAL"])
+
+
+def _sampled(shape):
+    """Rollups read every 120 s against an rtpmon sample every 300 s;
+    `shape(k)` gives sample k's (unreachable, pending) gateway ports."""
+    def at(_cycle, clk):
+        k = int((clk.time() - clk.start_wall) // 300)
+        down, pending = shape(k)
+        return {"measured_at": _iso(clk.start_wall + k * 300 + 5),
+                "poll_interval_s": 300, "expected": 9, "never_registered_exts": [],
+                "offline_exts": [], "unreachable_exts": list(down),
+                "pending_exts": list(pending)}
+    return at
+
+
+def test_a_mixed_sample_just_after_a_restart_is_no_reading() -> None:
+    """Right after an add-on restart the contacts are the ones saved before it:
+    an unchecked port beside ports that answer may be dead. The first reading
+    is unknown, not 'ok, 8 of 8 up'."""
+    def at(cycle, clk):
+        return {"measured_at": _iso(max(clk.time() - 5, clk.start_wall)),
+                "poll_interval_s": 300, "expected": 9, "never_registered_exts": [],
+                "offline_exts": [], "unreachable_exts": [],
+                "pending_exts": [str(_GW[0]), str(_GW[1])] if cycle == 0 else []}
+    sets, notes = _drive_loop(at, cycles=4, interval=120)
+    states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
+    check("mixed restart sample: unknown, then ok", states == ["unknown", "ok", "ok", "ok"])
+    check("mixed restart sample: no gateway notification",
+          not [t for t, _m in notes if "gateway" in t])
+
+
+def test_an_alert_on_unchecked_ports_is_not_recovered_by_them() -> None:
+    """★ The v0.130.4 review. Ports 11-15 down raise DEGRADED; then a sample has
+    them unchecked and 16-18 answering, as after an Asterisk restart where the
+    working ports qualify first. Counted up, it read 'ok', sent a recovery, and
+    raised the same alert again two samples later."""
+    gw5 = [str(e) for e in _GW[:5]]
+    def shape(k):
+        if k in (2, 3) or k >= 5:
+            return gw5, []
+        if k == 4:
+            return [], gw5
+        return [], []
+    tl = []
+    sets, _notes = _drive_loop(_sampled(shape), cycles=18, interval=120, timeline=tl)
+    gw = [t for _c, t, _m in tl if "gateway" in t]
+    check("alert on unchecked ports: one alert, no recovery",
+          len(gw) == 1 and "OK" not in gw[0])
+    states = [st for e, st, _a in sets if e == "sensor.switchboard_gateway_health"]
+    check("alert on unchecked ports: that sample reads unknown, never ok after the alert",
+          "unknown" in states and "ok" not in states[states.index("degraded", 3):])
+
+
+def test_a_gateway_that_comes_back_recovers_once_checked() -> None:
+    """While a CRITICAL is out, a GXW that comes back registers every port
+    afresh: that sample is no reading, and the recovery goes out on the next
+    one, once Asterisk has checked them."""
+    gw = [str(e) for e in _GW]
+    def shape(k):
+        if k < 4:
+            return gw, []
+        if k == 4:
+            return [], gw
+        return [], []
+    tl = []
+    sets, _notes = _drive_loop(_sampled(shape), cycles=16, interval=120, timeline=tl)
+    seq = [(c, t) for c, t, _m in tl if "gateway" in t]
+    check("comes back: CRITICAL, then one OK",
+          [t for _c, t in seq] == ["Switchboard: gxw gateway CRITICAL", "Switchboard: gxw gateway OK"])
+    check("comes back: the OK waits for the checked sample (k=5, from 1500 s)",
+          seq[-1][0] * 120 >= 1500)
+
+
+def test_gateway_unread() -> None:
+    gw = ["11", "12", "13"]
+    check("unread: just after a restart, an unchecked port beside answering ones",
+          dh.gateway_unread({"pending_exts": ["11"]}, gw, [], settled=False) == ["11"])
+    check("unread: not settled, nothing unchecked",
+          dh.gateway_unread({}, gw, [], settled=False) == [])
+    check("unread: every port unchecked", dh.gateway_unread(
+        {"pending_exts": gw}, gw, []) == gw)
+    check("unread: the rest down", dh.gateway_unread(
+        {"pending_exts": ["11"]}, gw, ["12", "13"]) == ["11"])
+    check("unread: one port answering is judged", dh.gateway_unread(
+        {"pending_exts": ["11", "12"]}, gw, []) == [])
+    check("unread: nothing unchecked", dh.gateway_unread({}, gw, gw) == [])
+    check("unread: no gateway ports", dh.gateway_unread({"pending_exts": ["19"]}, [], []) == [])
+    check("unread: numbers as ints too", dh.gateway_unread(
+        {"pending_exts": [11, 12]}, [11, 12, 13], [13]) == ["11", "12"])
 
 
 def test_unread_gateway_ports() -> None:

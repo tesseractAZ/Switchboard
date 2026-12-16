@@ -102,12 +102,13 @@ with the reachable phones so it is not reported down, the rollup lists it in
 `pending_exts`, and a sample that holds one says nothing about what came before
 an outage, so an outage that follows it gets the gateway wording. The
 device-health poller reads such a phone as no reading too: for the down runs it
-times, and for the gateway's level when the unchecked ports could be hiding a
-gateway that is down, in which case the gateway reads `unknown` for that
-sample. The published
-`poll_interval_s` stays at the steady interval throughout. The last fast check is always followed by a full-length sleep, and a
-15 s figure would make every staleness check call the sensors stale after every
-restart.
+times, and for the gateway's level, where an unchecked port counts as up only in
+steady state (past the poller's 360 s startup grace, with no gateway alert out,
+and beside a port that answers). Any other sample with one reads `unknown`,
+usually the poller's first reading after an add-on restart. The published
+`poll_interval_s` stays at the steady interval throughout. The last fast check
+is always followed by a full-length sleep, and a 15 s figure would make every
+staleness check call the sensors stale after every restart.
 
 It raises **one** notification on a mass outage — at least half the fleet *and* at
 least 3 phones unreachable for 2 consecutive cycles — so a shared-gateway failure
@@ -380,7 +381,8 @@ a fresh sample clears it. The sensor is published every cycle either way.
 
 No reading inside the 360 s startup grace counts toward the alert. An all-down
 reading there is published as `degraded` ("normal while the GXW
-re-registers"), and is no longer raised as a card. A gateway already down,
+re-registers"), and is no longer raised as a card; one with any port not yet
+checked by Asterisk is published as `unknown` (v0.130.4). A gateway already down,
 wholly or partly, when the monitor starts therefore alerts on two samples read
 after the grace: at the default cadences, 480 to 720 s after the start, where
 the CRITICAL came at 480 s. The fleet-outage alert above, and its push, do not
