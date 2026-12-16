@@ -38,6 +38,27 @@ def check(name: str, cond: bool) -> None:
     assert cond, name
 
 
+def _read_request(conn) -> None:
+    """Read one whole request: http.client sends the headers and the body in two
+    send() calls, and a server that misbehaves after reading only the headers
+    makes the client's body send fail, which is a request that never fully left
+    (URLError, moved on to the next address). Seen under load on 'reset'."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    m = re.search(rb"(?i)\r\ncontent-length:\s*(\d+)", head)
+    need = int(m.group(1)) if m else 0
+    while len(body) < need:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        body += chunk
+
+
 class _Server:
     """A TCP server on 127.0.0.1 that counts requests and answers each one as
     `mode` says: 'silent' (never), 'close' (hangs up after reading), 'ok' (200),
@@ -58,7 +79,7 @@ class _Server:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            conn.recv(65536)
+            _read_request(conn)
             self.hits += 1
             if self.mode == "ok":
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")

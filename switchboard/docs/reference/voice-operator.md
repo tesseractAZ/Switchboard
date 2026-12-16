@@ -273,7 +273,7 @@ A turn that worked looks like this (wrapped for print):
 
 `no_reply: true` marks a turn sent to Home Assistant that got no answer within
 15 seconds (since 0.130.5): the command may still have been carried out. A turn
-on which Home Assistant could not be reached has no `no_reply`; both have a null
+on which Home Assistant could not be reached has no `no_reply`; neither has a
 `response_type`.
 
 `rec_end` says how the recording finished — `timeout` (the caller stopped

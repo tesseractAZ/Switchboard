@@ -33,9 +33,10 @@ unreachable, and the add-on does not send it again.**
   no address cached yet, the same request was sent again to the second
   address, so a slow scene or light could be switched twice. Only a request
   that never left (a failed connection or name lookup) moves on now.
-  Notifications are still kept and posted again later when Home Assistant does
-  not accept them, or does not answer (logged, and re-posted, as not
-  confirmed); each has a fixed id, so the second post replaces the first. An
+  Device-health, link-health and wake-up alerts are still kept and posted
+  again later when Home Assistant does not accept them, or does not answer
+  (logged, and re-posted, as not confirmed); each has a fixed id, so the
+  second post replaces the first. An
   unanswered outage push is logged as sent, not as not delivered.
 - A read that gets no answer is treated as no data, as before. A phone feature
   that has had no answer from Home Assistant yet then stops asking it for 20

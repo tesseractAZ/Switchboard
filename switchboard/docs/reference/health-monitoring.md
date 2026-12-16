@@ -40,12 +40,14 @@ poll interval. The late post says it is late and gives the time it was
 written; anything it says about the present (for example "the phones are up
 now") describes that time.
 
-An alert that was sent and got no answer within 5 seconds may have been
-created, so it is kept and posted again the same way, and the second post
+An alert whose first post was sent and got no answer within 5 seconds may have
+been created, so it is kept and posted again the same way, and the second post
 replaces the first. Since 0.130.5 its log line says Home Assistant `did not
 confirm` it (not `did not accept`), its second post says `Posted again` (not
-`Sent late`), and an alert that replaces it names it as `Not confirmed at the
-time`, not as never shown.
+`Sent late`), and an alert that replaces it names it under `Not confirmed at
+the time`, not as never shown. The first post alone decides this: a later
+refusal does not take down a card the first post created. A give-up line says
+`still not confirmed` or `still not accepted` after the last retry's outcome.
 
 Kept alerts follow Home Assistant's own rule for a shared `notification_id`: a
 newer one replaces an older one, so a "recovered" sent while the "critical" is

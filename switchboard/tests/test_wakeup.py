@@ -953,6 +953,53 @@ def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
 # it, so "Six thirty. Six thirty a.m." took the second "six" as the six of
 # thirty-six and set 06:36; whatever followed was dropped, so "Seven thirty, no,
 # six thirty a.m." set 07:30.
+
+def test_a_missed_wakeup_card_gives_up_in_the_words_of_its_last_attempt() -> None:
+    """notify() returns None for a post sent and not answered (v0.130.5): the
+    card may exist, so the give-up line says 'not confirmed', not 'not accepted'."""
+    import sys as _sys
+
+    class _Pre:
+        @staticmethod
+        def due(now): return ([], [])
+        @staticmethod
+        def get_endpoints(): return []
+        @staticmethod
+        def notify(*a, **k): return True
+    pre_saved = {k: _sys.modules.get(k) for k in ("store", "ami", "ha_client")}
+    for k in ("store", "ami", "ha_client"):
+        _sys.modules[k] = _Pre
+    try:
+        sched = SourceFileLoader(
+            "sw_scheduler_missed_words",
+            str(Path(__file__).resolve().parents[1] / "rootfs" / "usr" / "share"
+                / "switchboard" / "wakeup" / "scheduler.py")).load_module()
+    finally:
+        for k, v in pre_saved.items():
+            if v is None:
+                _sys.modules.pop(k, None)
+            else:
+                _sys.modules[k] = v
+    for answer, word in ((None, "still not confirmed"), (False, "still not accepted")):
+        lines, calls = [], []
+
+        class _HA:
+            @staticmethod
+            def notify(message, title="", notification_id="", _a=answer):
+                calls.append(notification_id)
+                return _a
+
+        sched.ha_client, sched.log = _HA, lines.append
+        sched._pending_missed.clear()
+        sched._pending_missed["14"] = {"since": 1000.0, "message": "m"}
+        sched._flush_missed_notifications(1010.0)
+        check(f"{answer}: kept after its post", "14" in sched._pending_missed and len(calls) == 1)
+        sched._flush_missed_notifications(1000.0 + sched.NOTIFY_RETRY_FOR + 1)
+        check(f"{answer}: given up past its window", not sched._pending_missed)
+        check(f"{answer}: the give-up line says '{word}' ({lines})",
+              len(lines) == 1 and word in lines[0])
+
+
 # --------------------------------------------------------------------------- #
 _HOUR_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
                "ten", "eleven", "twelve"]

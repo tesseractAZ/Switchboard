@@ -1225,8 +1225,9 @@ def push_ha(rec: dict) -> str:
       skipped  the leg does not drive the sensor (not the dialplan source, a
                playback leg, or no MES to report)
       posted   Home Assistant accepted the state
-      failed   set_state() refused or raised, ha_client would not load, or
-               the push faulted anywhere else
+      failed   set_state() refused or raised, got no answer (None, v0.130.5:
+               it may still have landed), ha_client would not load, or the
+               push faulted anywhere else
 
     WHICH legs drive the sensor is unchanged; only the result is kept.
     """
@@ -1285,7 +1286,9 @@ def post_alert(rec: dict) -> str:
       skipped   the leg called for no alert
       disabled  it did, and `call_quality_alerts` is off
       posted    Home Assistant accepted the card
-      failed    the post was refused or raised, or ha_client would not load
+      failed    the post was refused or raised, got no answer (None, v0.130.5:
+                the card may still have been created), or ha_client would not
+                load. Not retried: see notify_retry for the alerts that are.
 
     WHEN a card is sent is unchanged; only the result is kept.
 

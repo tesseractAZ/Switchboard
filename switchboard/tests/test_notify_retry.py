@@ -665,9 +665,11 @@ def test_a_recovery_names_an_unanswered_alert_as_not_confirmed():
     check("recovery: ...and never as not delivered", "Not delivered" not in last)
 
 
-def test_a_refusal_after_no_answer_makes_it_an_ordinary_undelivered_alert():
-    """`unconfirmed` holds only while EVERY post of the alert went unanswered:
-    once Home Assistant refuses a retry, the earlier post is not on the card."""
+def test_the_first_post_decides_whether_an_alert_may_have_been_shown():
+    """A refused retry does not take down a card the first post created, so an
+    alert whose first post went unanswered stays 'not confirmed' (round 4 of the
+    v0.130.5 review); one whose first post was refused stays 'not delivered'.
+    The give-up line words the last retry's own outcome."""
     import io
     nr.clear()
     ha = FakeHA(accept=None)
@@ -681,14 +683,25 @@ def test_a_refusal_after_no_answer_makes_it_an_ordinary_undelivered_alert():
         nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)          # refused past its window: dropped
     finally:
         sys.stdout = real
-    check("mixed: the give-up line says not accepted",
+    check("no answer, then refused: the give-up line says not accepted",
           "still not accepted" in out.getvalue() and nr.pending() == [])
     ha.accept = True
     nr.send(ha, "Cordless recovered", "Switchboard: cordless OK", nid, now=T0 + nr.RETRY_FOR + 60)
     last = ha.calls[-1]["message"]
-    check("mixed: the dropped alert is named as not delivered",
-          "Not delivered at the time: cordless CRITICAL at " + HHMM(T0) in last
-          and "Not confirmed" not in last)
+    check("no answer, then refused: still named as not confirmed (the first post may have landed)",
+          "Not confirmed at the time: cordless CRITICAL at " + HHMM(T0) in last
+          and "Not delivered" not in last)
+
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nr.send(ha, "Cordless critical: unreachable", "Switchboard: cordless CRITICAL", nid, now=T0)
+    ha.accept = None
+    nr.flush(ha, now=T0 + 120)
+    ha.accept = True
+    nr.flush(ha, now=T0 + 240)
+    check("refused, then no answer: the late post says Sent late, not Posted again",
+          "Sent late: written at " + HHMM(T0) in ha.calls[-1]["message"]
+          and "Posted again" not in ha.calls[-1]["message"])
 
     nr.clear()
     ha = FakeHA(accept=None)
@@ -705,6 +718,69 @@ def test_a_refusal_after_no_answer_makes_it_an_ordinary_undelivered_alert():
     nr.send(ha, "Cordless recovered", "Switchboard: cordless OK", nid, now=T0 + nr.RETRY_FOR + 60)
     check("unanswered throughout: the recovery names it as not confirmed",
           "Not confirmed at the time: cordless CRITICAL at " + HHMM(T0) in ha.calls[-1]["message"])
+
+
+def test_the_omitted_count_is_split_by_kind_and_placed_where_its_run_falls():
+    """MISSED_KEEP keeps the first missed alert and the latest ones; the run cut
+    from between them can hold both kinds (round 4 of the v0.130.5 review)."""
+    nid = "switchboard_cordless_health"
+
+    def episode(answers):
+        nr.clear()
+        ha = FakeHA()
+        for i, ans in enumerate(answers):
+            ha.accept = ans
+            nr.send(ha, f"A{i + 1}", f"Switchboard: A{i + 1}", nid, now=T0 + 600 * i)
+        ha.accept = True
+        nr.send(ha, "Recovered", "Switchboard: OK", nid, now=T0 + 600 * len(answers))
+        return ha.calls[-1]["message"]
+
+    at = lambda i: f"A{i} at {HHMM(T0 + 600 * (i - 1))}"  # noqa: E731
+    hm = lambda i: HHMM(T0 + 600 * (i - 1))  # noqa: E731
+    keep = nr.MISSED_KEEP
+    # A1 refused, then every later one unanswered.
+    n = keep + 3
+    msg = episode([False] + [None] * (n - 1))
+    tail = [at(i) for i in range(n - keep + 2, n + 1)]
+    check(f"refused first: only A1 is not delivered ({msg!r})",
+          f"Not delivered at the time: {at(1)}." in msg)
+    check(f"refused first: the cut run counts as not confirmed, with the span it fell in ({msg!r})",
+          f"Not confirmed at the time: {n - keep} between {hm(1)} and {hm(n - keep + 2)}, "
+          + ", ".join(tail) + "." in msg)
+    # A1 unanswered, then every later one refused.
+    msg = episode([None] + [False] * (n - 1))
+    check(f"unanswered first: A1, then the cut run, is not confirmed ({msg!r})",
+          f"Not confirmed at the time: {at(1)}." in msg)
+    check(f"unanswered first: the cut run counts as not delivered, with the span it fell in ({msg!r})",
+          f"Not delivered at the time: {n - keep} between {hm(1)} and {hm(n - keep + 2)}, "
+          + ", ".join(tail) + "." in msg)
+    # Every one refused: as before this release.
+    msg = episode([False] * n)
+    check(f"all refused: unchanged ({msg!r})",
+          f"Not delivered at the time: {at(1)}, {n - keep} more, " + ", ".join(tail) + "." in msg
+          and "Not confirmed" not in msg)
+    # A kind that only the cut run holds: the count alone, with its span.
+    msg = episode([False, None] + [False] * (keep - 1))
+    check(f"cut run only: never a bare 'N more' with nothing named ({msg!r})",
+          f"Not confirmed at the time: 1 between {hm(1)} and {hm(3)}." in msg
+          and "1 more" not in msg)
+
+
+def test_a_full_queue_names_an_unanswered_alert_it_drops_as_unconfirmed():
+    import io
+    for answer, word in ((None, "dropping the oldest unconfirmed"), (False, "dropping the oldest undelivered")):
+        nr.clear()
+        ha = FakeHA(accept=answer)
+        out, real = io.StringIO(), sys.stdout
+        try:
+            sys.stdout = out
+            for i in range(nr.MAX_PENDING + 1):
+                nr.send(ha, f"m{i}", f"Switchboard: t{i}", f"id_{i}", now=T0 + i)
+        finally:
+            sys.stdout = real
+        check(f"queue full ({answer}): the eviction line says '{word}'",
+              f"{word} 'Switchboard: t0'" in out.getvalue())
+    nr.clear()
 
 
 if __name__ == "__main__":
