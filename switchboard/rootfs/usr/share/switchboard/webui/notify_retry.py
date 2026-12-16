@@ -40,8 +40,14 @@ each cycle, posts what is kept, oldest first.
 - The queue lives in memory: an add-on restart starts it empty, as the
   scheduler's does.
 
+- A post that was sent and got no answer (notify() returned None, v0.130.5)
+  may have landed. It is kept and posted again like a refusal (the second post
+  replaces the first, by id), but the log and the text say "not confirmed",
+  never "not accepted" or "not delivered", for as long as every post of it went
+  unanswered.
+
 The client is passed in rather than imported, so the module works with
-anything that has `notify(message, title=, notification_id=) -> bool`.
+anything that has `notify(message, title=, notification_id=) -> bool | None`.
 """
 from __future__ import annotations
 
@@ -101,17 +107,26 @@ def compose(item: dict, late: bool) -> str:
     """The text to post: the message itself, then a note saying it is late and
     naming any alert it replaced that was never delivered."""
     notes = []
-    if late:
+    if late and item.get("unconfirmed"):
+        # Every post so far went unanswered: the first may well have landed.
+        notes.append(f"Posted again: written at {_hhmm(item['raised'])}; Home "
+                     "Assistant did not confirm the first post.")
+    elif late:
         # "written at", not "raised at": the message may say "the phones are up
         # now", and that was true when it was written, not when it lands.
         notes.append(f"Sent late: written at {_hhmm(item['raised'])}, while Home "
                      "Assistant was not accepting notifications.")
+    # A missed entry is (title, ts) or, for an alert whose every post went
+    # unanswered, (title, ts, True): that one may have been shown at the time.
     missed, omitted = item["missed"], item["omitted"]
-    if missed:
-        named = [f"{_short_title(t)} at {_hhmm(ts)}" for t, ts in missed]
-        if omitted:
-            named.insert(1, f"{omitted} more")
-        notes.append(f"Not delivered at the time: {', '.join(named)}.")
+    lost = [f"{_short_title(m[0])} at {_hhmm(m[1])}" for m in missed if not m[2:]]
+    unsure = [f"{_short_title(m[0])} at {_hhmm(m[1])}" for m in missed if m[2:]]
+    if omitted:
+        (lost or unsure).insert(1, f"{omitted} more")
+    if lost:
+        notes.append(f"Not delivered at the time: {', '.join(lost)}.")
+    if unsure:
+        notes.append(f"Not confirmed at the time: {', '.join(unsure)}.")
     text = str(item["message"])
     if not notes:
         return text[:MESSAGE_LIMIT]
@@ -129,7 +144,8 @@ def _remember_lost(key: str, item: dict, mono: float) -> None:
     if len(_lost) >= MAX_PENDING and key not in _lost:
         del _lost[min(_lost, key=lambda k: _lost[k]["until"])]
     _lost[key] = {"title": item["title"], "raised": item["raised"], "missed": item["missed"],
-                  "omitted": item["omitted"], "until": mono + LOST_KEEP}
+                  "omitted": item["omitted"], "unconfirmed": item.get("unconfirmed", False),
+                  "until": mono + LOST_KEEP}
 
 
 def _take_prior(key: str, mono: float):
@@ -141,12 +157,20 @@ def _take_prior(key: str, mono: float):
     return prior
 
 
-def _post(ha, item: dict, late: bool) -> bool:
+def _post(ha, item: dict, late: bool) -> bool | None:
+    """True: accepted. None: sent and not answered (it may have landed).
+    False: refused, not sent, or the client raised."""
     try:
-        return bool(ha.notify(compose(item, late), title=item["title"],
-                              notification_id=item["nid"]))
+        result = ha.notify(compose(item, late), title=item["title"],
+                           notification_id=item["nid"])
     except Exception:  # noqa: BLE001 — a client error is a refusal, never a crash
         return False
+    return None if result is None else bool(result)
+
+
+def _note_result(item: dict, result) -> None:
+    """`unconfirmed` holds only while EVERY post of this alert went unanswered."""
+    item["unconfirmed"] = result is None and item.get("unconfirmed", True)
 
 
 def send(ha, message: str, title: str = "Switchboard", notification_id: str = "",
@@ -161,7 +185,9 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     prior = _take_prior(key, mono)
     missed, omitted = [], 0
     if prior is not None:
-        missed = prior["missed"] + [(prior["title"], prior["raised"])]
+        entry = ((prior["title"], prior["raised"], True) if prior.get("unconfirmed")
+                 else (prior["title"], prior["raised"]))
+        missed = prior["missed"] + [entry]
         omitted = prior["omitted"]
         if len(missed) > MISSED_KEEP:
             omitted += len(missed) - MISSED_KEEP
@@ -169,8 +195,10 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     item = {"nid": notification_id, "message": message, "title": title,
             "raised": wall, "age_from": mono, "missed": missed, "omitted": omitted,
             "episodic": episodic}
-    if _post(ha, item, late=False):
+    result = _post(ha, item, late=False)
+    if result:
         return True
+    _note_result(item, result)
     if len(_pending) >= MAX_PENDING:
         pool = [k for k in _pending if _pending[k]["episodic"]] or list(_pending)
         oldest = min(pool, key=lambda k: _pending[k]["age_from"])
@@ -179,8 +207,13 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
         _remember_lost(oldest, _pending[oldest], mono)
         del _pending[oldest]
     _pending[key] = item
-    _log(tag, f"Home Assistant did not accept '{title}'; kept and retried each "
-              f"cycle until {RETRY_FOR // 60} min after it was raised")
+    if item["unconfirmed"]:
+        _log(tag, f"Home Assistant did not confirm '{title}'; kept and posted again "
+                  f"each cycle (a second post replaces the first) until "
+                  f"{RETRY_FOR // 60} min after it was raised")
+    else:
+        _log(tag, f"Home Assistant did not accept '{title}'; kept and retried each "
+                  f"cycle until {RETRY_FOR // 60} min after it was raised")
     return False
 
 
@@ -196,13 +229,16 @@ def flush(ha, *, tag: str = "notify", now: float | None = None) -> int:
     posted = 0
     for key in sorted(_pending, key=lambda k: _pending[k]["age_from"]):
         item = _pending[key]
-        if _post(ha, item, late=True):
+        result = _post(ha, item, late=True)
+        if result:
             del _pending[key]
             posted += 1
             _log(tag, f"posted '{item['title']}' {int(mono - item['age_from'])} s late")
             continue
+        _note_result(item, result)
         if mono - item["age_from"] > RETRY_FOR:
-            _log(tag, f"'{item['title']}' still not accepted "
+            word = "confirmed" if item["unconfirmed"] else "accepted"
+            _log(tag, f"'{item['title']}' still not {word} "
                       f"{RETRY_FOR // 60} min after it was raised; giving up")
             _remember_lost(key, item, mono)
             del _pending[key]

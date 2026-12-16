@@ -140,7 +140,7 @@ def test_fired_is_logged_only_when_home_assistant_accepted_the_scene() -> None:
     check("scene accepted: nothing says it was not fired",
           not [m for m in logs if "NOT fired" in m])
 
-    for result in (False, None):
+    for result in (False,):
         logs = []
         services, _, _ = _load(["scene"], scene_result=result, logs=logs)
         check(f"scene refused ({result!r}): the call was still made", len(services) == 1)
@@ -150,6 +150,19 @@ def test_fired_is_logged_only_when_home_assistant_accepted_the_scene() -> None:
               [m for m in logs
                if m.startswith("scene scene.wakeup_master_bedroom NOT fired for ext 19")
                and "rejected" in m and "could not be reached" in m])
+
+
+def test_a_scene_sent_without_an_answer_is_neither_fired_nor_not_fired() -> None:
+    """★ 2026-12-15 04:00: the scene ran, every light came on within 5.7 s, and
+    the log said NOT fired. call_service() returns None for a call that was sent
+    and not answered in time (v0.130.5): the line says that, and only that."""
+    logs = []
+    services, _, _ = _load(["scene"], scene_result=None, logs=logs)
+    check("scene unanswered: the call was made once", len(services) == 1)
+    check("scene unanswered: logged as sent, outcome not known, with the room",
+          "scene scene.wakeup_master_bedroom sent for ext 19; Home Assistant did not confirm "
+          "it, so whether it ran is not known" in logs)
+    check("scene unanswered: never 'fired', never 'NOT fired'", not [m for m in logs if "fired" in m])
 
 
 def test_a_scene_call_that_raises_is_still_logged_as_failed() -> None:

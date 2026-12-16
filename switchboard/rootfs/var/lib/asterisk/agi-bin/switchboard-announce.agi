@@ -104,6 +104,9 @@ def main() -> None:
 
     if ok:
         sp.say_or(f"Announcing on the speakers: {text}. Goodbye.")
+    elif ok is None:
+        # Sent, not answered in time (v0.130.5): the speakers may be playing it.
+        sp.say_or("I sent it to the speakers, but they haven't confirmed it yet. Goodbye.")
     else:
         sp.say_or("Sorry, I couldn't reach the speakers. Goodbye.")
 

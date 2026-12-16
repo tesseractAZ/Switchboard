@@ -2765,6 +2765,299 @@ def test_the_screenshot_fixture_pictures_the_trunk_the_api_serves() -> None:
           set(trunk) == set(_served_status()["trunk"]))
 
 
+
+
+def test_a_light_toggle_without_an_answer_is_not_ok_and_says_why() -> None:
+    """ha_client.set_light() returns None for a call sent and not answered in
+    time (v0.130.5). The endpoint keeps `ok` a bool (None would reach the page as
+    null) and names the case, so the dashboard shows 'Sent', not 'Failed'."""
+    class _Resp:
+        def __init__(self, body, status_code=200):
+            self.body, self.status_code = body, status_code
+
+    class _HC:
+        result = None
+
+        @staticmethod
+        def is_light_entity(entity_id):
+            return entity_id.startswith("light.")
+
+        @staticmethod
+        def set_light(entity_id, on):
+            return _HC.result
+
+    saved = (app.JSONResponse, app.ha_client)
+    app.JSONResponse, app.ha_client = _Resp, _HC
+    try:
+        for result, body in ((None, {"ok": False, "error": "not confirmed"}),
+                             (True, {"ok": True}), (False, {"ok": False})):
+            _HC.result = result
+            r = app.api_light_set("light.porch", "on")
+            check(f"light toggle {result!r}: {body}", r.body == body and r.status_code == 200)
+    finally:
+        app.JSONResponse, app.ha_client = saved
+    check("the page shows 'Sent' for it, 'Failed' otherwise",
+          "err.message === 'not confirmed' ? 'Sent' : 'Failed'" in (_WEBUI / "app.py").read_text())
+
+
+_LIGHT_TOGGLE_HARNESS = r"""
+let now = 0, seq = 0;
+const timers = [], errors = [];
+const add = (fn, ms, every) => { const t = {id: ++seq, at: now + Math.max(0, ms || 0), fn, every};
+                                 timers.push(t); return t.id; };
+globalThis.setTimeout = (fn, ms) => add(fn, ms, 0);
+globalThis.setInterval = (fn, ms) => add(fn, ms, ms);
+globalThis.clearTimeout = globalThis.clearInterval = (id) => {
+  const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
+class Btn {
+  constructor(id, target, disabled, text) {
+    this.attrs = {'data-light': id, 'data-target': target};
+    this.disabled = disabled; this.textContent = text; this.classList = {toggle() {}};
+  }
+  getAttribute(k) { return this.attrs[k]; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  closest() { return this; }
+}
+const lights = {buttons: [], handlers: [], _html: '',
+  set innerHTML(h) {
+    this._html = h; this.buttons = [];
+    const re = /data-light="([^"]+)" data-target="([^"]+)"( disabled)?>([^<]*)</g; let m;
+    while ((m = re.exec(h))) this.buttons.push(new Btn(m[1], m[2], !!m[3], m[4]));
+  },
+  get innerHTML() { return this._html; },
+  querySelectorAll() { return this.buttons; },
+  addEventListener(ev, fn) { this.handlers.push(fn); }};
+const els = {lights};
+function el(id) {
+  if (!els[id]) els[id] = {innerHTML: '', textContent: '', addEventListener() {},
+                           contains() { return false; }, querySelectorAll() { return []; }};
+  return els[id];
+}
+globalThis.document = {getElementById: el, activeElement: null, querySelector: () => null};
+const STATUS = {ami_ok: true, rooms: [], calls: [], wakeups: [], stt: 'up'};
+globalThis.LIGHTS_OK = true;
+// Knobs a scenario may turn before it clicks (read when each request starts).
+globalThis.LIGHTS = [{entity_id: 'light.hall', name: 'Hall', state: 'off'}];
+globalThis.LIGHTS_REJECT = false;                    // /api/lights fails as a network error
+globalThis.POST_ANSWER = {ok: false, error: 'not confirmed'};
+globalThis.POST_HTTP = 200;
+globalThis.POST_DELAY = 15000;
+globalThis.POSTED = [];
+globalThis.fetch = (url, opts) => new Promise((res, rej) => {
+  const u = String(url), post = !!(opts && opts.method === 'POST');
+  if (post) POSTED.push([now, u]);
+  if (!post && u.indexOf('api/lights') !== -1 && LIGHTS_REJECT) {
+    setTimeout(() => rej(new TypeError('Failed to fetch')), 100); return; }
+  const body = post ? POST_ANSWER
+    : u.indexOf('api/lights') !== -1
+      ? (LIGHTS_OK ? {lights_ok: true, areas: {Hall: LIGHTS}} : {lights_ok: false})
+      : STATUS;
+  const status = post ? POST_HTTP : 200;
+  setTimeout(() => res({ok: status < 400, status, json: async () => body}), post ? POST_DELAY : 100);
+});
+const drain = () => new Promise(r => setImmediate(r));
+async function runUntil(T) {
+  for (;;) {
+    await drain();
+    timers.sort((a, b) => a.at - b.at || a.id - b.id);
+    if (!timers.length || timers[0].at > T) { now = T; return; }
+    const t = timers.shift(); now = t.at;
+    if (t.every) timers.push({id: t.id, at: now + t.every, fn: t.fn, every: t.every});
+    try { t.fn(); } catch (e) { errors.push(String(e)); }
+  }
+}
+const live = () => { const b = lights.buttons[0];
+                     return b ? {text: b.textContent, disabled: b.disabled} : null; };
+const btnOf = (id) => lights.buttons.find(b => b.attrs['data-light'] === id);
+const at = (id) => { const b = btnOf(id);
+                     return b ? {text: b.textContent, disabled: b.disabled,
+                                 target: b.attrs['data-target']} : null; };
+const click = (id) => lights.handlers.forEach(h => h({target: btnOf(id)}));
+"""
+
+
+def _run_light_page(steps: str, pre: str = ""):
+    """Run the served dashboard script under node in virtual time with the
+    harness above, then `steps` (JS that fills `seen`); returns `seen`, or None
+    without node. `pre` runs before the page script, whose first read of
+    /api/lights starts as it loads."""
+    import json as _json
+    import shutil
+    import subprocess
+    import tempfile
+    node = shutil.which("node")
+    if not node:
+        return None
+    html = app.INDEX_HTML
+    start = html.index("<script>") + len("<script>")
+    page_js = html[start:html.index("</script>", start)]
+    script = (_LIGHT_TOGGLE_HARNESS + pre + "(async () => {\n" + page_js + "\n"
+              "const seen = {};\n" + steps +
+              "\nseen.errors = errors; seen.html = lights.innerHTML; seen.posted = POSTED;\n"
+              "process.stdout.write(JSON.stringify(seen));\n})();\n")
+    with tempfile.TemporaryDirectory() as td:
+        path = f"{td}/lights.js"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        proc = subprocess.run([node, path], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return _json.loads(proc.stdout)
+
+
+def test_the_dashboard_light_shows_sent_on_the_button_in_the_grid() -> None:
+    """★ The grid is rebuilt every 15 s and a light switch can wait 15 s for
+    Home Assistant, so a toggle that runs to the limit always spans a rebuild.
+    The page flashed 'Sent' on the button it was clicked on, by then gone from
+    the page, and the rebuilt button was drawn enabled in the old state while the
+    request was still out (v0.130.5 review). Runs the served script under node in
+    virtual time: click at 1 s, the POST answers 'not confirmed' at 16 s, the
+    interval rebuilds the grid at 15 s."""
+    import json as _json
+    import shutil
+    import subprocess
+    import tempfile
+    node = shutil.which("node")
+    if not node:
+        print("SKIP light toggle: the page in virtual time (node not on PATH)")
+        return
+    html = app.INDEX_HTML
+    start = html.index("<script>") + len("<script>")
+    page_js = html[start:html.index("</script>", start)]
+    script = (_LIGHT_TOGGLE_HARNESS + "(async () => {\n" + page_js + "\n"
+              "const seen = {};\n"
+              "await runUntil(1000);\n"
+              "seen.before = live();\n"
+              "lights.handlers.forEach(h => h({target: lights.buttons[0]}));\n"
+              "await runUntil(1050); seen.clicked = live();\n"
+              "await runUntil(15200); seen.rebuilt = live();\n"
+              "await runUntil(16050); seen.answered = live();\n"
+              "await runUntil(17500); seen.held = live();\n"
+              "await runUntil(17900); seen.reconciled = live();\n"
+              # The answer comes just before a 15 s rebuild of the grid.
+              "await runUntil(29900); lights.handlers.forEach(h => h({target: lights.buttons[0]}));\n"
+              "await runUntil(45200); seen.throughRebuild = live();\n"
+              "await runUntil(46800); seen.reconciled2 = live();\n"
+              # Home Assistant stops answering reads while a toggle is out.
+              "await runUntil(50000); lights.handlers.forEach(h => h({target: lights.buttons[0]}));\n"
+              "await runUntil(55000); LIGHTS_OK = false;\n"
+              "await runUntil(60200); seen.outageInFlight = live();\n"
+              "await runUntil(65050); seen.outageAnswered = live();\n"
+              "await runUntil(66900); seen.outageAfter = live();\n"
+              "seen.errors = errors; seen.html = lights.innerHTML;\n"
+              "process.stdout.write(JSON.stringify(seen));\n"
+              "})();\n")
+    with tempfile.TemporaryDirectory() as td:
+        path = f"{td}/lights.js"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        proc = subprocess.run([node, path], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    seen = _json.loads(proc.stdout)
+    check(f"light toggle: no script errors {seen['errors']}", seen["errors"] == [])
+    check(f"light toggle: drawn off before the click {seen['before']}",
+          seen["before"] == {"text": "Off", "disabled": False})
+    check(f"light toggle: flipped and busy once clicked {seen['clicked']}",
+          seen["clicked"] == {"text": "On", "disabled": True})
+    check(f"light toggle: still busy, in the asked-for state, after the grid is rebuilt {seen['rebuilt']}",
+          seen["rebuilt"] == {"text": "On", "disabled": True})
+    check(f"light toggle: 'Sent' is on the button in the grid, enabled {seen['answered']}",
+          seen["answered"] == {"text": "Sent", "disabled": False})
+    check(f"light toggle: the note is not wiped by the follow-up refresh {seen['held']}",
+          seen["held"] == {"text": "Sent", "disabled": False})
+    check(f"light toggle: reconciled to Home Assistant's state after the note {seen['reconciled']}",
+          seen["reconciled"] == {"text": "Off", "disabled": False})
+    check(f"light toggle: the note survives a rebuild just after the answer {seen['throughRebuild']}",
+          seen["throughRebuild"] == {"text": "Sent", "disabled": False})
+    check(f"light toggle: and is gone once its time is up {seen['reconciled2']}",
+          seen["reconciled2"] == {"text": "Off", "disabled": False})
+    check(f"light toggle: an outage mid-toggle keeps the busy button drawn {seen['outageInFlight']}",
+          seen["outageInFlight"] == {"text": "On", "disabled": True})
+    check(f"light toggle: and the answer lands on it {seen['outageAnswered']}",
+          seen["outageAnswered"] == {"text": "Sent", "disabled": False})
+    check(f"light toggle: then the grid says Home Assistant is unavailable {seen['outageAfter']}",
+          seen["outageAfter"] is None and "Home Assistant unavailable." in seen.get("html", ""))
+
+
+def test_the_dashboard_light_guards_hold_with_two_lights_errors_and_repeat_clicks() -> None:
+    """Each scenario leans on one guard in the light click handler or in
+    refreshLights (v0.130.5 review, round 3)."""
+    two = ("LIGHTS = [{entity_id: 'light.hall', name: 'Hall', state: 'off'},"
+           " {entity_id: 'light.porch', name: 'Porch', state: 'off'}];\n")
+    # 1. Light A answers while light B is still out and reads fail: A's
+    #    follow-up refresh must not replace the grid under B (per-light busy).
+    seen = _run_light_page("await runUntil(1000);\n"
+                           "POST_DELAY = 3000; click('light.hall');\n"
+                           "await runUntil(2000); POST_DELAY = 15000; click('light.porch');\n"
+                           "await runUntil(3000); LIGHTS_OK = false;\n"
+                           "await runUntil(6000); seen.bWhileOut = at('light.porch');\n"
+                           "await runUntil(19000);\n", pre=two)
+    if seen is None:
+        print("SKIP light guards: node not on PATH")
+        return
+    check(f"two lights: no script errors {seen['errors']}", seen["errors"] == [])
+    check(f"two lights: B stays drawn busy after A's answer {seen['bWhileOut']}",
+          seen["bWhileOut"] == {"text": "On", "disabled": True, "target": "off"})
+    check("two lights: once neither is busy the grid says Home Assistant is unavailable",
+          "Home Assistant unavailable." in seen["html"])
+
+    # 2. /api/lights fails outright (a network error) while a toggle is out.
+    seen = _run_light_page("await runUntil(1000); click('light.hall');\n"
+                           "await runUntil(3000); LIGHTS_REJECT = true;\n"
+                           "await runUntil(15300); seen.busy = at('light.hall');\n"
+                           "await runUntil(18000);\n")
+    check(f"fetch error: the busy button is kept through a failed read {seen['busy']}",
+          seen["busy"] == {"text": "On", "disabled": True, "target": "off"})
+    check("fetch error: then the grid says lights are unavailable",
+          "Lights unavailable." in seen["html"])
+
+    # 3. Two quick 'Sent' answers on one light: the first note's timer must not
+    #    remove the second note (identity guard).
+    seen = _run_light_page("POST_DELAY = 1000; await runUntil(1000); click('light.hall');\n"
+                           "await runUntil(2200); click('light.hall');\n"
+                           "await runUntil(3750); seen.flashed = at('light.hall');\n"
+                           "await runUntil(3850); seen.rebuilt = at('light.hall');\n"
+                           "await runUntil(5100); seen.after = at('light.hall');\n")
+    check(f"repeat: the first flash's timer leaves the second flash alone {seen['flashed']}",
+          seen["flashed"] == {"text": "Sent", "disabled": False, "target": "on"})
+    check(f"repeat: the first note's timer leaves the second note, so the rebuild "
+          f"at 3.8 s draws it {seen['rebuilt']}",
+          seen["rebuilt"] == {"text": "Sent", "disabled": False, "target": "on"})
+    check(f"repeat: then Home Assistant's state {seen['after']}",
+          seen["after"] == {"text": "Off", "disabled": False, "target": "on"})
+
+    # 4. A refusal undoes the optimistic flip, so a retry asks for the same thing.
+    seen = _run_light_page("POST_ANSWER = {ok: false, error: 'unreachable'}; POST_HTTP = 502;"
+                           " POST_DELAY = 100;\n"
+                           "await runUntil(1000); click('light.hall');\n"
+                           "await runUntil(1150); seen.failed = at('light.hall');\n"
+                           "await runUntil(1300); click('light.hall');\n"
+                           "await runUntil(3500); seen.after = at('light.hall');\n")
+    check(f"failed: 'Failed', enabled, and still offering On {seen['failed']}",
+          seen["failed"] == {"text": "Failed", "disabled": False, "target": "on"})
+    check(f"failed: the retry asks for on again, never off {seen['posted']}",
+          [u for _t, u in seen["posted"]] == ["./api/lights/light.hall/on"] * 2)
+    check(f"failed: back to Home Assistant's state {seen['after']}",
+          seen["after"] == {"text": "Off", "disabled": False, "target": "on"})
+
+    # 5. A click within a note's 1.6 s: a grid rebuild must not draw the old
+    #    note on the button that is busy with the new request.
+    seen = _run_light_page("POST_DELAY = 100; await runUntil(14000); click('light.hall');\n"
+                           "await runUntil(14300); POST_DELAY = 15000; click('light.hall');\n"
+                           "await runUntil(15200); seen.rebuilt = at('light.hall');\n")
+    check(f"re-click: the rebuilt busy button shows the new request, not the old note {seen['rebuilt']}",
+          seen["rebuilt"] == {"text": "Off", "disabled": True, "target": "on"})
+
+    # 6. flash() twice on one button with nothing in between (a Save clicked
+    #    twice): the button goes back to what it said before the first flash.
+    seen = _run_light_page("const b = {textContent: 'Save'};\n"
+                           "await runUntil(1000); flash(b, 'Saved');\n"
+                           "await runUntil(1500); flash(b, 'Saved');\n"
+                           "await runUntil(2700); seen.mid = b.textContent;\n"
+                           "await runUntil(3200); seen.end = b.textContent;\n")
+    check(f"flash twice: still showing the second flash at 2.7 s ({seen['mid']})", seen["mid"] == "Saved")
+    check(f"flash twice: back to the text before the first flash ({seen['end']})", seen["end"] == "Save")
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

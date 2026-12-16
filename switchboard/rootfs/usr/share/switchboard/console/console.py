@@ -1154,6 +1154,8 @@ def apply_key(sess: dict, key: str, board: Board, log) -> None:
             if ok:
                 li["state"] = "off" if is_on else "on"  # optimistic flip
                 flash(f"{li.get('name','Light')} → {'off' if is_on else 'on'}")
+            elif ok is None:    # sent, not answered in time (v0.130.5)
+                flash(f"{li.get('name','Light')}: sent, not confirmed yet")
             else:
                 flash("Light control failed")
             return

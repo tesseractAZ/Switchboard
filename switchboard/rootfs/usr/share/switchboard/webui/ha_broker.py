@@ -31,7 +31,10 @@ callers did not change.
     switchboard-callqos      sensor.switchboard_last_call, a persistent notification
 
 Protocol: one JSON line {"method", "path", "body"} in, one JSON line
-{"status": int|null, "text": str} or {"refused": reason} out.
+{"status": int|null, "text": str} or {"refused": reason} out; a request sent on
+to Home Assistant that it did not answer in time comes back as
+{"status": null, "text": "", "no_reply": true}, since it may have been carried
+out (v0.130.5).
 
 Logging: the start, each refused request shape with its reason, a withheld
 reply, and an hourly traffic summary (``Traffic``). Never a line per forward.
@@ -59,6 +62,9 @@ import ha_client  # noqa: E402
 # The broker holds the token and never asks itself: with no token it must report
 # Home Assistant unreachable, not forward the request back into its own socket.
 ha_client.BROKER_SOCKET = ""
+# A forward that got no answer is logged by the process that asked, and counted
+# here (`noreply`); the broker writes no line per forward.
+ha_client.LOG_NO_REPLY = False
 
 SOCKET_PATH = os.environ.get("SWITCHBOARD_HA_BROKER", "/run/switchboard/ha.sock")
 MAX_REQUEST = 64 * 1024
@@ -226,6 +232,12 @@ def _log(msg: str) -> None:
 #   ok           forwarded; Home Assistant answered below 400
 #   http<code>   forwarded; Home Assistant answered <code>, or (http502) the
 #                broker withheld a reply it could not parse
+#   noreply      forwarded; Home Assistant took the request and did not answer
+#                within ha_client's limit (15 s for a scene, light, speaker or
+#                assistant call, 5 s for anything else, the notification
+#                included; see ha_client.timeout_for()), or the connection
+#                closed first, so it may have carried it out (v0.130.5;
+#                before, these were counted as unreachable)
 #   unreachable  forwarded; Home Assistant could not be reached
 #   refused      never forwarded. A refused request shape also has its own line
 #                with the reason, and so does a peer outside root and asterisk
@@ -279,7 +291,8 @@ def _outcome(status) -> str:
 
 
 def _outcome_order(outcome: str):
-    return {"ok": (0, ""), "unreachable": (2, ""), "refused": (3, "")}.get(outcome, (1, outcome))
+    return {"ok": (0, ""), "noreply": (2, ""), "unreachable": (3, ""),
+            "refused": (4, "")}.get(outcome, (1, outcome))
 
 
 class Traffic:
@@ -388,6 +401,9 @@ def handle_line(line: bytes, forward=None) -> dict:
         TRAFFIC.count(route, "refused")
         return {"refused": reason}
     status, text = forward(method, path, body)
+    if status is None and text is ha_client.NO_REPLY:
+        TRAFFIC.count(route, "noreply")
+        return {"status": None, "text": "", "no_reply": True}
     status, text = filter_reply(method, path, status, text or "")
     TRAFFIC.count(route, _outcome(status))
     return {"status": status, "text": text}

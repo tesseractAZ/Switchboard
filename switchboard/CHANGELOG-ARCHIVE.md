@@ -3,6 +3,34 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.120.0
+
+**Recorded prompts can be replaced with your own recordings.**
+
+- A file in `/app_configs/<slug>/prompts` (`addon_configs` on older Home
+  Assistant releases) named after a prompt (`sw-greeting.wav`,
+  `sw-no-emergency.ulaw`, ...) replaces the built-in recording at the next
+  start: an 8 kHz mono 16-bit PCM `.wav`, raw µ-law `.ulaw`, or both. A `.wav`
+  given alone gets a µ-law copy, the phones' codec; given both, the phones play
+  the `.ulaw`, and the summary line counts those names. Removing the file and
+  restarting returns the built-in prompt. DOCS.md lists every prompt and what it
+  says, with conversion commands.
+- Each file is checked first: a built-in prompt's name, a regular file and not
+  a link, 0.1 s to 1 MiB, some sound above about -50 dBFS, for a `.wav` the
+  format above, and for a `.ulaw` not a WAV, MP3, FLAC, Ogg, AIFF, Sun/NeXT,
+  CAF or MP4 file renamed. A file that fails is skipped with one log line, and
+  that prompt keeps its built-in recording, the `911` notice included. Raw
+  16-bit PCM or A-law named `.ulaw` cannot be told from µ-law and plays as
+  noise; DOCS.md says how to make the file and to dial `933` to hear the
+  notice. Anything unexpected in this step leaves every prompt built-in and the
+  start carries on. One line sums up the start.
+- The shipped recordings stay write-locked. The accepted files are installed
+  under `/run/switchboard/prompts` and played from there by absolute path, so
+  a custom `.wav` can never lose to the built-in `.ulaw` beside it. The
+  dialplan, every voice flow, the test ring and the talking clock ask one
+  resolver which recording a prompt plays; the clock measures that same file,
+  so its tone stays on the second it names.
+
 ## 0.119.4
 
 **The dashboard no longer shows the trunk provider's server.**

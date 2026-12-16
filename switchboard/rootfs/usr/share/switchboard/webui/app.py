@@ -1860,7 +1860,9 @@ def api_light_set(entity_id: str, state: str) -> JSONResponse:
     except Exception as exc:
         print(f"[switchboard-webui] light {entity_id} {state} failed: {exc}", flush=True)
         return JSONResponse({"ok": False, "error": "unreachable"}, status_code=502)
-    return JSONResponse({"ok": ok})
+    if ok is None:      # sent, not answered in time: it may have switched (v0.130.5)
+        return JSONResponse({"ok": False, "error": "not confirmed"})
+    return JSONResponse({"ok": bool(ok)})
 
 
 async def _json_body(request: Request) -> dict:
@@ -2587,9 +2589,20 @@ async function postJSON(url, body) {
   return j;
 }
 function flash(btn, msg) {
-  const prev = btn.textContent;
+  // Only the latest flash on a button restores it: an earlier one's timer used
+  // to find its own text again (the same 'Sent' twice) and put back what the
+  // button said before the FIRST flash (v0.130.5). A flash on top of another
+  // restores what the button said before the first.
+  const f = btn._flash;
+  const prev = (f && btn.textContent === f.msg) ? f.prev : btn.textContent;
+  const mine = {msg, prev};
+  btn._flash = mine;
   btn.textContent = msg;
-  setTimeout(() => { if (btn.textContent === msg) btn.textContent = prev; }, 1600);
+  setTimeout(() => {
+    if (btn._flash !== mine) return;
+    btn._flash = null;
+    if (btn.textContent === msg) btn.textContent = prev;
+  }, 1600);
 }
 
 // ★ Own the button's busy state; never rely on the grid being rebuilt to undo it.
@@ -2750,26 +2763,49 @@ document.getElementById('wakeups').addEventListener('click', async (e) => {
 
 // ---- Lights (separate endpoint + cadence; a slow HA call must not stall the
 // fast PBX status refresh). Optimistic toggle on click, reconciled on refresh.
+// ★ A toggle can wait as long as the grid's refresh interval (a light switch
+// waits up to 15 s for Home Assistant), so a refresh rebuilds the grid under it.
+// lightBusy (entity id -> the state asked for) keeps such a button drawn busy
+// and in its asked-for state, and the answer is shown on the button in the grid
+// as it is then, not on the one that was clicked. lightNote keeps that answer
+// ('Sent', 'Failed') on the button through any rebuild for as long as flash()
+// shows it, and a toggle in flight keeps the grid drawn when a refresh finds
+// Home Assistant unavailable.
+const lightBusy = new Map();
+const lightNote = new Map();
+function lightButton(id) {
+  return Array.from(document.getElementById('lights').querySelectorAll('[data-light]'))
+    .find(b => b.getAttribute('data-light') === id) || null;
+}
 async function refreshLights() {
   const el = document.getElementById('lights');
   let data;
   try {
     const res = await fetch('./api/lights', {cache: 'no-store'});
     data = await res.json();
-  } catch (e) { el.innerHTML = '<div class="muted">Lights unavailable.</div>'; return; }
-  if (!data.lights_ok) { el.innerHTML = '<div class="muted">Home Assistant unavailable.</div>'; return; }
+  } catch (e) {
+    if (!lightBusy.size) el.innerHTML = '<div class="muted">Lights unavailable.</div>';
+    return;
+  }
+  if (!data.lights_ok) {
+    if (!lightBusy.size) el.innerHTML = '<div class="muted">Home Assistant unavailable.</div>';
+    return;
+  }
   const areas = data.areas || {};
   const names = Object.keys(areas).sort();
   if (!names.length) { el.innerHTML = '<div class="muted">No light entities found.</div>'; return; }
   el.innerHTML = '<div class="lightgrid">' + names.map(area =>
     '<div class="areacard"><h3>' + esc(area) + '</h3>' +
     (areas[area] || []).map(lt => {
-      const on = (lt.state || '').toLowerCase() === 'on';
+      const busy = lightBusy.has(lt.entity_id);
+      const on = busy ? lightBusy.get(lt.entity_id) : (lt.state || '').toLowerCase() === 'on';
       const target = on ? 'off' : 'on';
+      const mark = lightNote.get(lt.entity_id);
       return '<div class="lightrow"><span class="lname" title="' + esc(lt.entity_id) + '">' +
              esc(lt.name) + '</span>' +
              '<button class="toggle' + (on ? ' on' : '') + '" data-light="' + esc(lt.entity_id) +
-             '" data-target="' + target + '">' + (on ? 'On' : 'Off') + '</button></div>';
+             '" data-target="' + target + '"' + (busy ? ' disabled' : '') + '>' +
+             (mark ? esc(mark.text) : (on ? 'On' : 'Off')) + '</button></div>';
     }).join('') + '</div>'
   ).join('') + '</div>';
 }
@@ -2785,9 +2821,31 @@ document.getElementById('lights').addEventListener('click', async (e) => {
   btn.classList.toggle('on', wantOn);
   btn.textContent = wantOn ? 'On' : 'Off';
   btn.setAttribute('data-target', wantOn ? 'off' : 'on');
+  lightBusy.set(id, wantOn);
+  lightNote.delete(id);       // the last answer's note does not belong to this one
+  let note = '';
   try { await post('./api/lights/' + encodeURIComponent(id) + '/' + target); }
-  catch (err) { flash(btn, 'Failed'); }
-  finally { btn.disabled = false; setTimeout(refreshLights, 600); }
+  catch (err) { note = err.message === 'not confirmed' ? 'Sent' : 'Failed'; }
+  finally {
+    lightBusy.delete(id);
+    const live = lightButton(id) || btn;
+    live.disabled = false;
+    if (note === 'Failed') {
+      // Not carried out: undo the optimistic flip, so the button (and a retry
+      // click on it) asks for the same thing again, not the opposite.
+      live.classList.toggle('on', !wantOn);
+      live.textContent = wantOn ? 'Off' : 'On';
+      live.setAttribute('data-target', target);
+    }
+    if (note) {
+      const mark = {text: note};
+      lightNote.set(id, mark);
+      setTimeout(() => { if (lightNote.get(id) === mark) lightNote.delete(id); }, 1600);
+      flash(live, note);
+    }
+    // Reconcile once the note has been read (flash() shows it for 1.6 s).
+    setTimeout(refreshLights, note ? 1700 : 600);
+  }
 });
 
 refresh();

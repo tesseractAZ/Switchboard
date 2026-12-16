@@ -132,8 +132,9 @@ _AGI = (Path(__file__).resolve().parents[1] / "rootfs" / "var" / "lib" / "asteri
         / "agi-bin" / "switchboard-announce.agi")
 
 
-def _run_speaker_agi(clip_dir: str, runs: int = 1):
-    """Run the AGI's main() `runs` times. Returns (play_media payloads, spoken)."""
+def _run_speaker_agi(clip_dir: str, runs: int = 1, play_result=True):
+    """Run the AGI's main() `runs` times, play_media answering `play_result`.
+    Returns (play_media payloads, spoken)."""
     import os
     import types
 
@@ -149,7 +150,7 @@ def _run_speaker_agi(clip_dir: str, runs: int = 1):
 
     ha = types.ModuleType("ha_client")
     ha.resolve_entities = lambda players: (list(players), [], True)
-    ha.call_service = lambda dom, svc, data: played.append((dom, svc, data)) or True
+    ha.call_service = lambda dom, svc, data: (played.append((dom, svc, data)), play_result)[1]
 
     audio = types.ModuleType("announce_audio")
     audio.lan_ip = lambda: "192.0.2.10"
@@ -225,6 +226,21 @@ def test_the_speaker_agi_has_no_name_or_sweep_of_its_own() -> None:
           '"/run/switchboard/announce"' not in src)
     check("speaker agi: names and sweeps through announce_clip",
           "announce_clip.speaker_clip_name()" in src and "announce_clip.sweep()" in src)
+
+
+
+
+def test_speakers_that_do_not_answer_in_time_are_not_called_unreachable() -> None:
+    """call_service() returns None for a play_media sent and not answered in time
+    (v0.130.5): the speakers may be playing it, so the caller is told it was sent."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        played, spoken = _run_speaker_agi(d, play_result=None)
+    assert len(played) == 1, played
+    assert spoken[-1] == "I sent it to the speakers, but they haven't confirmed it yet. Goodbye.", spoken
+    with tempfile.TemporaryDirectory() as d:
+        _, spoken = _run_speaker_agi(d, play_result=False)
+    assert spoken[-1] == "Sorry, I couldn't reach the speakers. Goodbye.", spoken
 
 
 if __name__ == "__main__":

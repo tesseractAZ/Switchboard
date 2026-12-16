@@ -40,6 +40,13 @@ poll interval. The late post says it is late and gives the time it was
 written; anything it says about the present (for example "the phones are up
 now") describes that time.
 
+An alert that was sent and got no answer within 5 seconds may have been
+created, so it is kept and posted again the same way, and the second post
+replaces the first. Since 0.130.5 its log line says Home Assistant `did not
+confirm` it (not `did not accept`), its second post says `Posted again` (not
+`Sent late`), and an alert that replaces it names it as `Not confirmed at the
+time`, not as never shown.
+
 Kept alerts follow Home Assistant's own rule for a shared `notification_id`: a
 newer one replaces an older one, so a "recovered" sent while the "critical" is
 still undelivered is what lands, never the stale "critical" after it. The
@@ -256,7 +263,8 @@ Conversations and the interactive menus alert exactly as before.
 
 **Whether the card was actually posted** is recorded on the leg itself, as
 `notify_status`: `posted` (Home Assistant accepted it), `failed` (the post was
-refused or could not be made), `disabled` (an alert was called for and
+refused or could not be made, or got no answer within 5 seconds, in which case
+the card may still have been created), `disabled` (an alert was called for and
 `call_quality_alerts` is off) or `skipped` (the leg called for none). The
 recorder runs detached from the call with nowhere to write an error, so until
 2026-09-14 a card that failed to post left no trace at all. The field is in the
@@ -264,7 +272,8 @@ recorder runs detached from the call with nowhere to write an error, so until
 
 **Whether the sensor was updated** is recorded the same way, as `sensor_status`:
 `posted` (Home Assistant accepted the state), `failed` (the update was refused or
-could not be made) or `skipped` (the leg does not drive the sensor: not the dial
+could not be made, or got no answer within 5 seconds and may still have landed)
+or `skipped` (the leg does not drive the sensor: not the dial
 plan's record, a playback leg, or no credible score). Before v0.111.0 a failed
 update left no trace. The field is in the `/share` mirror too; records carrying it
 are schema version `6` or later. Records from v0.116.0 also carry

@@ -920,11 +920,16 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
     if not push_target:
         return carded
     try:
-        pushed = bool(ha_client.push(push_msg, title=push_title, target=push_target,
-                                     critical=False))
+        result = ha_client.push(push_msg, title=push_title, target=push_target,
+                                critical=False)
     except Exception:
-        pushed = False
-    if not pushed:
+        result = False
+    pushed = bool(result)
+    if result is None:
+        # Sent, not answered in time (v0.130.5): it may well have reached the phone.
+        sys.stderr.write(f"switchboard-rtpmon: the phone push for the outage alert "
+                         f"({event}) was sent; Home Assistant did not confirm it\n")
+    elif not pushed:
         sys.stderr.write(f"switchboard-rtpmon: the phone push for the outage alert "
                          f"({event}) was not delivered\n")
     return carded or pushed

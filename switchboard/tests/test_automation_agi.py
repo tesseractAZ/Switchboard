@@ -25,13 +25,14 @@ BY_AREA = {
 }
 
 
-def _run(heard: list[str], by_area=BY_AREA):
-    """main() with the caller saying `heard`, in order. Returns (spoken, sets)."""
+def _run(heard: list[str], by_area=BY_AREA, result=True):
+    """main() with the caller saying `heard`, in order, and set_light() answering
+    `result`. Returns (spoken, sets)."""
     hc = types.ModuleType("ha_client")
     sets: list[tuple[str, bool]] = []
     hc.lights_by_area = lambda: by_area
     hc.get_light_state = lambda entity_id: "off"
-    hc.set_light = lambda entity_id, on: (sets.append((entity_id, on)), True)[1]
+    hc.set_light = lambda entity_id, on: (sets.append((entity_id, on)), result)[1]
     saved = sys.modules.get("ha_client")
     sys.modules["ha_client"] = hc
     try:
@@ -58,6 +59,17 @@ def test_the_unassigned_area_can_be_chosen():
     assert sets == [("light.porch_lamp", True)], (spoken, sets)
     assert spoken[-1] == "Turned Porch Lamp on. Goodbye.", spoken
     assert "Okay, goodbye." not in spoken, spoken
+
+
+def test_a_light_that_does_not_answer_in_time_is_not_called_unreachable():
+    """set_light() returns None when the call was sent and not answered in time
+    (v0.130.5): the light may have switched, so the caller is not told it could
+    not be reached."""
+    spoken, sets = _run(["Unassigned", "Porch Lamp", "turn on"], result=None)
+    assert sets == [("light.porch_lamp", True)], (spoken, sets)
+    assert spoken[-1] == "I sent that to Porch Lamp, but it hasn't confirmed yet. Goodbye.", spoken
+    spoken, _ = _run(["Unassigned", "Porch Lamp", "turn on"], result=False)
+    assert spoken[-1] == "Sorry, I couldn't reach that light. Goodbye.", spoken
 
 
 def test_list_reads_the_unassigned_area_out():

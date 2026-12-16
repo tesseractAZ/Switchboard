@@ -617,6 +617,96 @@ def test_undelivered_wake_up_card_is_kept_and_posted_by_tick():
     check("wake-up: the card says it is late", "Sent late" in last["message"])
 
 
+def test_an_unanswered_post_is_kept_as_not_confirmed_never_as_not_accepted():
+    """ha_client.notify() returns None when the post was sent and not answered
+    in time (v0.130.5): Home Assistant may have created the card. It is posted
+    again (the id makes the second post replace the first), worded as such."""
+    import io
+    nr.clear()
+    ha = FakeHA(accept=None)
+    out, real = io.StringIO(), sys.stdout
+    try:
+        sys.stdout = out
+        ok = nr.send(ha, "Cordless critical: unreachable", "Switchboard: cordless CRITICAL",
+                     "switchboard_cordless_health", now=T0)
+        n0 = nr.flush(ha, now=T0 + 120)                  # still no answer
+        ha.accept = True
+        n1 = nr.flush(ha, now=T0 + 420)
+    finally:
+        sys.stdout = real
+    log = out.getvalue()
+    last = ha.calls[-1]
+    check("unconfirmed: send returns False (not accepted on this call)", ok is False)
+    check("unconfirmed: kept and posted again once answered", n0 == 0 and n1 == 1
+          and nr.pending() == [] and len(ha.calls) == 3)
+    check("unconfirmed: logged as not confirmed, never as not accepted",
+          "did not confirm 'Switchboard: cordless CRITICAL'" in log
+          and "a second post replaces the first" in log and "did not accept" not in log)
+    check("unconfirmed: the second post says so, with the time it was written",
+          "Posted again: written at " + HHMM(T0) + "; Home Assistant did not confirm the first post."
+          in last["message"] and "Sent late" not in last["message"]
+          and "not accepting" not in last["message"])
+    check("unconfirmed: same id and title, so it replaces the first",
+          last["id"] == "switchboard_cordless_health" and last["title"] == "Switchboard: cordless CRITICAL")
+
+
+def test_a_recovery_names_an_unanswered_alert_as_not_confirmed():
+    nr.clear()
+    ha = FakeHA(accept=None)
+    nid = "switchboard_link_outage"
+    nr.send(ha, "9 of 10 phones are unreachable", "Switchboard: phones unreachable", nid, now=T0)
+    ha.accept = False
+    nr.send(ha, "x", "Switchboard: cordless CRITICAL", "switchboard_cordless_health", now=T0 + 1)
+    ha.accept = True
+    nr.send(ha, "Phones recovered.", "Switchboard: phones recovered", nid, now=T0 + 300)
+    last = ha.calls[-1]["message"]
+    check("recovery: the unanswered alert is named as not confirmed",
+          "Not confirmed at the time: phones unreachable at " + HHMM(T0) in last)
+    check("recovery: ...and never as not delivered", "Not delivered" not in last)
+
+
+def test_a_refusal_after_no_answer_makes_it_an_ordinary_undelivered_alert():
+    """`unconfirmed` holds only while EVERY post of the alert went unanswered:
+    once Home Assistant refuses a retry, the earlier post is not on the card."""
+    import io
+    nr.clear()
+    ha = FakeHA(accept=None)
+    nid = "switchboard_cordless_health"
+    out, real = io.StringIO(), sys.stdout
+    try:
+        sys.stdout = out
+        nr.send(ha, "Cordless critical: unreachable", "Switchboard: cordless CRITICAL", nid, now=T0)
+        ha.accept = False
+        nr.flush(ha, now=T0 + 120)
+        nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)          # refused past its window: dropped
+    finally:
+        sys.stdout = real
+    check("mixed: the give-up line says not accepted",
+          "still not accepted" in out.getvalue() and nr.pending() == [])
+    ha.accept = True
+    nr.send(ha, "Cordless recovered", "Switchboard: cordless OK", nid, now=T0 + nr.RETRY_FOR + 60)
+    last = ha.calls[-1]["message"]
+    check("mixed: the dropped alert is named as not delivered",
+          "Not delivered at the time: cordless CRITICAL at " + HHMM(T0) in last
+          and "Not confirmed" not in last)
+
+    nr.clear()
+    ha = FakeHA(accept=None)
+    out = io.StringIO()
+    try:
+        sys.stdout = out
+        nr.send(ha, "Cordless critical: unreachable", "Switchboard: cordless CRITICAL", nid, now=T0)
+        nr.flush(ha, now=T0 + nr.RETRY_FOR + 1)          # never answered: dropped
+    finally:
+        sys.stdout = real
+    check("unanswered throughout: the give-up line says not confirmed",
+          "still not confirmed" in out.getvalue() and "still not accepted" not in out.getvalue())
+    ha.accept = True
+    nr.send(ha, "Cordless recovered", "Switchboard: cordless OK", nid, now=T0 + nr.RETRY_FOR + 60)
+    check("unanswered throughout: the recovery names it as not confirmed",
+          "Not confirmed at the time: cordless CRITICAL at " + HHMM(T0) in ha.calls[-1]["message"])
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

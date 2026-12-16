@@ -10,7 +10,9 @@ Framework-free (stdlib urllib) so the pure bits — URL building, the lights
 template, response parsing, entity validation — are unit-testable; the socket
 call is the only I/O. Everything degrades gracefully: if HA is unreachable,
 get_lights() returns [] and set_light() returns False rather than raising, so a
-voice/TUI/GUI caller can say "unavailable" instead of crashing.
+voice/TUI/GUI caller can say "unavailable" instead of crashing. A service call
+that was sent and not answered in time returns None from set_light() and
+call_service(): Home Assistant may have carried it out.
 
 Shared by webui/app.py (GUI), console/console.py (TUI lights view) and the
 switchboard-automation.agi voice flow. For local testing against a real HA,
@@ -19,6 +21,7 @@ set HA_BASE_URL (e.g. http://192.168.1.152:8123/api) + HA_TOKEN.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -27,6 +30,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 
 def _log(msg: str) -> None:
@@ -36,6 +40,39 @@ def _log(msg: str) -> None:
     sys.stderr.write(f"[ha_client] {msg}\n")
 
 TIMEOUT = float(os.environ.get("HA_TIMEOUT", "5") or "5")
+# ★ A SERVICE CALL IS ANSWERED ONLY ONCE IT HAS BEEN CARRIED OUT (v0.130.5).
+# POST /services/<domain>/<service> returns when Home Assistant has finished
+# the service: for a scene, when every light in it has answered. The 04:00
+# wake-up scene on 2026-12-15 took 5.7 s, with one Z-Wave light coming on from
+# off, and the 5 s limit reported a scene that ran as one that never fired.
+# Only the services that wait on a device get it (DEVICE_DOMAINS); reads,
+# notifications and pushed states keep TIMEOUT. The wake-up scheduler posts its
+# cards before it rings due wake-ups, so a longer limit there delays alarms
+# while Home Assistant is hung.
+SERVICE_TIMEOUT = float(os.environ.get("HA_SERVICE_TIMEOUT", "15") or "15")
+# climate and tts are here because call_service() allows them; no feature calls them yet.
+DEVICE_DOMAINS = frozenset({"climate", "conversation", "light", "media_player", "scene", "tts"})
+
+
+class _NoReply:
+    """The text half of _request's reply, with status None, when Home Assistant
+    took the request and did not answer it in time: the request may still have
+    been carried out. Falsy, so a caller that only checks the text treats it as
+    an empty reply, as before."""
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "NO_REPLY"
+
+
+NO_REPLY = _NoReply()
+
+# The broker forwards for other processes and leaves the logging to them, so
+# it sets this False (see ha_broker.py).
+LOG_NO_REPLY = True
 # When HA is unreachable, short-circuit further calls for this long instead of
 # re-paying the (per-candidate × TIMEOUT) penalty on every call — otherwise a
 # flow that makes several reads while HA is down (e.g. the smart wake-up: scene +
@@ -87,15 +124,48 @@ def _candidates():
         yield _BROKER, ""
 
 
+def _waits_on_devices(method: str, path: str) -> bool:
+    """A service call Home Assistant answers only once a device has (DEVICE_DOMAINS). Pure."""
+    parts = _route(path).split("/")
+    return method == "POST" and len(parts) > 3 and parts[1] == "services" and parts[2] in DEVICE_DOMAINS
+
+
+def _acts(method: str, path: str) -> bool:
+    """A request that changes something in Home Assistant: a service call or a pushed state. Pure."""
+    return method == "POST" and _route(path).startswith(("/services/", "/states/"))
+
+
+def timeout_for(method: str, path: str) -> float:
+    """How long a request may wait for Home Assistant's answer: SERVICE_TIMEOUT
+    for a service call that waits on a device, TIMEOUT for everything else. Pure."""
+    return SERVICE_TIMEOUT if _waits_on_devices(method, path) else TIMEOUT
+
+
+def _route(path) -> str:
+    """The path without its query (a calendar read carries dates). Pure."""
+    try:
+        return urlsplit(str(path)).path
+    except ValueError:
+        return "?"
+
+
+def _logged_route(path) -> str:
+    """_route() for a log line: a notify service names a phone
+    (notify.mobile_app_<device>), so its target is left out, as push() does."""
+    route = _route(path)
+    return "/services/notify/…" if route.startswith("/services/notify/") else route
+
+
 def _broker_request(method: str, path: str, body):
     """One request through the broker. Returns (status, text) like the HTTP path;
     a refused request reads as (403, reason), so the callers' "HA said no"
-    handling applies. Raises OSError when the broker cannot be reached."""
+    handling applies, and one the broker sent without an answer reads as
+    (None, NO_REPLY). Raises OSError when the broker cannot be reached."""
     line = json.dumps({"method": method, "path": path, "body": body}).encode() + b"\n"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         # The broker answers only when its forward has finished, and a cold
         # forward may try both Supervisor addresses: wait for that worst case.
-        sock.settimeout(2 * TIMEOUT + 3)
+        sock.settimeout(2 * timeout_for(method, path) + 3)
         sock.connect(BROKER_SOCKET)
         sock.sendall(line)
         buf = b""
@@ -108,6 +178,8 @@ def _broker_request(method: str, path: str, body):
     if "refused" in reply:
         _log(f"broker refused {method} {path}: {reply['refused']}")
         return 403, str(reply["refused"])
+    if reply.get("no_reply") is True:
+        return None, NO_REPLY
     if reply.get("status") is None:
         raise OSError("broker could not reach Home Assistant")
     return int(reply["status"]), str(reply.get("text") or "")
@@ -117,12 +189,47 @@ _cached = None  # the first base that answered — skip dead hosts on later call
 _dead_until = 0.0  # if >now and nothing cached, every candidate was just failing
 
 
-def _request(method: str, path: str, body=None):
-    """One HA Core API call. Returns (status:int, text:str) or (None, None) when
-    no candidate host could be reached. Caches the first base that connects, and
-    negative-caches a total failure for NEG_TTL so back-to-back calls during an HA
-    outage don't each re-pay the full connect-timeout penalty."""
+def _no_reply(cand, method: str, path: str, waited: float, via: str = "", ended=None):
+    """The request went to `cand` and no answer came in time. Logs it and
+    returns (None, NO_REPLY); the caller returns that and tries no other address.
+    `ended` is how long it took when the connection closed before the limit
+    (the line then gives that, not a wait that did not happen).
+
+    A device that is slow to answer leaves Home Assistant answering everything
+    else, so the address is kept. A read, a notification or a pushed state that
+    gets no answer means Home Assistant itself is not answering: a process with
+    no address yet backs off for NEG_TTL, as it does when nothing could be
+    reached, so a flow of several reads waits once, not once per read."""
     global _cached, _dead_until
+    if LOG_NO_REPLY:
+        tail = "; it may still have carried it out" if _acts(method, path) else ""
+        how = f" within {waited:g} s" if ended is None else f": the connection ended after {ended:.1f} s"
+        _log(f"Home Assistant did not answer {method} {_logged_route(path)}{how}{via}{tail}")
+    if _waits_on_devices(method, path):
+        _cached = cand
+        _dead_until = 0.0
+    else:
+        _dead_until = time.time() + NEG_TTL
+    return None, NO_REPLY
+
+
+def _request(method: str, path: str, body=None):
+    """One HA Core API call. Returns (status:int, text:str); (None, None) when
+    no candidate host could be reached; (None, NO_REPLY) when the request was
+    sent and no answer came in time, so it may have been carried out. Caches the
+    first base that connects, and negative-caches a total failure for NEG_TTL so
+    back-to-back calls during an HA outage don't each re-pay the full
+    connect-timeout penalty.
+
+    ★ A REQUEST THAT WAS SENT IS NEVER SENT AGAIN (v0.130.5). Through v0.130.4 a
+    read timeout fell into the same `except` as a refused connection: it was
+    reported as Home Assistant unreachable, and with no address cached yet the
+    same request went on to the second Supervisor address, so a slow scene or
+    light could be switched twice. urllib raises URLError for a failure while
+    connecting or sending, and the raw error (TimeoutError, RemoteDisconnected)
+    for one while waiting for the answer; only the first moves on."""
+    global _cached, _dead_until
+    wait = timeout_for(method, path)
     if not _cached and time.time() < _dead_until:
         return None, None
     cands = [_cached] if _cached else list(_candidates())
@@ -132,16 +239,22 @@ def _request(method: str, path: str, body=None):
         if not cand:
             continue
         base, token = cand
+        t0 = time.monotonic()
         if base == _BROKER:
             try:
                 status, text = _broker_request(method, path, body)
             except socket.timeout:
-                # The broker is alive but slow: this call fails, later ones may not.
-                _log(f"Home Assistant broker timed out on {method} {path}")
-                return None, None
+                # The broker took the request and is still waiting on it.
+                return _no_reply(cand, method, path, 2 * wait + 3, " from the broker")
             except (OSError, ValueError) as exc:
                 _log(f"Home Assistant unreachable through the broker at {BROKER_SOCKET}: {exc}")
                 continue
+            if text is NO_REPLY:
+                # A forward that timed out took at least `wait`; one that came
+                # back well before it ended with the connection closing.
+                took = time.monotonic() - t0
+                return _no_reply(cand, method, path, wait, " (through the broker)",
+                                 ended=took if took < 0.9 * wait else None)
             _cached = cand
             _dead_until = 0.0
             return status, text
@@ -153,7 +266,7 @@ def _request(method: str, path: str, body=None):
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=wait) as resp:
                 _cached = cand
                 _dead_until = 0.0
                 return resp.status, resp.read().decode("utf-8", "replace")
@@ -164,8 +277,15 @@ def _request(method: str, path: str, body=None):
                 return exc.code, exc.read().decode("utf-8", "replace")
             except Exception:
                 return exc.code, ""
+        except (urllib.error.URLError, http.client.InvalidURL):
+            continue  # not sent: connection/DNS error — try the next candidate
+        # Sent, and no answer: it may have been carried out. Never resent.
+        except TimeoutError:
+            return _no_reply(cand, method, path, wait)
+        except (ConnectionError, http.client.HTTPException):
+            return _no_reply(cand, method, path, wait, ended=time.monotonic() - t0)
         except Exception:
-            continue  # connection/DNS error — try the next candidate
+            continue
     _dead_until = time.time() + NEG_TTL  # all candidates unreachable — back off briefly
     return None, None
 
@@ -229,14 +349,17 @@ def get_light_state(entity_id: str):
         return None
 
 
-def set_light(entity_id: str, turn_on: bool) -> bool:
+def set_light(entity_id: str, turn_on: bool) -> bool | None:
     """Call light.turn_on / light.turn_off for a single validated entity.
-    Returns True only if HA accepted the service call."""
+    Returns True only if HA accepted the service call, None when the call was
+    sent and not answered in time (the light may have switched), else False."""
     if not is_light_entity(entity_id):
         return False
     service = "turn_on" if turn_on else "turn_off"
-    status, _ = _request("POST", f"/services/light/{service}", {"entity_id": entity_id})
-    return status in (200, 201)
+    status, text = _request("POST", f"/services/light/{service}", {"entity_id": entity_id})
+    if status in (200, 201):
+        return True
+    return None if text is NO_REPLY else False
 
 
 # --------------------------------------------------------------------------- #
@@ -296,7 +419,9 @@ def converse(text: str, agent_id: str = "conversation.home_assistant",
     default this to a cloud agent for better phrasing; the trade is wrong here.
 
     (None, None) when HA is unreachable or the reply cannot be parsed, so the
-    caller can apologise out loud rather than sit in silence."""
+    caller can apologise out loud rather than sit in silence; (None, NO_REPLY)
+    when it was sent and not answered within SERVICE_TIMEOUT, so the command may
+    still have been carried out (v0.130.5)."""
     if not (text or "").strip():
         return None, None
     # NOTE the path convention: _request() prepends a base that ALREADY ends in
@@ -307,6 +432,8 @@ def converse(text: str, agent_id: str = "conversation.home_assistant",
     status, body = _request(
         "POST", "/services/conversation/process?return_response=true",
         {"text": text.strip(), "agent_id": agent_id, "language": language})
+    if status is None and body is NO_REPLY:
+        return None, NO_REPLY       # _request has logged it
     if status is None or status >= 300 or not body:
         _log(f"converse failed (status={status})")
         return None, None
@@ -319,9 +446,12 @@ def converse(text: str, agent_id: str = "conversation.home_assistant",
         return None, None
 
 
-def call_service(domain: str, service: str, data: dict | None = None) -> bool:
+def call_service(domain: str, service: str, data: dict | None = None) -> bool | None:
     """Call a HA service, restricted to the allow-listed domains. Returns True
-    only if HA accepted it. `data` is passed through as the service payload.
+    only if HA accepted it; None when the call was sent and not answered within
+    its limit, so it may still have been carried out (falsy, so a caller
+    that only tests the result treats it as not done); else False. `data` is
+    passed through as the service payload.
 
     NOTE: HA returns 200 even when the target entity does not exist, so a True
     result means "HA accepted the call", NOT "something actually happened". For a
@@ -333,11 +463,13 @@ def call_service(domain: str, service: str, data: dict | None = None) -> bool:
     if not re.fullmatch(r"[a-z_]+", service or ""):
         _log(f"refused malformed service name {service!r}")
         return False
-    status, _ = _request("POST", f"/services/{domain}/{service}", data or {})
-    ok = status in (200, 201)
-    if not ok:
-        _log(f"{domain}.{service} rejected (status={status}) target={(data or {}).get('entity_id')}")
-    return ok
+    status, text = _request("POST", f"/services/{domain}/{service}", data or {})
+    if status in (200, 201):
+        return True
+    if text is NO_REPLY:
+        return None         # _request has logged it
+    _log(f"{domain}.{service} rejected (status={status}) target={(data or {}).get('entity_id')}")
+    return False
 
 
 def entity_exists(entity_id: str) -> bool:
@@ -346,7 +478,7 @@ def entity_exists(entity_id: str) -> bool:
     return get_state(entity_id) is not None
 
 
-def set_state(entity_id: str, state, attributes: dict | None = None) -> bool:
+def set_state(entity_id: str, state, attributes: dict | None = None) -> bool | None:
     """Push an entity state into HA via the Core API (POST /states/<id>).
 
     This creates/updates a 'pushed' entity — it appears in the UI and is captured
@@ -354,19 +486,23 @@ def set_state(entity_id: str, state, attributes: dict | None = None) -> bool:
     so it clears on an HA restart until the next push repopulates it. That is fine
     for call-quality telemetry, where the latest value plus history is all we want.
 
-    Returns True on 200/201. HA rejects a non-finite / oversized state, so callers
-    should pass a plain number or short string (state is capped at 255 chars)."""
+    Returns True on 200/201, None when it was sent and not answered in time (it
+    may have landed), else False. HA rejects a non-finite / oversized state, so
+    callers should pass a plain number or short string (state is capped at 255
+    chars)."""
     if not is_entity_id(entity_id):
         _log(f"set_state refused malformed entity id {entity_id!r}")
         return False
     body = {"state": str(state)[:255]}
     if attributes:
         body["attributes"] = attributes
-    status, _ = _request("POST", f"/states/{entity_id}", body)
-    ok = status in (200, 201)
-    if not ok:
-        _log(f"set_state {entity_id} failed (status={status})")
-    return ok
+    status, text = _request("POST", f"/states/{entity_id}", body)
+    if status in (200, 201):
+        return True
+    if text is NO_REPLY:
+        return None         # _request has logged it
+    _log(f"set_state {entity_id} failed (status={status})")
+    return False
 
 
 def resolve_entities(entity_ids):
@@ -393,7 +529,7 @@ def resolve_entities(entity_ids):
     return present, missing, True
 
 
-def push(message: str, title: str = "Switchboard", target: str = "", critical: bool = False) -> bool:
+def push(message: str, title: str = "Switchboard", target: str = "", critical: bool = False) -> bool | None:
     """Send a MOBILE PUSH via `notify.<target>` — a notification that makes a sound.
 
     Deliberately separate from `notify()` above. That one posts to
@@ -413,7 +549,8 @@ def push(message: str, title: str = "Switchboard", target: str = "", critical: b
     thing that failed is an alarm. Reserved for genuine delivery failures.
 
     Returns False (never raises) when no target is configured, so a caller can
-    fall back to the drawer card.
+    fall back to the drawer card; None when the push was sent and not answered
+    in time, so it may have reached the phone (falsy: the card still follows).
     """
     tgt = (target or "").strip().replace("notify.", "", 1)
     if not tgt or not message.strip():
@@ -422,8 +559,10 @@ def push(message: str, title: str = "Switchboard", target: str = "", critical: b
     if critical:
         # iOS companion-app critical alert; Android ignores the extra keys.
         data["data"] = {"push": {"sound": {"name": "default", "critical": 1, "volume": 1.0}}}
-    status, _ = _request("POST", f"/services/notify/{tgt}", data)
+    status, text = _request("POST", f"/services/notify/{tgt}", data)
     ok = status is not None and status < 300
+    if not ok and text is NO_REPLY:
+        return None         # _request has logged it, without the target
     if not ok:
         # The target is an option value that names a phone (notify.mobile_app_<device>):
         # say which kind of call failed, never where it was going.
@@ -431,19 +570,23 @@ def push(message: str, title: str = "Switchboard", target: str = "", critical: b
     return ok
 
 
-def notify(message: str, title: str = "Switchboard", notification_id: str = "") -> bool:
+def notify(message: str, title: str = "Switchboard", notification_id: str = "") -> bool | None:
     """Create/replace a Home Assistant persistent notification (the bell menu), so
     an event that is otherwise log-only — a missed wake-up — is actually surfaced
     to the user. Deliberately its own path, NOT via call_service's voice-flow
-    domain allow-list. Returns True only if HA accepted it."""
+    domain allow-list. Returns True only if HA accepted it; None when it was sent
+    and not answered in time (falsy, so a caller keeps it and posts it again:
+    the notification id makes the second post replace the first)."""
     data = {"message": str(message)[:500], "title": str(title)[:120]}
     if notification_id:
         data["notification_id"] = re.sub(r"[^a-z0-9_]", "_", str(notification_id).lower())[:64]
-    status, _ = _request("POST", "/services/persistent_notification/create", data)
-    ok = status in (200, 201)
-    if not ok:
-        _log(f"persistent_notification.create failed (status={status})")
-    return ok
+    status, text = _request("POST", "/services/persistent_notification/create", data)
+    if status in (200, 201):
+        return True
+    if text is NO_REPLY:
+        return None         # _request has logged it
+    _log(f"persistent_notification.create failed (status={status})")
+    return False
 
 
 def ha_location():
