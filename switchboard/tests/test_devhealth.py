@@ -345,7 +345,8 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
     _process). `state_path` is its alert-latch file: by default each call gets
     a fresh one, so one test's alerts never reach the next test's run().
     `notify_ok(cycle, title)`, or a bool, is what Home Assistant answers each
-    post (every post is recorded either way). `retry`, a notify_retry module,
+    post (every post is recorded either way); None is a post sent and not
+    answered, as ha_client gives it since v0.130.5. `retry`, a notify_retry module,
     is what the poller imports by that name for this run (False: no such
     module, so nothing is kept); without it the import resolves as it
     otherwise would. `boot` is the host's boot id the run reads (the content
@@ -366,7 +367,8 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
         notes.append((title or "", msg))
         if timeline is not None:
             timeline.append((n["c"], title or "", msg))
-        return bool(notify_ok(n["c"], title or "") if callable(notify_ok) else notify_ok)
+        ans = notify_ok(n["c"], title or "") if callable(notify_ok) else notify_ok
+        return None if ans is None else bool(ans)      # None: sent, not answered
     ha.notify = _notify
 
     def _get(eid):
@@ -3116,6 +3118,277 @@ def test_a_card_the_retry_gave_up_on_is_raised_again_after_a_restart() -> None:
           and (r1[2] or {}).get("gateway", {}).get("alerted") == "critical"
           and r1[2]["gateway"].get("announced") is False)
     nr.clear()
+
+
+def test_an_unconfirmed_alert_is_closed_after_a_restart_when_the_device_is_back() -> None:
+    """v0.130.6. The CRITICAL is sent at 960 s and Home Assistant never answers
+    it, nor any retry: the card may be in the drawer, or not. The latch says
+    so (unconfirmed, not shown). After a restart with the gateway back, the
+    first read after the grace closes it, as for an alert that was shown, and
+    the card says the alert may not have been shown. Before, the latch was
+    ignored as never shown, and a card that had landed stayed up."""
+    nr = _nr_copy("notify_retry_devhealth_unconfirmed")
+    try:
+        (r1, r2), state = _lives(_run(lambda k: k >= 2, cycles=9, retry=nr, notify_ok=None),
+                                 _run(lambda k: False, cycles=6, retry=nr))
+        gw = (r1[2] or {}).get("gateway") or {}
+        check(f"unconfirmed: precondition — the CRITICAL was sent at 960 s ({_gw_of(r1)})",
+              _gw_of(r1)[:1] == [(8, _GW_CRIT)])
+        check(f"unconfirmed: on disk, not shown but unconfirmed ({gw})",
+              gw.get("alerted") == "critical" and gw.get("announced") is False
+              and gw.get("unconfirmed") is True)
+        check(f"unconfirmed: one recovery on the first read after the grace ({_gw_of(r2)})",
+              _gw_of(r2) == [(3, _GW_OK)])
+        msgs = [m for _c, t, m in r2[1] if t == _GW_OK]
+        check(f"unconfirmed: the recovery says the alert may not have been shown ({msgs})",
+              msgs == ["GXW gateway recovered — back to normal. The latest alert was not "
+                       "confirmed as shown, so it may not have been."])
+        check("unconfirmed: the latch on disk is cleared",
+              _saved(state)["gateway"]["alerted"] is None)
+    finally:
+        nr.clear()
+
+
+def test_an_unconfirmed_alert_still_out_after_a_restart_is_raised_again() -> None:
+    """The same unconfirmed CRITICAL, the gateway still down after the
+    restart: it may never have been shown, so it is raised again, as a latch
+    never sent would be (600 s), not taken for an alert already out. Its
+    second card is the alert's own wording, with no note."""
+    nr = _nr_copy("notify_retry_devhealth_unconfirmed_down")
+    try:
+        (r1, r2), state = _lives(_run(lambda k: k >= 2, cycles=9, retry=nr, notify_ok=None),
+                                 _run(lambda k: True, cycles=6, retry=nr))
+        check(f"unconfirmed down: raised again after the restart ({_gw_of(r2)})",
+              _gw_of(r2) == [(5, _GW_CRIT)])
+        check("unconfirmed down: its card is the alert's own",
+              all("not confirmed as shown" not in m for _c, _t, m in r2[1]))
+        gw = _saved(state)["gateway"]
+        check(f"unconfirmed down: now shown on disk, no unconfirmed key ({gw})",
+              gw.get("alerted") == "critical" and gw.get("announced") is True
+              and "unconfirmed" not in gw)
+    finally:
+        nr.clear()
+
+
+def test_a_card_refused_then_unanswered_on_retry_is_closed_after_a_restart() -> None:
+    """Refused at 960 s (kept, not shown), then its retry at 1080 s is sent and
+    not answered: from then a card may be in the drawer, and the latch says
+    unconfirmed. Restarted with the gateway back, the alert is closed. A card
+    refused on every post is not (the control): nothing of it can be shown."""
+    nr = _nr_copy("notify_retry_devhealth_retry_unanswered")
+    try:
+        first = _run(lambda k: k >= 2, cycles=10, retry=nr,
+                     notify_ok=lambda c, t: False if c == 8 else None)
+        (r1, r2), _state = _lives(first, _run(lambda k: False, cycles=6, retry=nr))
+        gw = (r1[2] or {}).get("gateway") or {}
+        check(f"retry unanswered: precondition — refused, then re-posted ({_gw_of(r1)})",
+              _gw_of(r1)[:2] == [(8, _GW_CRIT), (9, _GW_CRIT)])
+        check(f"retry unanswered: the latch says unconfirmed ({gw})",
+              gw.get("announced") is False and gw.get("unconfirmed") is True)
+        check(f"retry unanswered: closed after the restart ({_gw_of(r2)})",
+              _gw_of(r2) == [(3, _GW_OK)])
+        nr.clear()
+        (r1, r2), _state = _lives(_run(lambda k: k >= 2, cycles=10, retry=nr, notify_ok=False),
+                                  _run(lambda k: False, cycles=6, retry=nr))
+        check("retry unanswered: control — refused every time, no unconfirmed key, no recovery",
+              "unconfirmed" not in ((r1[2] or {}).get("gateway") or {}) and _gw_of(r2) == [])
+    finally:
+        nr.clear()
+
+
+def test_a_refused_escalation_over_an_unanswered_card_is_closed_after_a_restart() -> None:
+    """The degraded card (two ports down) is sent and never answered; the
+    CRITICAL that replaces it by id is refused. The degraded card may still
+    be in the drawer, so the CRITICAL's latch says unconfirmed, and a restart
+    with the gateway back closes it."""
+    nr = _nr_copy("notify_retry_devhealth_escalation")
+    try:
+        ports = lambda k: ["11", "12"] if k in (2, 3) else (k >= 4)  # noqa: E731
+        (r1, r2), _state = _lives(
+            _run(ports, cycles=14, retry=nr,
+                 notify_ok=lambda c, t: None if t == _GW_DEG else False),
+            _run(lambda k: False, cycles=6, retry=nr))
+        gw = (r1[2] or {}).get("gateway") or {}
+        check(f"escalation: precondition — degraded, then the CRITICAL at 13 ({_gw_of(r1)})",
+              _gw_of(r1)[0] == (8, _GW_DEG) and _gw_of(r1)[-1] == (13, _GW_CRIT))
+        check(f"escalation: the CRITICAL's latch says unconfirmed ({gw})",
+              gw.get("alerted") == "critical" and gw.get("unconfirmed") is True)
+        check(f"escalation: closed after the restart ({_gw_of(r2)})", _gw_of(r2) == [(3, _GW_OK)])
+    finally:
+        nr.clear()
+
+
+def test_an_unconfirmed_alert_raised_again_and_refused_is_still_closed_after_a_second_restart() -> None:
+    """Review round 1 (v0.130.6). The CRITICAL got no answer (life 1). After a
+    restart the gateway is still down: it is raised again, and Home Assistant
+    refuses that post and every retry (life 2). Life 1's card may still be in
+    the drawer, so the latch stays unconfirmed, and a second restart with the
+    gateway back closes it (life 3). Before, the refused re-raise was saved as
+    never shown and life 3 posted nothing. Life 2 with alerts off (nothing
+    sent) keeps it the same way."""
+    nr = _nr_copy("notify_retry_devhealth_second_restart")
+    for label, life_2 in (("refused", {"notify_ok": False}),
+                          ("alerts off", {"env": {"DEVICE_HEALTH_ALERTS": "false"}})):
+        try:
+            (_r1, r2, r3), _state = _lives(
+                _run(lambda k: k >= 2, cycles=9, retry=nr, notify_ok=None),
+                _run(lambda k: True, cycles=8, retry=nr, **life_2),
+                _run(lambda k: False, cycles=6, retry=nr))
+            gw = (r2[2] or {}).get("gateway") or {}
+            check(f"second restart ({label}): life 2's latch is still unconfirmed ({gw})",
+                  gw.get("alerted") == "critical" and gw.get("announced") is False
+                  and gw.get("unconfirmed") is True)
+            check(f"second restart ({label}): life 3 closes it ({_gw_of(r3)})",
+                  _gw_of(r3) == [(3, _GW_OK)])
+        finally:
+            nr.clear()
+
+
+def test_a_refused_escalation_over_an_accepted_card_is_closed_after_a_restart() -> None:
+    """Review round 1: the degraded card was ACCEPTED, so it is in the drawer;
+    the CRITICAL that replaces it by id is refused. Saved as never shown
+    (before v0.130.6), a restart with the gateway back left the degraded card
+    up. It is saved unconfirmed, and closed."""
+    nr = _nr_copy("notify_retry_devhealth_escalation_accepted")
+    try:
+        ports = lambda k: ["11", "12"] if k in (2, 3) else (k >= 4)  # noqa: E731
+        (r1, r2), _state = _lives(
+            _run(ports, cycles=14, retry=nr, notify_ok=lambda c, t: t == _GW_DEG),
+            _run(lambda k: False, cycles=6, retry=nr))
+        gw = (r1[2] or {}).get("gateway") or {}
+        check(f"escalation over accepted: precondition ({_gw_of(r1)})",
+              _gw_of(r1)[0] == (8, _GW_DEG) and _gw_of(r1)[-1][1] == _GW_CRIT)
+        check(f"escalation over accepted: the CRITICAL is saved unconfirmed ({gw})",
+              gw.get("announced") is False and gw.get("unconfirmed") is True)
+        check(f"escalation over accepted: closed after the restart ({_gw_of(r2)})",
+              _gw_of(r2) == [(3, _GW_OK)])
+        msgs = [m for _c, t, m in r2[1] if t == _GW_OK]
+        check(f"escalation over accepted: the note claims no unanswered post ({msgs})",
+              len(msgs) == 1 and msgs[0].endswith(
+                  " The latest alert was not confirmed as shown, so it may not have been."))
+    finally:
+        nr.clear()
+
+
+def test_an_accepted_recovery_ends_what_a_later_refused_alert_inherits() -> None:
+    """The control for the two above: the first CRITICAL and its recovery are
+    accepted (a recovery refused once and posted by its retry counts the same),
+    so nothing of the first episode is in the drawer. A second CRITICAL that
+    is refused on every post is saved as never shown, and a restart with the
+    gateway back posts nothing for a card nobody has."""
+    nr = _nr_copy("notify_retry_devhealth_episode_ended")
+    ports = lambda k: (2 <= k <= 3) or k >= 6  # noqa: E731
+    for label, ok in (("accepted", lambda c, t: c < 14),
+                      ("posted by its retry", lambda c, t: c < 14 and c != 10)):
+        try:
+            (r1, r2), _state = _lives(_run(ports, cycles=22, retry=nr, notify_ok=ok),
+                                      _run(lambda k: False, cycles=6, retry=nr))
+            gw = (r1[2] or {}).get("gateway") or {}
+            check(f"episode ended ({label}): precondition ({_gw_of(r1)})",
+                  _gw_of(r1)[:2] == [(8, _GW_CRIT), (10, _GW_OK)]
+                  and (18, _GW_CRIT) in _gw_of(r1))
+            check(f"episode ended ({label}): the second CRITICAL is never shown ({gw})",
+                  gw.get("announced") is False and "unconfirmed" not in gw)
+            check(f"episode ended ({label}): no recovery after the restart ({_gw_of(r2)})",
+                  _gw_of(r2) == [])
+        finally:
+            nr.clear()
+
+
+def test_an_unanswered_card_dropped_long_ago_still_marks_a_refused_escalation() -> None:
+    """The degraded card got no answer, and its retry gave up; more than
+    LOST_KEEP later the CRITICAL that replaces it is refused. notify_retry no
+    longer names the dropped card in a note, but it may still be in the
+    drawer: the CRITICAL is saved unconfirmed and closed after a restart."""
+    nr = _nr_copy("notify_retry_devhealth_lost_keep")
+    real = nr.RETRY_FOR, nr.LOST_KEEP
+    try:
+        nr.RETRY_FOR, nr.LOST_KEEP = -1, -1
+        ports = lambda k: ["11", "12"] if k in (2, 3) else (k >= 4)  # noqa: E731
+        (r1, r2), _state = _lives(
+            _run(ports, cycles=14, retry=nr,
+                 notify_ok=lambda c, t: None if t == _GW_DEG else False),
+            _run(lambda k: False, cycles=6, retry=nr))
+        gw = (r1[2] or {}).get("gateway") or {}
+        check(f"lost keep: saved unconfirmed ({gw})", gw.get("unconfirmed") is True)
+        check(f"lost keep: closed after the restart ({_gw_of(r2)})", _gw_of(r2) == [(3, _GW_OK)])
+    finally:
+        nr.RETRY_FOR, nr.LOST_KEEP = real
+        nr.clear()
+
+
+def test_an_unconfirmed_alert_with_no_retry_module_is_still_closed_after_a_restart() -> None:
+    """With no notify_retry the card is posted once (_send's fallback), and its
+    None still reaches the latch: unconfirmed, closed after the restart."""
+    (r1, r2), _state = _lives(_run(lambda k: k >= 2, cycles=9, retry=False, notify_ok=None),
+                              _run(lambda k: False, cycles=6, retry=False))
+    gw = (r1[2] or {}).get("gateway") or {}
+    check(f"no retry module: unconfirmed on disk ({gw})", gw.get("unconfirmed") is True)
+    check(f"no retry module: closed after the restart ({_gw_of(r2)})", _gw_of(r2) == [(3, _GW_OK)])
+
+
+def test_an_unconfirmed_alert_from_another_boot_is_not_closed() -> None:
+    """A host reboot restarts Home Assistant, which empties the drawer: an
+    unconfirmed latch from the previous boot is ignored like a shown one, so
+    a gateway already back posts nothing, and one still down is raised."""
+    for life_2, want in ((_run(lambda k: False, cycles=6, boot="b" * 32), []),
+                         (_run(lambda k: True, cycles=6, boot="b" * 32), [(5, _GW_CRIT)])):
+        (_r1, r2), _state = _lives(_run(lambda k: k >= 2, cycles=9, retry=False, notify_ok=None),
+                                   life_2)
+        check(f"other boot: unconfirmed latch ignored -> {want} ({_gw_of(r2)})",
+              _gw_of(r2) == want)
+
+
+def test_health_transition_raises_a_restored_unconfirmed_alert_again_or_closes_it() -> None:
+    """The state machine: restored unconfirmed, the same level is raised again
+    (it may never have been shown), and 'ok' closes it, flagging the close."""
+    st = {"alerted": "degraded", "level": "degraded", "restored_unconfirmed": True}
+    check("transition: first unhealthy cycle, nothing yet", dh.health_transition("degraded", st) == "")
+    check("transition: the same level is raised again after min_cycles",
+          dh.health_transition("degraded", st) == "degraded"
+          and "restored_unconfirmed" not in st)
+    check("transition: once raised, the same level stays quiet",
+          dh.health_transition("degraded", st) == "")
+    st = {"alerted": "critical", "level": "critical", "restored_unconfirmed": True}
+    check("transition: ok closes it, flagged",
+          dh.health_transition("ok", st) == "recovered" and st.get("closing_unconfirmed") is True)
+    st = {"alerted": "critical", "level": "critical", "restored_unconfirmed": True}
+    check("transition: a lapse closes it too, flagged",
+          dh.health_transition("ok", st, fresh_evidence=False) == "stale-clear"
+          and st.get("closing_unconfirmed") is True)
+    st = {"alerted": "critical", "level": "critical"}
+    check("transition: control — a shown alert's close is not flagged",
+          dh.health_transition("ok", st) == "recovered" and "closing_unconfirmed" not in st)
+
+
+def test_the_latch_round_trips_an_unconfirmed_alert() -> None:
+    """latch_record writes `unconfirmed` only for an alert not shown while a card
+    of it may be in the drawer (st["unconfirmed"], set by _raise), so every
+    other record is the one earlier versions wrote;
+    a shown or unconfirmed latch is trusted, a refused one is not, and the
+    restore marks an unconfirmed one."""
+    now = 1_800_000_000.0
+    base = {"alerted": "critical", "reasons": ["x"], "at": now - 60}
+    rec = dh.latch_record({**base, "announced": False, "unconfirmed": True})
+    check(f"round trip: unconfirmed written ({rec})", rec.get("unconfirmed") is True)
+    check("round trip: shown wins over unconfirmed",
+          "unconfirmed" not in dh.latch_record({**base, "announced": True, "unconfirmed": True}))
+    check("round trip: refused has no key",
+          "unconfirmed" not in dh.latch_record({**base, "announced": False}))
+    check("round trip: an unconfirmed latch is trusted", dh._latch_trusted(rec, now))
+    check("round trip: a refused one is not",
+          not dh._latch_trusted({**rec, "unconfirmed": False}, now))
+    check("round trip: unconfirmed must be exactly true",
+          not dh._latch_trusted({**rec, "unconfirmed": 1}, now))
+    st: dict = {}
+    dh.restore_latch(st, rec)
+    check(f"round trip: restored, out, marked ({st})",
+          st.get("alerted") == "critical" and st.get("restored_unconfirmed") is True
+          and st.get("announced") is False and st.get("unconfirmed") is True)
+    st = {}
+    dh.restore_latch(st, {**rec, "announced": True})
+    check("round trip: a shown latch is restored unmarked",
+          "restored_unconfirmed" not in st and st.get("announced") is True)
 
 
 def test_an_alert_raised_with_alerts_off_is_raised_after_a_restart() -> None:

@@ -1554,9 +1554,11 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
     fake ha_client a push() that records (title, message, kwargs) and returns
     `push_ok`; without it the fake has no push at all, as every older fake.
     `notify_ok` is what the fake's notify() answers (each post is recorded
-    either way). `retry`, a notify_retry module, is what the poller imports by
-    that name for this run; without it the import resolves as it otherwise
-    would. `state_path` is the outage latch file; by default each call gets a
+    either way); a function is asked with the post's number, from 1, and None
+    is a post sent and not answered (v0.130.5). `push_ok` likewise. `retry`,
+    a notify_retry module, is what the poller imports by that name for this
+    run (False: no such module, so nothing is kept); without it the import
+    resolves as it otherwise would. `state_path` is the outage latch file; by default each call gets a
     fresh one, so one test's outage never reaches the next test's run().
     `mod` is the poller to run (default `pm`; a restart can run a fresh copy,
     _process). `boot` is the host's boot id the run reads (the content of its
@@ -1566,10 +1568,14 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
     pm = mod or globals()["pm"]
     notes = []
     ha = types.ModuleType("ha_client")
-    ha.notify = lambda msg, **kw: notes.append((kw.get("title", ""), msg)) or notify_ok
+    def _answer(ok, k):
+        return ok(k) if isinstance(ok, types.FunctionType) else ok
+    ha.notify = lambda msg, **kw: (notes.append((kw.get("title", ""), msg))
+                                   or _answer(notify_ok, len(notes)))
     ha.set_state = lambda *a, **k: True
     if pushes is not None:
-        ha.push = lambda msg, **kw: pushes.append((kw.get("title", ""), msg, kw)) or push_ok
+        ha.push = lambda msg, **kw: (pushes.append((kw.get("title", ""), msg, kw))
+                                     or _answer(push_ok, len(pushes)))
     opts = {"link_health_alerts": alerts}
     if target is not None:
         opts["wakeup_push_target"] = target
@@ -1606,7 +1612,7 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
         pm.BOOT_ID_PATH = boot_path
         sys.modules["ha_client"] = ha
         if retry is not None:
-            sys.modules["notify_retry"] = retry
+            sys.modules["notify_retry"] = retry or None    # False: no such module
         pm.OUTAGE_STATE_PATH = state_path or os.path.join(
             tempfile.mkdtemp(prefix="sb-outage-"), "link-outage.json")
         pm._load_options = lambda: dict(opts)
@@ -2601,7 +2607,7 @@ def test_the_outage_latch_round_trips_and_degrades_safely() -> None:
     check("latch: an unwritable path returns False, never raises",
           pm.save_outage_state(True, now, os.path.join(p, "under-a-file", "x.json")) is False)
     check("latch: run() loads the latch at start",
-          "load_outage_alerted(" in __import__("inspect").getsource(pm.run))
+          "load_outage_latch(" in __import__("inspect").getsource(pm.run))
 
 
 def _published(summ, phones=None):
@@ -3218,17 +3224,20 @@ def _lives(*runs, state=None):
     process), against ONE latch file, on _BOOT_A unless it gives its own
     `boot` (a host reboot). Returns ([(card titles, push titles, the latch's
     stderr lines (the saved alert's, the boot id's), the latch file's content
-    or None, all of stderr) per run], the latch file)."""
+    or None, all of stderr) per run], the latch file). A run's `retry` False
+    runs it with no notify_retry."""
     import io
     state = state or _outage_file()
     out = []
     for r in runs:
         r, pushes, err, real_err = dict(r), [], io.StringIO(), sys.stderr
         r.setdefault("target", _TARGET)
+        retry = r.pop("retry", None)
         try:
             sys.stderr = err
             notes = _drive_samples(r.pop("samples"), pushes=pushes, state_path=state,
-                                   mod=_process(), retry=_nr_copy("notify_retry_rtpmon_life"),
+                                   mod=_process(), retry=(_nr_copy("notify_retry_rtpmon_life")
+                                                          if retry is None else retry),
                                    **r)
         finally:
             sys.stderr = real_err
@@ -3247,6 +3256,275 @@ _OUT_CARD, _BACK_CARD = "Switchboard: phones unreachable", "Switchboard: phones 
 _OUT_PUSH, _BACK_PUSH = "Switchboard: phones down", "Switchboard: phones back"
 _OUTAGE = [(_S_UP, []), (_S_ALL_DOWN, []), (_S_ALL_DOWN, [])]       # 'down' on cycle 2
 _STILL_DOWN_THEN_BACK = [(_S_ALL_DOWN, [])] * 4 + [(_S_UP, [])] * 2
+
+
+_BACK_UNSURE = (" The latest outage alert was not confirmed as shown, so it may not "
+                "have been.")
+_BACK_AGAIN = [(_S_UP, [])] * 3                                     # 'up' on cycle 2
+
+
+def _lives_msgs(*runs):
+    """_lives, plus each run's card messages."""
+    import types as _t
+    msgs: list = []
+    real = _drive_samples.__globals__["_drive_samples"]
+
+    def _spy(samples, **kw):
+        notes = real(samples, **kw)
+        msgs.append([m for _t2, m in notes])
+        return notes
+    _drive_samples.__globals__["_drive_samples"] = _spy
+    try:
+        out, state = _lives(*runs)
+    finally:
+        _drive_samples.__globals__["_drive_samples"] = real
+    return out, state, msgs
+
+
+def test_a_down_sent_and_never_confirmed_is_closed_after_a_restart() -> None:
+    """v0.130.6. The 'down' card and push are sent and Home Assistant answers
+    neither (nor the card's retry): either may have reached the reader. The
+    latch says so (not shown; unconfirmed on both). Restarted with the phones
+    back, two settled clear samples close it, card and push, and the card says
+    the 'down' may not have been shown. Before, the latch was taken for one
+    never shown, and a 'down' card that had landed stayed up."""
+    (r1, r2), _s, msgs = _lives_msgs({"samples": _OUTAGE + [(_S_ALL_DOWN, [])],
+                                       "notify_ok": None, "push_ok": None},
+                                      {"samples": _BACK_AGAIN})
+    check(f"unconfirmed: precondition — the 'down' was sent, card and push ({r1[0]}, {r1[1]})",
+          r1[0][:1] == [_OUT_CARD] and r1[1] == [_OUT_PUSH])
+    check(f"unconfirmed: on disk, not shown, unconfirmed on both ({r1[3]})",
+          r1[3].get("alerted") is True and r1[3].get("announced") is False
+          and r1[3].get("unconfirmed") == ["card", "push"])
+    check(f"unconfirmed: closed, card and push ({r2[0]}, {r2[1]})",
+          r2[0] == [_BACK_CARD] and r2[1] == [_BACK_PUSH])
+    check(f"unconfirmed: the card says the 'down' may not have been shown ({msgs[1]})",
+          len(msgs[1]) == 1 and msgs[1][0].endswith(_BACK_UNSURE))
+    check(f"unconfirmed: the latch is cleared ({r2[3]})", r2[3].get("alerted") is False)
+    check("unconfirmed: the restart says what it restored, with no value",
+          "restored the fleet-outage alert raised before the restart, not confirmed as "
+          "shown on its card and phone push: raised again if the phones are still down, "
+          "closed on the card and phone push if they are back" in r2[4])
+
+
+def test_a_restored_unconfirmed_down_closes_only_the_channels_that_may_have_landed() -> None:
+    """The 'up' goes only where the 'down' may be: a recovery push for a
+    'down' push that was refused would close an alert its reader never had,
+    and a card for one Home Assistant refused on every post is the same."""
+    (r1, r2), _s, msgs = _lives_msgs({"samples": _OUTAGE, "notify_ok": None, "push_ok": False},
+                                      {"samples": _BACK_AGAIN})
+    check(f"card only: saved ({r1[3]})", r1[3].get("unconfirmed") == ["card"])
+    check(f"card only: the card closes it, no push ({r2[0]}, {r2[1]})",
+          r2[0] == [_BACK_CARD] and r2[1] == [])
+    (r1, r2), _s, msgs = _lives_msgs({"samples": _OUTAGE + [(_S_ALL_DOWN, [])],
+                                       "notify_ok": False, "push_ok": None},
+                                      {"samples": _BACK_AGAIN})
+    check(f"push only: saved ({r1[3]})", r1[3].get("unconfirmed") == ["push"])
+    check(f"push only: the push closes it, no card ({r2[0]}, {r2[1]})",
+          r2[0] == [] and r2[1] == [_BACK_PUSH])
+    (r1, r2), _s, msgs = _lives_msgs({"samples": _OUTAGE, "notify_ok": False, "push_ok": False},
+                                      {"samples": _BACK_AGAIN})
+    check(f"control: refused on both -> no key, nothing posted ({r1[3]}, {r2[0]}, {r2[1]})",
+          "unconfirmed" not in r1[3] and r2[0] == [] and r2[1] == [])
+
+
+def test_a_down_sent_and_never_confirmed_still_down_after_a_restart_is_raised_again() -> None:
+    """The phones are still down after the restart: the 'down' may never have
+    been seen, so it is raised again, card and push, on the second settled
+    outage sample, in its own words, and saved as shown. Then its recovery,
+    with no note: that 'down' was confirmed."""
+    (r1, r2), _s, msgs = _lives_msgs({"samples": _OUTAGE, "notify_ok": None, "push_ok": None},
+                                      {"samples": _STILL_DOWN_THEN_BACK})
+    check(f"still down: raised again, then recovered ({r2[0]}, {r2[1]})",
+          r2[0] == [_OUT_CARD, _BACK_CARD] and r2[1] == [_OUT_PUSH, _BACK_PUSH])
+    check(f"still down: no note on either card ({msgs[1]})",
+          all(_BACK_UNSURE not in m for m in msgs[1]))
+
+
+def test_a_down_card_refused_then_unanswered_on_retry_is_closed_after_a_restart() -> None:
+    """Refused at first (kept, not shown), then its retry is sent and not
+    answered: from then the card may be in the drawer, and the latch is
+    rewritten to list it as unconfirmed. Restarted with the phones back, it
+    is closed."""
+    (r1, r2), _s, msgs = _lives_msgs(
+        {"samples": _OUTAGE + [(_S_ALL_DOWN, [])], "push_ok": False,
+         "notify_ok": lambda k: False if k == 1 else None},
+        {"samples": _BACK_AGAIN})
+    check(f"retry unanswered: precondition — refused, re-posted ({r1[0]})",
+          r1[0] == [_OUT_CARD, _OUT_CARD])
+    check(f"retry unanswered: the latch lists the card ({r1[3]})",
+          r1[3].get("announced") is False and r1[3].get("unconfirmed") == ["card"])
+    check(f"retry unanswered: closed, card only ({r2[0]}, {r2[1]})",
+          r2[0] == [_BACK_CARD] and r2[1] == [])
+
+
+def test_an_unconfirmed_down_with_no_retry_module_is_still_closed_after_a_restart() -> None:
+    """With no notify_retry the card is posted once (_send's fallback), and its
+    None still reaches the latch: the card is listed, and closed after the
+    restart."""
+    (r1, r2), _s, _m = _lives_msgs({"samples": _OUTAGE, "notify_ok": None, "push_ok": False,
+                                    "retry": False},
+                                   {"samples": _BACK_AGAIN, "retry": False})
+    check(f"no retry module: the card is listed ({r1[3]})", r1[3].get("unconfirmed") == ["card"])
+    check(f"no retry module: closed, card only ({r2[0]}, {r2[1]})",
+          r2[0] == [_BACK_CARD] and r2[1] == [])
+
+
+def test_a_refused_down_that_replaced_an_unanswered_card_is_closed_after_a_restart() -> None:
+    """The first outage's 'down' card got no answer; every post after it is
+    refused: its 'up', then a second outage's 'down'. Each replaced the one
+    before by id in notify_retry, so the first card, which may have landed, is
+    still the one in the drawer. The latch says so from the second 'down'
+    itself, so a restart in that very cycle closes it."""
+    seq = _OUTAGE + [(_S_UP, [])] * 2 + [(_S_ALL_DOWN, [])] * 2
+    (r1, r2), _s, _m = _lives_msgs({"samples": seq, "push_ok": False,
+                                    "notify_ok": lambda k: None if k == 1 else False},
+                                   {"samples": _BACK_AGAIN})
+    check(f"carried: precondition — the last post is the second 'down', after an 'up' ({r1[0]})",
+          r1[0][-1:] == [_OUT_CARD] and _BACK_CARD in r1[0])
+    check(f"carried: the latch lists the card ({r1[3]})",
+          r1[3].get("announced") is False and r1[3].get("unconfirmed") == ["card"])
+    check(f"carried: closed after the restart ({r2[0]})", r2[0] == [_BACK_CARD])
+
+
+def test_an_unconfirmed_down_raised_again_and_refused_is_still_closed_after_a_second_restart() -> None:
+    """Review round 1 (v0.130.6). Life 1: the 'down' card and push got no
+    answer. Life 2, after a restart, the phones are still down: the 'down' is
+    raised again and Home Assistant refuses it. Life 1's card and push may
+    still be out, so the latch keeps listing both, and life 3, after a second
+    restart with the phones back, closes them. Before, the refused re-raise
+    dropped the list and life 3 posted nothing. A re-raise whose push gets no
+    answer keeps the card listed too, and one muted (alerts off, nothing
+    sent) keeps the list as it was."""
+    still_down = [(_S_ALL_DOWN, [])] * 3                               # 'down' on cycle 2
+    for label, life_2 in (("refused", {"notify_ok": False, "push_ok": False}),
+                          ("card refused, push unanswered", {"notify_ok": False, "push_ok": None}),
+                          ("muted", {"alerts": False})):
+        (_r1, r2, r3), _s = _lives({"samples": _OUTAGE, "notify_ok": None, "push_ok": None},
+                                   {"samples": still_down, **life_2},
+                                   {"samples": _BACK_AGAIN})
+        check(f"second restart ({label}): life 2's latch lists both ({r2[3]})",
+              r2[3].get("alerted") is True and r2[3].get("announced") is False
+              and r2[3].get("unconfirmed") == ["card", "push"])
+        check(f"second restart ({label}): life 3 closes card and push ({r3[0]}, {r3[1]})",
+              r3[0] == [_BACK_CARD] and r3[1] == [_BACK_PUSH])
+
+
+def test_a_refused_down_over_an_accepted_card_is_closed_after_a_restart() -> None:
+    """Review round 1: the first 'down' card was ACCEPTED; its 'up' card was
+    refused on every post, so the 'down' card is still in the drawer; a second
+    'down' is refused too. Saved as never shown (before v0.130.6), a restart
+    with the phones back left 'phones unreachable' up. The card is listed as
+    unconfirmed, and closed."""
+    seq = _OUTAGE + [(_S_UP, [])] * 2 + [(_S_ALL_DOWN, [])] * 2
+    (r1, r2), _s, _m = _lives_msgs({"samples": seq, "push_ok": False,
+                                    "notify_ok": lambda k: k == 1},
+                                   {"samples": _BACK_AGAIN})
+    check(f"over accepted: precondition — down, up, down ({r1[0]})",
+          r1[0][0] == _OUT_CARD and _BACK_CARD in r1[0] and r1[0][-1] == _OUT_CARD)
+    check(f"over accepted: the card is listed ({r1[3]})",
+          r1[3].get("announced") is False and r1[3].get("unconfirmed") == ["card"])
+    check(f"over accepted: closed after the restart ({r2[0]})", r2[0] == [_BACK_CARD])
+
+
+def test_a_restored_shown_down_whose_up_is_refused_marks_a_later_refused_down() -> None:
+    """Life 1: the 'down' is shown. Life 2, after a restart: the phones come
+    back and the 'up' card is refused on every post, so life 1's card is still
+    in the drawer; then the phones go down again and that 'down' is refused
+    too. The card is listed as unconfirmed, and life 3 closes it."""
+    seq = _BACK_AGAIN + [(_S_ALL_DOWN, [])] * 2                      # 'up' on 2, 'down' on 4
+    (_r1, r2, r3), _s = _lives({"samples": _OUTAGE},
+                               {"samples": seq, "notify_ok": False, "push_ok": False},
+                               {"samples": _BACK_AGAIN})
+    check(f"restored shown: precondition — up then down, refused ({r2[0]})",
+          r2[0][0] == _BACK_CARD and r2[0][-1] == _OUT_CARD)
+    check(f"restored shown: the card is listed ({r2[3]})",
+          r2[3].get("announced") is False and r2[3].get("unconfirmed") == ["card"])
+    check(f"restored shown: life 3 closes it ({r3[0]})", r3[0] == [_BACK_CARD])
+
+
+def test_a_down_shown_by_its_push_whose_card_retry_went_unanswered_marks_a_later_down() -> None:
+    """The 'down' push is delivered (the alert is shown); its card is refused,
+    and the card's retry gets no answer, so it may be in the drawer as well.
+    The 'up' card is refused, and a second 'down' is refused on both channels:
+    the card is listed as unconfirmed, and a restart with the phones back
+    closes it."""
+    seq = _OUTAGE + [(_S_UP, [])] * 2 + [(_S_ALL_DOWN, [])] * 2
+    (r1, r2), _s, _m = _lives_msgs({"samples": seq, "push_ok": lambda k: k == 1,
+                                    "notify_ok": lambda k: None if k == 2 else False},
+                                   {"samples": _BACK_AGAIN})
+    check(f"push shown: precondition — the first 'down' push delivered ({r1[1]})",
+          r1[1][:1] == [_OUT_PUSH] and _BACK_CARD in r1[0] and r1[0][-1] == _OUT_CARD)
+    check(f"push shown: the second 'down' lists the card ({r1[3]})",
+          r1[3].get("announced") is False and r1[3].get("unconfirmed") == ["card"])
+    check(f"push shown: closed after the restart ({r2[0]})", r2[0] == [_BACK_CARD])
+
+
+def test_an_accepted_up_ends_what_a_later_refused_down_inherits() -> None:
+    """The control: the first 'down' and its 'up' card are accepted (an 'up'
+    refused once and posted by its retry counts the same), so no outage card
+    is in the drawer. A second 'down' refused on every post is saved as never
+    shown, and a restart with the phones back posts nothing."""
+    for label, seq, ok in (
+            ("accepted", _OUTAGE + [(_S_UP, [])] * 2 + [(_S_ALL_DOWN, [])] * 2,
+             lambda k: k <= 2),
+            ("posted by its retry", _OUTAGE + [(_S_UP, [])] * 3 + [(_S_ALL_DOWN, [])] * 2,
+             lambda k: k in (1, 3))):
+        (r1, r2), _s, _m = _lives_msgs({"samples": seq, "push_ok": False, "notify_ok": ok},
+                                       {"samples": _BACK_AGAIN})
+        check(f"up ended it ({label}): precondition ({r1[0]})",
+              _BACK_CARD in r1[0] and r1[0][-1] == _OUT_CARD)
+        check(f"up ended it ({label}): the second 'down' is never shown ({r1[3]})",
+              r1[3].get("announced") is False and "unconfirmed" not in r1[3])
+        check(f"up ended it ({label}): nothing after the restart ({r2[0]}, {r2[1]})",
+              r2[0] == [] and r2[1] == [])
+
+
+def test_an_unconfirmed_down_from_another_boot_is_not_closed() -> None:
+    """A host reboot emptied the drawer: an unconfirmed latch from the
+    previous boot is ignored, logged as such, as a shown one is."""
+    (r1, r2), _s, _m = _lives_msgs({"samples": _OUTAGE, "notify_ok": None, "push_ok": None},
+                                    {"samples": _BACK_AGAIN, "boot": _BOOT_B})
+    check(f"other boot: nothing posted ({r2[0]}, {r2[1]})", r2[0] == [] and r2[1] == [])
+    check(f"other boot: one line says why ({r2[2]!r})",
+          r2[2].count("\n") == 1 and "host reboot" in r2[2])
+
+
+def test_load_outage_latch_judges_the_unconfirmed_channels() -> None:
+    """The unconfirmed list must be a non-empty list of known channels, on a
+    latch not shown, within the age and on this boot; anything else is no
+    latch, as an unshown one always was. A shown latch ignores the key."""
+    import tempfile as _tf
+    now = 1_800_000_000.0
+    p = os.path.join(_tf.mkdtemp(prefix="sb-outage-"), "link-outage.json")
+
+    def _load(rec, boot=None):
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        return pm.load_outage_latch(p, now=now, boot=boot)
+    base = {"alerted": True, "down_at": int(now - 60), "announced": False, "boot": _BOOT_A}
+    check("latch: card and push", _load({**base, "unconfirmed": ["push", "card"]})
+          == (False, ["card", "push"]))
+    check("latch: a repeat is one", _load({**base, "unconfirmed": ["card", "card"]})
+          == (False, ["card"]))
+    for bad in ([], ["sms"], ["card", 1], "card", True, None, [["card"]], {"card": 1}):
+        check(f"latch: {bad!r} is no latch", _load({**base, "unconfirmed": bad}) == (False, []))
+    check("latch: shown ignores the key",
+          _load({**base, "announced": True, "unconfirmed": ["card"]}) == (True, []))
+    check("latch: too old is no latch",
+          _load({**base, "down_at": int(now - 8 * 86400), "unconfirmed": ["card"]})
+          == (False, []))
+    check("latch: another boot is no latch",
+          _load({**base, "unconfirmed": ["card"]}, boot=_BOOT_B) == (False, []))
+    check("latch: load_outage_alerted still says False for it",
+          pm.load_outage_alerted(p, now=now) is False)
+    pm.save_outage_state(True, now, p, announced=False, boot=_BOOT_A, unconfirmed=["push", "x"])
+    check("save: unknown channels are not written",
+          json.load(open(p)).get("unconfirmed") == ["push"])
+    pm.save_outage_state(True, now, p, announced=True, boot=_BOOT_A, unconfirmed=["card"])
+    check("save: a shown latch has no key", "unconfirmed" not in json.load(open(p)))
+    pm.save_outage_state(False, now, p, unconfirmed=["card"])
+    check("save: a cleared latch has no key", "unconfirmed" not in json.load(open(p)))
 
 
 def test_after_a_host_reboot_a_fleet_still_down_is_announced_again() -> None:

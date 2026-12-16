@@ -252,12 +252,15 @@ def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> No
             log(f"could not post the undelivered-wake-up card: {exc}")
 
 
-def _card(msg: str, title: str, nid: str) -> bool:
+def _card(msg: str, title: str, nid: str) -> bool | None:
     """A drawer card that survives Home Assistant being away: notify_retry keeps
     it if refused and tick() re-posts it (_flush_cards). The scheduler starts
-    before Home Assistant Core, so a refusal is most likely right after a boot."""
+    before Home Assistant Core, so a refusal is most likely right after a boot.
+    True: accepted; None: sent and not answered (kept as for a refusal);
+    False: refused."""
     if notify_retry is None:
-        return bool(ha_client.notify(msg, title=title, notification_id=nid))
+        result = ha_client.notify(msg, title=title, notification_id=nid)
+        return None if result is None else bool(result)
     return notify_retry.send(ha_client, msg, title, nid, tag="switchboard-wakeup")
 
 

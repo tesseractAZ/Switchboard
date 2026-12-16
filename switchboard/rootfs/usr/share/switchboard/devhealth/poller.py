@@ -1211,12 +1211,23 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
     Silence would have been more honest; saying which of the two happened is
     better still.
     The consecutive-cycle gate rejects a single flaky poll (one dropped Wi-Fi frame,
-    a transient API timeout)."""
+    a transient API timeout).
+
+    ★ AN ALERT RESTORED UNCONFIRMED (st["restored_unconfirmed"], v0.130.6) is one
+    not shown before a restart while a card of it, or an earlier alert card of
+    the device, may be in the drawer (_raise): its own card got no answer, or it
+    was refused or not sent over a card that was shown or may have been. It is
+    out, so a recovery closes it (and
+    st["closing_unconfirmed"] tells _raise to say the alert may not have been
+    shown); but the same level does not count as already announced, so an
+    unhealthy device raises it again, as a fresh one would."""
     if level == "ok":
         st["cycles"] = 0
         st["level"] = "ok"
         if st.get("alerted"):
             st["alerted"] = None
+            if st.pop("restored_unconfirmed", False):
+                st["closing_unconfirmed"] = True
             return "recovered" if fresh_evidence else "stale-clear"
         return ""
     # unhealthy (degraded/critical)
@@ -1227,7 +1238,8 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
         st["level"] = level
     if st["cycles"] < min_cycles:
         return ""
-    prev = st.get("alerted")
+    # A restored unconfirmed alert counts as not yet raised (see above).
+    prev = None if st.pop("restored_unconfirmed", False) else st.get("alerted")
     # fire when we haven't alerted yet, or the situation escalated above what we alerted
     if prev is None or _RANK[level] > _RANK[prev]:
         st["alerted"] = level
@@ -1804,7 +1816,7 @@ def _publish_gateway_unknown(reason: str, gw_exts: list[str]) -> None:
 _retry_missing_logged = False
 
 
-def _send(ha_client, message: str, title: str, nid: str) -> bool:
+def _send(ha_client, message: str, title: str, nid: str) -> bool | None:
     """Every alert this poller raises goes through here. The alert is raised once,
     on a transition, so one Home Assistant refusal used to lose it for good
     (2026-11-07: three alerts got a 502 while Core restarted after a host reboot).
@@ -1817,7 +1829,8 @@ def _send(ha_client, message: str, title: str, nid: str) -> bool:
             _retry_missing_logged = True
             print(f"[devhealth] notify_retry unavailable ({e}); alerts are sent "
                   "once, with no retry", flush=True)
-        return bool(ha_client.notify(message, title=title, notification_id=nid))
+        result = ha_client.notify(message, title=title, notification_id=nid)
+        return None if result is None else bool(result)
     return notify_retry.send(ha_client, message, title, nid, tag="devhealth")
 
 
@@ -1834,10 +1847,22 @@ def _flush_notifications() -> None:
         print(f"[devhealth] notification retry error: {e}", flush=True)
 
 
-def _notify(device: str, event: str, reasons: list[str]) -> bool:
+# The closing card of an alert restored unconfirmed (see health_transition).
+# True of each way a latch is saved unconfirmed (_raise): the alert's own card
+# got no answer, or it was refused or not sent while an earlier alert card of
+# the device was shown or may have been.
+UNCONFIRMED_NOTE = " The latest alert was not confirmed as shown, so it may not have been."
+
+
+def _notify(device: str, event: str, reasons: list[str],
+            earlier_unconfirmed: bool = False) -> bool | None:
     """Post a device's card. True when Home Assistant accepted it on this call
-    (the latch records it as shown); False when alerts are off, or the card
-    was refused, whether or not notify_retry kept it."""
+    (the latch records it as shown); None when it was sent and not answered
+    (it may exist: the latch records it as unconfirmed); False when alerts are
+    off, or the card was refused, whether or not notify_retry kept it.
+    `earlier_unconfirmed`: a recovery that closes an alert restored
+    unconfirmed, whose card may never have been shown."""
+    note = UNCONFIRMED_NOTE if earlier_unconfirmed else ""
     if os.environ.get("DEVICE_HEALTH_ALERTS", "true").lower() in ("false", "0", "no"):
         return False
     try:
@@ -1847,7 +1872,7 @@ def _notify(device: str, event: str, reasons: list[str]) -> bool:
     nid = f"switchboard_{device}_health"
     label = "Cordless" if device == "cordless" else "GXW gateway"
     if event == "recovered":
-        return _send(ha_client, f"{label} recovered — back to normal.",
+        return _send(ha_client, f"{label} recovered — back to normal.{note}",
                      f"Switchboard: {label.lower()} OK", nid)
     if event == "stale-clear":
         # NOT "back to normal" -- nothing was re-measured. Say what actually
@@ -1855,7 +1880,7 @@ def _notify(device: str, event: str, reasons: list[str]) -> bool:
         return _send(ha_client,
                      f"The {label.lower()} alert cleared because its evidence aged out — "
                      "nothing new was measured. Treat the current state as unknown until "
-                     "the next call.",
+                     f"the next call.{note}",
                      f"Switchboard: {label.lower()} alert lapsed", nid)
     why = "; ".join(reasons) or event
     title = f"Switchboard: {label.lower()} {'CRITICAL' if event == 'critical' else 'degraded'}"
@@ -1877,13 +1902,21 @@ def _notify(device: str, event: str, reasons: list[str]) -> bool:
 # and clear_is_fresh read them), when it was raised, whether its card was
 # SHOWN, the host boot it was raised on, and, for a poor call alone, the end
 # of the call it rests on (clear_is_fresh tells a lapse from a recovery by
-# it). A latch is restored only when its card was shown: Home Assistant
+# it). A latch is restored as shown when its card was shown: Home Assistant
 # accepted it, or notify_retry posted it later (run() asks notify_retry.status
 # after each flush). One raised with device_health_alerts off, refused and
 # lost with the process before its retry, or given up on by the retry, is not
 # "already out": the restarted process raises the condition again if it
 # persists. No counter is saved (cycles, the gateway's last sample fed, the
 # registration count, the down runs), so counting starts over.
+#
+# ★ v0.130.6: ONE NOT SHOWN WHILE A CARD MAY BE IN THE DRAWER IS RESTORED TOO,
+# as unconfirmed: its own card got no answer (v0.130.5: it may have landed),
+# or it was refused or not sent while an earlier alert card of the device was
+# shown or may have been (st["card_out"], see _raise). Forgotten, it left a
+# card that had landed in the drawer after the device recovered.
+# restore_latch marks it: a recovery closes it, and a device still unhealthy
+# raises it again.
 #
 # ★ NOR IS ONE RAISED BEFORE A HOST REBOOT. Home Assistant Core keeps
 # persistent notifications in memory, and it restarted with the host, so the
@@ -1952,14 +1985,27 @@ def latch_record(st: dict, boot: str | None = None) -> dict:
     at, end = st.get("at"), st.get("mos_call_end")
     # clear_is_fresh reads the call's end only when no other reason is out.
     mos_only = all(r.startswith(MOS_REASON) for r in reasons)
-    return {"alerted": alerted, "reasons": reasons, "at": int(at) if _number(at) else None,
-            "announced": bool(st.get("announced")),
-            "call_end": end if mos_only and _number(end) else None, "boot": boot}
+    announced = bool(st.get("announced"))
+    rec = {"alerted": alerted, "reasons": reasons, "at": int(at) if _number(at) else None,
+           "announced": announced,
+           "call_end": end if mos_only and _number(end) else None, "boot": boot}
+    # Not shown while a card may be in the drawer (v0.130.6; see _raise and
+    # restore_latch). Written only when
+    # true, so every other record is the one earlier versions wrote and read.
+    if not announced and st.get("unconfirmed"):
+        rec["unconfirmed"] = True
+    return rec
 
 
 def _latch_trusted(rec: dict, now: float) -> bool:
+    """Shown, or not shown while a card of it may be in the drawer (v0.130.6:
+    restored unconfirmed, see restore_latch and _raise); either way well
+    formed and dated within the bound. Any other is not trusted: no card of
+    it can be in the drawer, and the alert is raised afresh if it is still
+    out."""
     reasons, at, end = rec.get("reasons"), rec.get("at"), rec.get("call_end")
-    return (rec.get("alerted") in ALERT_LEVELS and rec.get("announced") is True
+    shown = rec.get("announced") is True or rec.get("unconfirmed") is True
+    return (rec.get("alerted") in ALERT_LEVELS and shown
             and _finite(at) and 0 <= now - at <= ALERT_STATE_MAX_AGE_S
             and isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)
             and (end is None or _finite(end))
@@ -2000,7 +2046,8 @@ def read_alert_latches(path: str | None = None) -> dict | None:
 def load_alert_latches(path: str | None = None, now: float | None = None,
                        boot: str | None = None) -> dict:
     """{device: saved latch} for each device whose alert a previous process
-    left out and that can be trusted: alerted at a level, its card shown,
+    left out and that can be trusted: alerted at a level, its card shown, or
+    not shown while a card of it may be in the drawer (see restore_latch),
     raised between ALERT_STATE_MAX_AGE_S ago and `now`, and not on a host
     boot other than `boot` (the current one; None, or none saved: not
     compared). Never raises. A missing file, or a device with no alert out,
@@ -2060,10 +2107,24 @@ def save_alert_latches(latches: dict, path: str | None = None) -> bool:
 
 def restore_latch(st: dict, rec: dict) -> None:
     """Put a trusted saved latch back on a fresh device alert state: alerted,
-    and level, at the saved level, its reasons, when it was raised, shown. No
-    count is restored, so the cycle count starts over at 0."""
+    and level, at the saved level, its reasons, when it was raised, whether it
+    was shown, and card_out (a card of it is in the drawer, or may be). No
+    count is restored, so the cycle count starts over at 0.
+
+    ★ A latch not shown while a card may be in the drawer (v0.130.6: saved
+    unconfirmed by _raise) is restored too, but marked restored_unconfirmed: a
+    card may be in the drawer, so a
+    recovery must close it, yet it may never have landed, so an unhealthy
+    device raises it again (health_transition). Not restored, a CRITICAL card
+    that had landed stayed in the drawer after the device recovered across a
+    restart."""
+    unconfirmed = rec.get("announced") is not True
     st.update({"alerted": rec["alerted"], "level": rec["alerted"],
-               "reasons": list(rec["reasons"]), "at": rec["at"], "announced": True})
+               "reasons": list(rec["reasons"]), "at": rec["at"],
+               "announced": not unconfirmed, "unconfirmed": unconfirmed,
+               "card_out": True})
+    if unconfirmed:
+        st["restored_unconfirmed"] = True
     if rec.get("call_end") is not None:
         st["mos_call_end"] = float(rec["call_end"])
 
@@ -2099,31 +2160,71 @@ def _card_status(device: str) -> str:
         return ""
 
 
+def _card_unanswered(device: str) -> bool:
+    """notify_retry's word on the card it keeps or dropped for a device: a post
+    of it (or of an earlier card it replaced) was sent and not answered, so a
+    card may be in the drawer though none was accepted. False with no
+    notify_retry or an older one."""
+    try:
+        import notify_retry
+        return bool(getattr(notify_retry, "unanswered", lambda _nid: False)(
+            f"switchboard_{device}_health"))
+    except Exception:  # noqa: BLE001 — an older or absent module keeps nothing
+        return False
+
+
 def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> None:
     """Post a device's event and note on its alert state what the latch
     saves: for an alert, when it was raised and whether its card was shown.
     Its reasons are run()'s to keep: the cordless's can rest on more than this
-    card says (reasons_after), and through v0.130.1 the card's replaced them. `kept[device]` says notify_retry holds the card, refused (a
-    card accepted at once is never held). A refused recovery is held too:
-    once posted it marks `announced`, which no latch reads while no alert is
-    out, and the next event sets both afresh."""
-    shown = _notify(device, ev, reasons)
+    card says (reasons_after), and through v0.130.1 the card's replaced them.
+    `kept[device]` is the event whose card notify_retry holds, refused or
+    unanswered (a card accepted at once is never held), or False. A held
+    recovery marks `announced` once posted, which no latch reads while no
+    alert is out, and the next event sets both afresh.
+
+    ★ st["card_out"] (v0.130.6): an alert card of this device may be in the
+    drawer: one was accepted or sent and not answered, or a restored latch
+    says so, and no recovery card has been accepted since. An alert whose own
+    card is not shown (refused, unanswered, or alerts off) is saved as
+    unconfirmed while it holds: before, a refused CRITICAL over an accepted
+    'degraded', or a refused re-raise of an alert restored unconfirmed, was
+    saved as never shown, so the next restart left the earlier card up."""
+    closing = ev in ("recovered", "stale-clear") and st.pop("closing_unconfirmed", False)
+    # The keyword only when it is true: a three-argument _notify keeps working.
+    shown = (_notify(device, ev, reasons, earlier_unconfirmed=True) if closing
+             else _notify(device, ev, reasons))
     if ev in ALERT_LEVELS:
         st["at"], st["announced"] = time.time(), bool(shown)
-    kept[device] = _card_status(device) == "pending"
+        # Not shown, but a card may be in the drawer: this one was sent and
+        # not answered, or an earlier one was shown or may have been (a kept
+        # card whose retry went unanswered counts: _note_posted).
+        st["unconfirmed"] = not shown and (shown is None or bool(st.get("card_out")))
+        st["card_out"] = bool(shown) or shown is None or st["unconfirmed"]
+    elif shown:
+        st["card_out"] = False          # the recovery replaced it, by id
+    kept[device] = ev if _card_status(device) == "pending" else False
 
 
 def _note_posted(device: str, st: dict, kept: dict) -> None:
     """After a flush: the alert card notify_retry kept for a device (set by
     _raise for its latest event) has been shown once it is no longer pending
-    and the retry did not give up on it."""
-    if not kept.get(device):
+    and the retry did not give up on it. A retry of an alert card sent and not
+    answered may have put it in the drawer, so until then the latch says
+    unconfirmed. A held recovery, once posted, has replaced the alert card
+    (st["card_out"], see _raise)."""
+    ev = kept.get(device)
+    if not ev:
         return
+    alert = ev in ALERT_LEVELS
+    if alert and _card_unanswered(device):
+        st["unconfirmed"] = st["card_out"] = True
     fate = _card_status(device)
     if fate == "pending":
         return
     if fate == "":
         st["announced"] = True
+        st["card_out"] = alert
     kept[device] = False
 
 
@@ -2169,7 +2270,9 @@ def run() -> None:
           f"gateway_ports={','.join(gw_exts)} every {interval}s", flush=True)
     # An alert a previous process left out on this host boot, its card shown,
     # is restored (see load_alert_latches): its recovery still closes the
-    # card, and the same condition, or a milder one, is not raised again.
+    # card, and the same condition, or a milder one, is not raised again. One
+    # not shown while a card of it may be in the drawer is restored too, and
+    # raised again if it is still out (restore_latch).
     boot = read_boot_id()
     if boot is None:
         # Said once, so a host on which the reboot check cannot work shows it.
@@ -2179,8 +2282,13 @@ def run() -> None:
     for device, st in (("cordless", cst), ("gateway", gst)):
         if device in restored:
             restore_latch(st, restored[device])
-            print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
-                  "the restart", flush=True)
+            if st.get("restored_unconfirmed"):
+                print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
+                      "the restart, not confirmed as shown: raised again if it is still "
+                      "out, closed if not", flush=True)
+            else:
+                print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
+                      "the restart", flush=True)
     # The latches as last saved, and the devices whose refused card
     # notify_retry holds. A file holding anything but no latch or the state
     # restored from it (a latch ignored above, a corrupt file) is written over
