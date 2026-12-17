@@ -1050,7 +1050,7 @@ def test_run_loop_judges_freshness_before_clearing_the_cordless_alert() -> None:
         dh._publish_cordless = lambda *a, **k: None
         dh._publish_gateway = lambda *a, **k: None
         dh.read_rollup = lambda not_before=None: None
-        dh._notify = lambda device, event, reasons: events.append((device, event))
+        dh._notify = lambda device, event, reasons, **_kw: events.append((device, event))
         dh.time.sleep = _sleep
         try:
             dh.run()
@@ -5524,6 +5524,718 @@ def test_unread_gateway_ports() -> None:
     check("unread ports: gateway ports only, in port order, not those down",
           dh.unread_gateway_ports(attrs, ["11", "12", "13"], ["12"]) == ["11"])
     check("unread ports: none listed", dh.unread_gateway_ports({}, ["11"], []) == [])
+
+
+# ── v0.130.7: an alert's close is owed until it lands ──────────────────────────
+
+_GW_CLEARED = "Switchboard: gxw gateway alert cleared"
+_CL_CLEARED = "Switchboard: cordless alert cleared"
+_DATED_RE = (r"\d\d:\d\d on (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} "
+             r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)")
+
+
+def _owed(life, device="gateway"):
+    saved = life[2] or {}
+    return (saved.get(device) or {}).get("owed")
+
+
+def _logged(fn):
+    """fn()'s result and everything it printed (stdout and stderr)."""
+    import contextlib
+    import io
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        result = fn()
+    return result, out.getvalue() + err.getvalue()
+
+
+def _fake_clocked(nr, clk):
+    """notify_retry `nr` on the loop's own fake clock, so its hour and its
+    longer window pass as the loop's cycles do."""
+    import types
+    nr.time = types.SimpleNamespace(time=clk.time, monotonic=clk.monotonic,
+                                    localtime=time.localtime, strftime=time.strftime)
+    return nr
+
+
+def test_a_recovery_refused_and_lost_to_a_restart_is_closed_after_it() -> None:
+    """v0.130.7. The GXW is down from sample 2 to 3: CRITICAL at 960 s,
+    accepted, and the recovery at 1200 s is refused, and refused again on its
+    retry. The add-on restarts. Before, the latch had been cleared when the
+    recovery fired, the queue died with the process, and the CRITICAL card
+    stayed in the drawer for good. The cleared latch now carries the close
+    owed (one a v0.130.6 reader skips: alerted is null), and the restarted
+    process posts it at once, in the past tense, dated, making no claim about
+    the gateway now. Once it is accepted, the latch says nothing is owed."""
+    import re
+    nr = _nr_copy("notify_retry_devhealth_owed")
+    (r1, r2), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12, retry=nr,
+                               notify_ok=lambda c, t: "OK" not in t),
+                          _run(lambda k: False, cycles=6, retry=nr))
+    check(f"owed: precondition — CRITICAL shown, its recovery refused ({_gw_of(r1)})",
+          _gw_of(r1)[:2] == [(8, _GW_CRIT), (10, _GW_OK)])
+    owed, rec = _owed(r1), (r1[2] or {}).get("gateway") or {}
+    check(f"owed: the cleared latch carries the close owed ({rec})",
+          rec.get("alerted") is None and rec.get("reasons") == [] and rec.get("at") is None
+          and isinstance(owed, dict) and owed.get("level") == "critical"
+          and owed.get("event") == "recovered" and owed.get("unconfirmed") is False
+          and owed.get("boot") == _BOOT_A and isinstance(owed.get("cleared"), int)
+          and _START + 1200 <= owed["cleared"] <= _START + 1260)
+    check(f"owed: the restarted process posts the close at once ({_gw_of(r2)})",
+          _gw_of(r2) == [(0, _GW_CLEARED)])
+    msg = [m for _c, t, m in r2[1] if t == _GW_CLEARED][0]
+    check(f"owed: past tense, dated, no claim about now ({msg!r})",
+          re.fullmatch(r"The GXW gateway critical alert cleared at " + _DATED_RE
+                       + r": the gateway read healthy again\. No card saying so was "
+                       r"confirmed as shown\.", msg) is not None)
+    check(f"owed: once accepted, nothing is owed ({r2[2]})",
+          _owed(r2) is None and (r2[2] or {}).get("gateway", {}).get("alerted") is None)
+
+
+def test_a_recovery_accepted_at_once_owes_nothing() -> None:
+    """The control: a recovery card accepted on its first post closes the
+    alert card, by id, and the cleared latch is the record earlier versions
+    wrote, with no "owed" key."""
+    (r1,), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12))
+    check(f"accepted: CRITICAL then OK ({_gw_of(r1)})",
+          _gw_of(r1) == [(8, _GW_CRIT), (10, _GW_OK)])
+    check(f"accepted: the cleared record, exactly as before ({r1[2]})",
+          r1[2]["gateway"] == {"alerted": None, "reasons": [], "at": None,
+                               "announced": False, "call_end": None})
+
+
+def test_a_recovery_sent_while_alerts_are_off_is_closed_once_they_are_on() -> None:
+    """The CRITICAL card is shown; the add-on restarts with device health
+    alerts off (turning them back on takes another restart), and the gateway
+    recovers: nothing is sent. Before, the latch was cleared all the same, and
+    once alerts were on the CRITICAL card stayed. The close is owed: a restart
+    still off says so and posts nothing, and the first with alerts on posts
+    it."""
+    off = {"CORDLESS_EXT": "19", "DEVICE_HEALTH_ALERTS": "false"}
+    ((r1, r2, r3, r4), _s), log = _logged(lambda: _lives(
+        _run(lambda k: k >= 2, cycles=10), _run(lambda k: False, cycles=8, env=off),
+        _run(lambda k: False, cycles=3, env=off), _run(lambda k: False, cycles=3)))
+    check(f"muted: precondition — CRITICAL shown, then nothing sent ({_gw_of(r1)}, {_gw_of(r2)})",
+          _gw_of(r1) == [(8, _GW_CRIT)] and _gw_of(r2) == [])
+    check(f"muted: the close is owed ({_owed(r2)})",
+          (_owed(r2) or {}).get("level") == "critical")
+    check(f"muted: still off -> nothing posted, still owed ({_gw_of(r3)}, {_owed(r3)})",
+          _gw_of(r3) == [] and _owed(r3) == _owed(r2))
+    check("muted: ...and the log says nothing is posted until alerts are on",
+          "device health alerts are off, so nothing is posted until they are on" in log)
+    check(f"muted: alerts on -> the close is posted, and nothing is owed ({_gw_of(r4)})",
+          _gw_of(r4) == [(0, _GW_CLEARED)] and _owed(r4) is None)
+    check("muted: ...and the log says so",
+          "with no card saying so confirmed as shown: its close is posted now" in log)
+
+
+def test_an_alert_not_confirmed_as_shown_says_so_in_its_late_close() -> None:
+    """The CRITICAL card gets no answer (v0.130.5: it may have landed), and no
+    retry module keeps it. Its recovery is refused. The restarted process's
+    close says the alert itself may not have been shown, as v0.130.6's
+    recovery of an alert restored unconfirmed does."""
+    (r1, r2), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12, retry=False,
+                               notify_ok=lambda c, t: None if "CRITICAL" in t else False),
+                          _run(lambda k: False, cycles=3, retry=False))
+    check(f"unconfirmed: owed, the alert not shown ({_owed(r1)})",
+          (_owed(r1) or {}).get("unconfirmed") is True)
+    msg = [m for _c, t, m in r2[1] if t == _GW_CLEARED]
+    check(f"unconfirmed: the close carries the note ({msg})",
+          len(msg) == 1 and msg[0].endswith("No card saying so was confirmed as shown."
+                                            + dh.UNCONFIRMED_NOTE))
+
+
+def test_the_late_close_texts_are_true_for_each_way_an_alert_clears() -> None:
+    """_notify's "closed" card, posted straight to Home Assistant (no retry
+    module): a recovery and a lapse, each dated, in the past tense, with the
+    note only for an alert not confirmed as shown."""
+    import re
+    import types
+    posts = []
+    ha = types.ModuleType("ha_client")
+    ha.notify = lambda msg, title=None, notification_id=None: posts.append(
+        (title, msg, notification_id)) or True
+    real_ha, real_nr = sys.modules.get("ha_client"), sys.modules.get("notify_retry", "absent")
+    sys.modules["ha_client"], sys.modules["notify_retry"] = ha, None
+    real_env = dict(os.environ)
+    try:
+        os.environ.pop("DEVICE_HEALTH_ALERTS", None)
+        cleared = time.time() - 3 * 86400
+        for device, owed, title, text in (
+                ("gateway", {"level": "critical", "cleared": cleared, "event": "recovered",
+                             "unconfirmed": False}, _GW_CLEARED,
+                 r"The GXW gateway critical alert cleared at " + _DATED_RE
+                 + r": the gateway read healthy again\. No card saying so was confirmed "
+                 r"as shown\."),
+                ("cordless", {"level": "degraded", "cleared": cleared, "event": "stale-clear",
+                              "unconfirmed": True}, _CL_LAPSED,
+                 r"The cordless degraded alert lapsed at " + _DATED_RE
+                 + r": its evidence aged out, and nothing new was measured\. No card saying "
+                 r"so was confirmed as shown\. The latest alert was not confirmed as shown, "
+                 r"so it may not have been\.")):
+            posts.clear()
+            shown = dh._notify(device, "closed", [], owed=owed)
+            check(f"closed text: {device} {owed['event']} posted once ({posts})",
+                  shown is True and len(posts) == 1
+                  and posts[0][0] == title and posts[0][2] == f"switchboard_{device}_health")
+            check(f"closed text: {device} {owed['event']} reads true ({posts[0][1]!r})",
+                  re.fullmatch(text, posts[0][1]) is not None)
+        os.environ["DEVICE_HEALTH_ALERTS"] = "false"
+        posts.clear()
+        check("closed text: alerts off -> nothing posted",
+              dh._notify("gateway", "closed", [], owed={"level": "critical", "cleared": cleared,
+                                                         "event": "recovered"}) is False
+              and posts == [])
+    finally:
+        os.environ.clear(); os.environ.update(real_env)
+        if real_ha is None:
+            sys.modules.pop("ha_client", None)
+        else:
+            sys.modules["ha_client"] = real_ha
+        if real_nr == "absent":
+            sys.modules.pop("notify_retry", None)
+        else:
+            sys.modules["notify_retry"] = real_nr
+
+
+def test_a_recovery_refused_for_hours_is_kept_until_it_lands() -> None:
+    """Home Assistant refuses the recovery for hours, with the add-on up.
+    Before, notify_retry dropped it after an hour and the CRITICAL card stayed
+    for good. It is now kept for up to 7 days after the clear: retried each
+    cycle for the hour, then hourly, as ONE card, so the card that lands says
+    once that it was sent late and lists no copy of itself as an alert never
+    delivered. Never accepted, it is given up on after 7 days, with one line,
+    and the latch stops carrying it."""
+    for accept_from, cycles in ((200, 260), (None, 5100)):
+        nr = _nr_copy("notify_retry_devhealth_window")
+        clk = _Clock()
+        _fake_clocked(nr, clk)
+        state, tl = _state_file(), []
+        _r, log = _logged(lambda: _drive_loop(
+            _gw_sampled(lambda k: 2 <= k <= 3), cycles, interval=120, clock=clk, timeline=tl,
+            retry=nr, env={"CORDLESS_EXT": "19"}, state_path=state,
+            notify_ok=lambda c, t: not ("OK" in t and (accept_from is None or c < accept_from)))[0])
+        oks = [c for c, t, _m in tl if t == _GW_OK]
+        gaps = sorted({b - a for a, b in zip(oks, oks[1:])})
+        check(f"window {accept_from}: each cycle for the hour, then hourly ({oks[:3]}…, {gaps})",
+              oks[:31] == list(range(10, 41)) and gaps == [1, 30])
+        saved = _saved(state)["gateway"]
+        if accept_from is not None:
+            last = [m for c, t, m in tl if t == _GW_OK][-1]
+            check(f"window: lands at the first hourly retry after HA accepts ({oks[-1]})",
+                  oks[-1] == 221)
+            check(f"window: ONE late note, no copy of itself listed ({last!r})",
+                  last.count("Sent late") == 1 and "Not delivered" not in last
+                  and last.startswith("GXW gateway recovered — back to normal."))
+            check(f"window: once posted, nothing is owed ({saved})", "owed" not in saved)
+        else:
+            # The recovery is raised at cycle 10; its window ends 5,040
+            # cycles (7 days) later. The last hourly retry inside it is the
+            # last post: none lands after it.
+            check(f"window: no post after 7 days from the clear ({oks[-1]})",
+                  10 + 5040 - 30 < oks[-1] <= 10 + 5040 and len(oks) < 220)
+            check("window: one give-up line, saying the card may still be there",
+                  log.count("close owed since") == 1
+                  and "its alert card may still be in Home Assistant's notifications" in log)
+            check("window: no 'giving up' line before then",
+                  log.count("giving up") == 1)
+            check(f"window: the latch stops carrying it ({saved})", "owed" not in saved)
+
+
+def test_a_new_alert_ends_a_close_owed() -> None:
+    """A new alert's card replaces the one in the drawer, by id, so it ends a
+    close owed, in-process and after a restart. The latch cannot show it
+    (with an alert out it carries no close either way); what shows it is the
+    end of the close's 7 days: with the new alert still out, no line gives
+    up on a close that is no longer owed and says the old card may still be
+    up. After a restart with the gateway still down, the late close is posted
+    first (true: the alert did clear then), and the new CRITICAL replaces it
+    once it is raised; refused at a restart near the end of its window and
+    still pending, it is replaced the same way."""
+    nr = _nr_copy("notify_retry_devhealth_new_alert")
+    # The recovery is refused at 1,200 s; 5,100 cycles at 120 s read until
+    # 98 min past the end of the 7 days after it.
+    ((r1,), _s), log = _logged(lambda: _lives(_run(
+        lambda k: k in (2, 3) or k >= 6, cycles=5100, retry=nr,
+        notify_ok=lambda c, t: "OK" not in t)))
+    check(f"new alert: CRITICAL, recovery refused, CRITICAL again ({_gw_of(r1)[:3]}…)",
+          [t for _c, t in _gw_of(r1)][:2] == [_GW_CRIT, _GW_OK] and _gw_of(r1)[-1][1] == _GW_CRIT)
+    check(f"new alert: still out 7 days on, and no line gives up on the close it ended "
+          f"({r1[2]['gateway']['alerted']}, {log.count('close owed since')})",
+          r1[2]["gateway"]["alerted"] == "critical" and "close owed since" not in log)
+    nr.clear()
+    (r1, r2), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12, retry=nr,
+                               notify_ok=lambda c, t: "OK" not in t),
+                          _run(lambda k: True, cycles=7, retry=nr))
+    check(f"new alert after a restart: the late close, then CRITICAL ({_gw_of(r2)})",
+          _gw_of(r2) == [(0, _GW_CLEARED), (5, _GW_CRIT)])
+    check(f"new alert after a restart: the alert is out ({r2[2]['gateway']})",
+          r2[2]["gateway"]["alerted"] == "critical")
+    nr.clear()
+    # Restarted 28 min before the close's window ends; the CRITICAL comes
+    # at 600 s, and the last of 30 cycles reads 30 min past the window's end.
+    ((r1, r2), _s), log = _logged(lambda: _lives(
+        _run(lambda k: 2 <= k <= 3, cycles=12, retry=nr, notify_ok=lambda c, t: "OK" not in t),
+        _run(lambda k: True, cycles=30, retry=nr, notify_ok=lambda c, t: t != _GW_CLEARED),
+        gap=7 * 86400 - 1800))
+    check(f"new alert over a pending late close: refused each cycle until the CRITICAL "
+          f"({_gw_of(r2)})",
+          _gw_of(r2) == [(c, _GW_CLEARED) for c in range(6)] + [(5, _GW_CRIT)])
+    check(f"new alert over a pending late close: still out past the window, and no line "
+          f"gives up on the close ({r2[2]['gateway']['alerted']}, "
+          f"{log.count('close owed since')})",
+          r2[2]["gateway"]["alerted"] == "critical" and "close owed since" not in log)
+
+
+def test_a_close_owed_from_before_a_host_reboot_is_not_posted() -> None:
+    """A host reboot restarts Home Assistant Core, which empties the drawer:
+    the alert card is gone, and its close is not posted. One line says why,
+    naming no value, and the first cycle writes over it."""
+    nr = _nr_copy("notify_retry_devhealth_reboot")
+    ((r1, r2), _s), log = _logged(lambda: _lives(
+        _run(lambda k: 2 <= k <= 3, cycles=12, retry=nr, notify_ok=lambda c, t: "OK" not in t),
+        _run(lambda k: False, cycles=3, retry=nr, boot=_BOOT_B)))
+    check(f"reboot: owed before ({_owed(r1)}), nothing posted after ({_gw_of(r2)})",
+          _owed(r1) is not None and _gw_of(r2) == [] and _owed(r2) is None)
+    check(f"reboot: one line, naming no boot id ({log!r})",
+          log.count("ignoring the saved gateway close") == 1 and "host reboot" in log
+          and _BOOT_A not in log and _BOOT_B not in log)
+
+
+def test_no_saved_close_owed_can_stop_the_loop() -> None:
+    """The close owed is read from a file the asterisk user can write. Each
+    malformed one is ignored with one line and no value, nothing is posted,
+    the loop runs every cycle, and the first cycle writes over it. An alert
+    out beside one wins, as v0.130.6 restores it."""
+    import io
+    good = {"level": "critical", "cleared": _START - 600, "event": "recovered",
+            "unconfirmed": False, "boot": _BOOT_A}
+    cleared = {"alerted": None, "reasons": [], "at": None, "announced": False, "call_end": None}
+    bad = {"cleared infinity": ("cleared", "1e400"), "cleared too large": ("cleared", _HUGE),
+           "cleared NaN": ("cleared", "NaN"), "cleared a string": ("cleared", '"1760000000"'),
+           "cleared true": ("cleared", "true"), "cleared an hour ahead": ("cleared", str(_START + 3600)),
+           "cleared a year ahead": ("cleared", str(_START + 366 * 86400)),
+           # Far back: before the bound, its give-up line raised at every start.
+           "cleared far back (OverflowError)": ("cleared", "-1e300"),
+           "cleared far back (OSError)": ("cleared", "-1e17"),
+           "cleared far back, an integer": ("cleared", "-10000000000000000000"),
+           "cleared at 0": ("cleared", "0"),
+           "cleared over a year ago": ("cleared", str(_START - 366 * 86400)),
+           "level fatal": ("level", '"fatal"'), "level a list": ("level", "[1]"),
+           "event unknown": ("event", '"lapsed"'), "unconfirmed a string": ("unconfirmed", '"yes"'),
+           "boot a number": ("boot", "7")}
+    files = {why: json.dumps({"gateway": {**cleared, "owed": {**good, key: "@"}}}).replace(
+        '"@"', token) for why, (key, token) in bad.items()}
+    for why, owed in (("a list", "[]"), ("a string", '"x"'), ("null", "null")):
+        files[f"owed {why}"] = json.dumps({"gateway": {**cleared, "owed": "@"}}).replace('"@"', owed)
+    for why, text in files.items():
+        err, real_err = io.StringIO(), sys.stderr
+        try:
+            sys.stderr = err
+            (r1,), _s = _lives(_run(lambda k: False, cycles=3), state=_planted(text))
+        finally:
+            sys.stderr = real_err
+        log = err.getvalue()
+        states = [st for e, st, _a in r1[0] if e == "sensor.switchboard_gateway_health"]
+        check(f"{why}: the loop runs every cycle, nothing posted ({len(states)}, {_gw_of(r1)})",
+              len(states) == 3 and _gw_of(r1) == [])
+        check(f"{why}: one line, naming no value ({log!r})",
+              log.count("\n") == 1 and "ignoring the saved gateway close" in log
+              and _HUGE not in log and "1e400" not in log and "1760000000" not in log)
+        check(f"{why}: written over ({r1[2]})", r1[2]["gateway"] == cleared)
+    err, real_err = io.StringIO(), sys.stderr
+    try:
+        sys.stderr = err
+        (r1,), _s = _lives(_run(lambda k: False, cycles=3), state=_planted(json.dumps(
+            {"gateway": {**cleared, "owed": {**good, "cleared": _START - 8 * 86400}}})))
+    finally:
+        sys.stderr = real_err
+    check(f"cleared 8 days ago: given up on, with the line saying the card may still be "
+          f"up ({err.getvalue()!r})",
+          _gw_of(r1) == [] and err.getvalue().count("\n") == 1
+          and f"close owed since {dh._dated(_START - 8 * 86400)} was not confirmed" in err.getvalue()
+          and "its alert card may still be in Home Assistant's notifications" in err.getvalue()
+          and r1[2]["gateway"] == cleared)
+    for ts in (-1e300, -1e17, float("nan")):
+        check(f"_dated({ts}) does not raise ({dh._dated(ts)!r})", dh._dated(ts) == "an unknown time")
+    for name, owed in (("the good record", good), ("unknown keys too", {**good, "later": 1})):
+        (r1,), _s = _lives(_run(lambda k: False, cycles=2),
+                           state=_planted(json.dumps({"gateway": {**cleared, "owed": owed}})))
+        check(f"{name}: restored and posted ({_gw_of(r1)})", _gw_of(r1) == [(0, _GW_CLEARED)])
+    (r1,), _s = _lives(_run(lambda k: True, cycles=3), state=_planted(json.dumps(
+        {"gateway": {**_gw_latch(), "owed": good}})))
+    check(f"an alert out beside a close owed wins: restored, nothing posted ({_gw_of(r1)})",
+          _gw_of(r1) == [] and r1[2]["gateway"]["alerted"] == "critical"
+          and "owed" not in r1[2]["gateway"])
+    check("owed_trusted never raises, and normalises",
+          dh.owed_trusted({**good, "cleared": _START - 600}, _START)
+          == {"level": "critical", "cleared": float(_START - 600), "event": "recovered",
+              "unconfirmed": False, "boot": _BOOT_A}
+          and dh.owed_trusted({**good, "cleared": 10 ** 400}, _START) is None
+          and dh.owed_trusted({**good, "unconfirmed": None}, _START) is None)
+
+
+def test_an_alert_raised_ends_the_close_owed_in_memory() -> None:
+    """_raise for an alert drops the close owed (its card replaces the one in
+    the drawer, by id); a recovery accepted at once owes none; one refused
+    while a card may be out owes one, at the level it closes."""
+    real = dh._notify
+    try:
+        for answer, ev, st, want in (
+                (True, "critical", {"owed": {"level": "degraded", "cleared": 1.0,
+                                              "event": "recovered"}, "card_out": True}, None),
+                (True, "recovered", {"card_out": True, "cleared_level": "critical",
+                                     "announced": True}, None),
+                (False, "recovered", {"card_out": True, "cleared_level": "critical",
+                                      "announced": True}, "critical"),
+                (False, "recovered", {"card_out": False, "cleared_level": "critical"}, None)):
+            dh._notify = lambda device, event, reasons, _a=answer, **_kw: _a
+            dh._raise("gateway", ev, [], st, {})
+            check(f"_raise {ev} answered {answer}: owed {want} ({st.get('owed')})",
+                  (st.get("owed") or {}).get("level") == want)
+    finally:
+        dh._notify = real
+
+
+def test_a_late_close_refused_at_the_restart_is_tracked_until_it_lands() -> None:
+    """The close posted after a restart is refused, kept by notify_retry, and
+    posted by its retry: the latch then says nothing is owed, so the next
+    restart posts no second close. While it is still pending, the device goes
+    down and its CRITICAL is refused too: the old card may still be in the
+    drawer, so the CRITICAL is saved as unconfirmed, and the next restart
+    closes it."""
+    nr = _nr_copy("notify_retry_devhealth_late_close")
+    first = _run(lambda k: 2 <= k <= 3, cycles=12, retry=nr, notify_ok=lambda c, t: "OK" not in t)
+    (_r1, r2, r3), _s = _lives(
+        first, _run(lambda k: False, cycles=4, retry=nr,
+                    notify_ok=lambda c, t: not (c == 0 and t == _GW_CLEARED)),
+        _run(lambda k: False, cycles=3, retry=nr))
+    check(f"late close: refused, then posted by its retry ({_gw_of(r2)})",
+          _gw_of(r2) == [(0, _GW_CLEARED), (1, _GW_CLEARED)])
+    check(f"late close: once posted, nothing owed, and no second close ({r2[2]}, {_gw_of(r3)})",
+          _owed(r2) is None and _gw_of(r3) == [])
+    (_r1, r2, r3), _s = _lives(
+        first, _run(lambda k: True, cycles=7, retry=nr, notify_ok=False),
+        _run(lambda k: False, cycles=6, retry=nr))
+    check(f"late close: CRITICAL refused while the close is pending -> unconfirmed ({r2[2]})",
+          r2[2]["gateway"].get("alerted") == "critical"
+          and r2[2]["gateway"].get("unconfirmed") is True)
+    check(f"late close: the next restart closes it ({_gw_of(r3)})",
+          [t for _c, t in _gw_of(r3)] == [_GW_OK])
+
+
+def _clocked_lives(nr, *runs, gap=60.0):
+    """_lives, with notify_retry `nr` kept by every run on that run's own
+    clock (_fake_clocked), emptied before it, so a window that ends days
+    after a restart ends as that run's cycles pass. Returns _lives' runs and
+    the clock of each."""
+    state, out, clocks, clk = _state_file(), [], [], None
+    for r in runs:
+        r = {"interval": 120, **r}
+        clk = _Clock() if clk is None else _Clock(wall=clk.time() + gap, mono=clk.mono + gap)
+        nr.clear()                              # the queue dies with the process
+        tl: list = []
+        sets, _n = _drive_loop(r.pop("rollup"), r.pop("cycles"), clock=clk, timeline=tl,
+                               mod=_process(), state_path=state,
+                               retry=_fake_clocked(nr, clk), **r)
+        out.append((sets, tl, _saved(state) if os.path.exists(state) else None))
+        clocks.append(clk)
+    return out, clocks
+
+
+def test_a_recovery_sent_and_not_answered_is_closed_after_a_restart() -> None:
+    """v0.130.7. The CRITICAL card is shown; its recovery is sent and not
+    answered (v0.130.5: it may have landed, or not), with no retry module to
+    keep it, and with one whose every retry goes unanswered too; the add-on
+    restarts. Unanswered is not accepted: the CRITICAL card may still be in
+    the drawer, so the cleared latch carries the close owed, and the
+    restarted process posts it."""
+    for retry in (False, _nr_copy("notify_retry_devhealth_unanswered")):
+        name = "no retry" if retry is False else "notify_retry"
+        (r1, r2), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12, retry=retry,
+                                   notify_ok=lambda c, t: None if "OK" in t else True),
+                              _run(lambda k: False, cycles=3, retry=retry))
+        oks = [c for c, t in _gw_of(r1) if t == _GW_OK]
+        check(f"unanswered, {name}: precondition — CRITICAL shown, its recovery sent at "
+              f"1,200 s ({_gw_of(r1)})", _gw_of(r1)[0] == (8, _GW_CRIT) and oks[:1] == [10])
+        owed = _owed(r1) or {}
+        check(f"unanswered, {name}: the cleared latch carries the close owed ({_owed(r1)})",
+              (r1[2] or {}).get("gateway", {}).get("alerted", "?") is None
+              and owed.get("level") == "critical" and owed.get("event") == "recovered")
+        check(f"unanswered, {name}: the restarted process posts it, and nothing is owed "
+              f"({_gw_of(r2)}, {_owed(r2)})",
+              _gw_of(r2) == [(0, _GW_CLEARED)] and _owed(r2) is None)
+
+
+def test_a_late_close_not_answered_is_posted_again_at_the_next_restart() -> None:
+    """The close posted after a restart is sent and not answered, on its first
+    post and on every retry (none with no retry module): it may not have
+    landed, so it is still owed, the latch still carries it, and the next
+    restart posts it again."""
+    for retry in (False, _nr_copy("notify_retry_devhealth_late_unanswered")):
+        name = "no retry" if retry is False else "notify_retry"
+        (r1, r2, r3), _s = _lives(
+            _run(lambda k: 2 <= k <= 3, cycles=12, retry=retry,
+                 notify_ok=lambda c, t: "OK" not in t),
+            _run(lambda k: False, cycles=4, retry=retry,
+                 notify_ok=lambda c, t: None if t == _GW_CLEARED else True),
+            _run(lambda k: False, cycles=3, retry=retry))
+        posts = [c for c, t in _gw_of(r2) if t == _GW_CLEARED]
+        check(f"late unanswered, {name}: precondition — owed, the close sent at the restart "
+              f"({_owed(r1)}, {_gw_of(r2)})",
+              _owed(r1) is not None and posts[:1] == [0] and len(posts) == len(_gw_of(r2))
+              and len(posts) == (1 if retry is False else 4))
+        check(f"late unanswered, {name}: the latch still carries it ({_owed(r2)})",
+              _owed(r2) is not None and _owed(r2) == _owed(r1))
+        check(f"late unanswered, {name}: the next restart posts it again "
+              f"({_gw_of(r3)}, {_owed(r3)})",
+              _gw_of(r3) == [(0, _GW_CLEARED)] and _owed(r3) is None)
+
+
+def test_a_poor_call_alert_that_lapsed_before_a_restart_is_closed_as_lapsed() -> None:
+    """The poor call ends at 150 s and raises 'degraded' at 360 s, shown. At
+    1,080 s the call is out of the 15-minute window and the alert lapses;
+    Home Assistant refuses the 'alert lapsed' card, and notify_retry keeps it,
+    until the add-on restarts. The close owed is saved as a lapse, so the
+    restarted process says the alert lapsed, dated, because its evidence aged
+    out, and makes no claim that the cordless read healthy; its log says it
+    lapsed too."""
+    nr = _nr_copy("notify_retry_devhealth_lapse_owed")
+    state, clk1 = _state_file(), _Clock()
+    stop = clk1.start_wall + 150
+    clock = {"now": clk1}
+
+    def probe(*a, **k):
+        now = clock["now"].time()
+        if now < stop:
+            return dict(_HEALTHY_SNAP)
+        return {**_HEALTHY_SNAP, "last_mos": 2.2, "last_mos_age_s": int(now - stop),
+                "last_mos_end_ts": stop, "last_mos_ledger_tx": "impaired"}
+    env = {"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"}
+    tl1, tl2 = [], []
+
+    def lives():
+        _drive_loop(_reg_rollup(False), 12, interval=120, clock=clk1, env=env, timeline=tl1,
+                    probe=probe, mod=_process(), state_path=state, retry=nr,
+                    notify_ok=lambda c, t: t != _CL_LAPSED)
+        saved = _saved(state)["cordless"]
+        nr.clear()                              # the queue dies with the process
+        clock["now"] = _Clock(wall=clk1.time() + 60, mono=clk1.mono + 60)
+        _drive_loop(_reg_rollup(False), 3, interval=120, clock=clock["now"], env=env,
+                    timeline=tl2, probe=probe, mod=_process(), state_path=state, retry=nr)
+        return saved
+    saved, log = _logged(lives)
+    first = [(c, t) for c, t, _m in tl1 if "cordless" in t]
+    check(f"lapse owed: precondition — 'degraded' shown, then 'alert lapsed' refused on every "
+          f"post ({first})", first == [(3, _CL_DEG)] + [(c, _CL_LAPSED) for c in (9, 10, 11)])
+    owed = saved.get("owed") or {}
+    check(f"lapse owed: the latch carries the close, as a lapse ({saved})",
+          saved.get("alerted", "?") is None and owed.get("level") == "degraded"
+          and owed.get("event") == "stale-clear")
+    second = [(c, t, m) for c, t, m in tl2 if "cordless" in t]
+    check(f"lapse owed: the restarted process posts 'alert lapsed' ({[s[:2] for s in second]})",
+          [s[:2] for s in second] == [(0, _CL_LAPSED)])
+    msg = second[0][2] if second else ""
+    dated = dh._dated(owed.get("cleared", 0))
+    check(f"lapse owed: it lapsed, dated, its evidence aged out ({msg!r})",
+          f"The cordless degraded alert lapsed at {dated}: its evidence aged out" in msg
+          and "healthy" not in msg)
+    check("lapse owed: the log says it lapsed, dated",
+          f"[devhealth] the cordless degraded alert lapsed at {dated} with no card saying so "
+          "confirmed as shown: its close is posted now" in log)
+
+
+def test_a_late_close_is_kept_for_what_is_left_of_its_window() -> None:
+    """The close posted after a restart is kept by notify_retry for what is
+    left of the 7 days after its alert cleared: not for notify_retry's hour,
+    and not for 7 days from the restart. Restarted minutes after the clear
+    and refused for hours, it is retried each cycle for the hour, then
+    hourly, and is still owed. Restarted 6 days after the clear and never
+    accepted, it is retried until the last hour of the window and not after
+    it; one line gives it up, saying the alert card may still be in Home
+    Assistant's notifications, and the latch stops carrying it."""
+    refuse = lambda c, t: t != _GW_CLEARED  # noqa: E731
+    for gap, cycles in ((60.0, 100), (6 * 86400.0, 800)):
+        nr = _nr_copy("notify_retry_devhealth_late_window")
+        ((r1, r2), (_c1, c2)), log = _logged(lambda: _clocked_lives(
+            nr, _run(lambda k: 2 <= k <= 3, cycles=12, notify_ok=lambda c, t: "OK" not in t),
+            _run(lambda k: False, cycles=cycles, notify_ok=refuse), gap=gap))
+        days = f"{gap / 86400:.0f} d"
+        cleared = (_owed(r1) or {}).get("cleared", 0)
+        end = cleared + dh.ALERT_STATE_MAX_AGE_S
+        posts = [c for c, t in _gw_of(r2) if t == _GW_CLEARED]
+        gaps = sorted({b - a for a, b in zip(posts, posts[1:])})
+        check(f"late window {days}: precondition — owed, refused from the restart "
+              f"({_owed(r1)}, {posts[:2]}…{posts[-2:]})",
+              _owed(r1) is not None and posts[:1] == [0] and len(posts) == len(_gw_of(r2)))
+        check(f"late window {days}: each cycle for the hour, then hourly ({gaps})",
+              posts[:31] == list(range(31)) and gaps == [1, 30])
+        if gap < 86400:
+            check(f"late window {days}: still retried 3 h after the restart ({posts[-1]})",
+                  posts[-1] >= 90)
+            check(f"late window {days}: still owed ({_owed(r2)})",
+                  _owed(r2) is not None and _owed(r2) == _owed(r1))
+            check(f"late window {days}: no line gives it up ({log.count('close owed since')})",
+                  "close owed since" not in log)
+        else:
+            last = c2.start_wall + 120 * posts[-1]
+            check(f"late window {days}: precondition — read until 2 h past the window's end "
+                  f"({(c2.start_wall + 120 * (cycles - 1) - end) / 3600:.1f} h)",
+                  c2.start_wall + 120 * (cycles - 1) > end + 7200)
+            check(f"late window {days}: the last post in the window's last hour, none after it "
+                  f"({(last - end) / 60:+.0f} min)", end - 3600 < last <= end)
+            check(f"late window {days}: one line gives it up, saying the card may still be up "
+                  f"({log.count('[devhealth] the gateway close owed since')})",
+                  log.count("[devhealth] the gateway close owed since") == 1
+                  and "its alert card may still be in Home Assistant's notifications" in log)
+            check(f"late window {days}: the latch stops carrying it ({_owed(r2)})",
+                  _owed(r2) is None)
+
+
+def test_a_late_close_is_dated_when_its_alert_cleared() -> None:
+    """The close posted a day and more after its alert cleared gives the
+    clear's date and time, from the latch, not the restart's; and local
+    time, as the reader's clock shows it (run under a zone off UTC, a UTC
+    time is told apart). The add-on log carries no dates."""
+    import datetime as _dt
+    (r1, r2), _s = _lives(_run(lambda k: 2 <= k <= 3, cycles=12, retry=False,
+                               notify_ok=lambda c, t: "OK" not in t),
+                          _run(lambda k: False, cycles=2, retry=False), gap=86400 + 7200)
+    cleared = (_owed(r1) or {}).get("cleared", 0)
+    d = _dt.datetime.fromtimestamp(cleared)               # local time
+    day = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[d.weekday()]
+    month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[d.month - 1]
+    local = f"{d.hour:02d}:{d.minute:02d} on {day} {d.day} {month}"
+    check(f"dated: precondition — owed, cleared at 1,200 s ({_owed(r1)})",
+          _owed(r1) is not None and cleared == _START + 1200)
+    check(f"dated: _dated gives local time ({dh._dated(cleared)!r}, local {local!r})",
+          dh._dated(cleared) == local)
+    msg = [m for _c, t, m in r2[1] if t == _GW_CLEARED]
+    check(f"dated: the late close gives the clear's time ({msg})",
+          len(msg) == 1 and f"cleared at {dh._dated(cleared)}: " in msg[0])
+
+
+def test_an_accepted_late_close_empties_the_drawer() -> None:
+    """The close posted after a restart is accepted: it replaced the alert
+    card, by id, so no card of the gateway is out. The gateway then goes down
+    and its CRITICAL is refused on every post: nothing is in the drawer, so
+    it is saved as not shown, not as unconfirmed, and the next restart, with
+    the gateway back, has nothing to close and posts nothing."""
+    nr = _nr_copy("notify_retry_devhealth_late_accepted")
+    (r1, r2, r3), _s = _lives(
+        _run(lambda k: 2 <= k <= 3, cycles=12, retry=nr, notify_ok=lambda c, t: "OK" not in t),
+        _run(lambda k: True, cycles=7, retry=nr, notify_ok=lambda c, t: t != _GW_CRIT),
+        _run(lambda k: False, cycles=6, retry=nr))
+    check(f"accepted close: precondition — owed, the close accepted, the CRITICAL refused "
+          f"({_owed(r1)}, {_gw_of(r2)})",
+          _owed(r1) is not None and _gw_of(r2) == [(0, _GW_CLEARED), (5, _GW_CRIT), (6, _GW_CRIT)])
+    gw = (r2[2] or {}).get("gateway") or {}
+    check(f"accepted close: the CRITICAL is saved not shown, not unconfirmed ({gw})",
+          gw.get("alerted") == "critical" and gw.get("announced") is False
+          and "unconfirmed" not in gw)
+    check(f"accepted close: the next restart posts nothing ({_gw_of(r3)})", _gw_of(r3) == [])
+
+
+def test_a_new_alert_names_a_pending_late_close_by_its_clear_time() -> None:
+    """Restarted two days after its alert cleared, the close is refused and
+    still pending when the gateway goes down. The CRITICAL replaces it, by
+    id, and its note names it as not delivered at the time the alert
+    cleared, dated, since that is an earlier day. Named by the time it was
+    written, the restart, the note gave a false time for the clear."""
+    nr = _nr_copy("notify_retry_devhealth_late_named")
+    (r1, r2), (_c1, c2) = _clocked_lives(
+        nr, _run(lambda k: 2 <= k <= 3, cycles=12, notify_ok=lambda c, t: "OK" not in t),
+        _run(lambda k: True, cycles=7, notify_ok=lambda c, t: t != _GW_CLEARED), gap=2 * 86400)
+    cleared = (_owed(r1) or {}).get("cleared", 0)
+    check(f"named: precondition — owed, the close refused each cycle until the CRITICAL "
+          f"({_gw_of(r2)})",
+          _owed(r1) is not None
+          and _gw_of(r2) == [(c, _GW_CLEARED) for c in range(6)] + [(5, _GW_CRIT)])
+    crit = [(c, m) for c, t, m in r2[1] if t == _GW_CRIT]
+    when = nr._when(cleared, c2.start_wall + 120 * crit[0][0]) if crit else ""
+    check(f"named: the clear is on an earlier day than the CRITICAL ({when!r})",
+          " on " in when)
+    check(f"named: the CRITICAL's note names the close at the clear time ({crit})",
+          len(crit) == 1
+          and f"Not delivered at the time: gxw gateway alert cleared at {when}." in crit[0][1])
+
+
+def test_a_close_owed_while_alerts_are_off_is_given_up_after_its_window() -> None:
+    """With device health alerts off, the gateway recovers while its CRITICAL
+    card is out: nothing is sent, and the close is owed. Nothing retries it,
+    so once the 7 days after the clear have passed it is given up on, with
+    one line saying the alert card may still be in Home Assistant's
+    notifications; the latch stops carrying it, and a restart with alerts on
+    posts nothing."""
+    off = {"DEVICE_HEALTH_ALERTS": "false"}
+    # The recovery comes at 360 s, past the grace; 5,100 cycles at 120 s read
+    # until 112 min past the end of the 7 days after it.
+    ((r1, r2, r3), _s), log = _logged(lambda: _lives(
+        _run(lambda k: k >= 2, cycles=10, retry=False),
+        _run(lambda k: False, cycles=5100, retry=False, env=off),
+        _run(lambda k: False, cycles=3, retry=False)))
+    check(f"muted window: precondition — CRITICAL shown, then nothing sent ({_gw_of(r1)}, "
+          f"{r2[1][:2]})", _gw_of(r1) == [(8, _GW_CRIT)] and r2[1] == [])
+    check(f"muted window: one line gives it up, saying the card may still be up "
+          f"({log.count('[devhealth] the gateway close owed since')})",
+          log.count("[devhealth] the gateway close owed since") == 1
+          and "its alert card may still be in Home Assistant's notifications" in log)
+    check(f"muted window: the latch stops carrying it ({_owed(r2)})", _owed(r2) is None)
+    check(f"muted window: a restart with alerts on posts nothing ({_gw_of(r3)})", _gw_of(r3) == [])
+
+
+def test_a_close_pushed_out_of_a_full_queue_is_given_up_at_once() -> None:
+    """notify_retry drops a kept card before its window ends only when its
+    queue is full. A recovery whose close is owed, dropped that way, is
+    given up on then, with the line saying the alert card may still be up,
+    not held silently until its 7 days end; card_out stays, since that card
+    may still be in the drawer. Posted by its retry, the close ends what is
+    owed and the drawer holds no alert card; still pending, nothing changes."""
+    real = dh._card_status, dh._card_unanswered
+    owed = {"level": "critical", "cleared": time.time() - 3600, "event": "recovered",
+            "unconfirmed": False}
+    try:
+        dh._card_unanswered = lambda device: False
+        for fate, want_owed, want_out, want_line in (("dropped", False, True, True),
+                                                     ("", False, False, False),
+                                                     ("pending", True, True, False)):
+            dh._card_status = lambda device, _f=fate: _f
+            st, kept = {"owed": dict(owed), "card_out": True}, {"gateway": "recovered"}
+            log = _logged(lambda: dh._note_posted("gateway", st, kept))[1]
+            check(f"full queue, fate {fate!r}: owed {want_owed}, card out {want_out}, "
+                  f"give-up line {want_line} ({st}, {log!r})",
+                  ("owed" in st) == want_owed and st.get("card_out") == want_out
+                  and ("close owed since" in log
+                       and "may still be in Home Assistant's notifications" in log) == want_line)
+    finally:
+        dh._card_status, dh._card_unanswered = real
+
+
+def test_a_late_close_at_the_end_of_its_window_is_kept_a_second() -> None:
+    """The start-up line says a restored close is posted now, so it is, even
+    when its window ended in the moments since the load. It is kept for at
+    least a second, so a refusal is dropped at the next flush. Kept for 0, it
+    got notify_retry's hour instead, and was retried past the 7 days."""
+    real = dh._notify, dh._card_status
+    got: list = []
+    try:
+        dh._notify = lambda device, event, reasons, **kw: got.append((event, kw)) or False
+        dh._card_status = lambda device: "pending"
+        for past in (-60.0, 0.0, 150.0):
+            st = {"owed": {"level": "critical", "event": "recovered", "unconfirmed": False,
+                           "cleared": time.time() - dh.ALERT_STATE_MAX_AGE_S - past},
+                  "card_out": True}
+            kept: dict = {}
+            dh._post_owed_close("gateway", st, kept)
+            event, kw = got[-1]
+            want = (lambda k: 1.0 <= k <= 1.5) if past >= 0 else (lambda k: 55 <= k <= 61)
+            check(f"{past:+.0f} s past the window: posted, kept {kw.get('keep_for')} s, "
+                  f"still owed while kept ({kept}, {st})",
+                  event == "closed" and want(kw.get("keep_for", 0))
+                  and kept["gateway"] == "closed" and "owed" in st)
+    finally:
+        dh._notify, dh._card_status = real
 
 
 if __name__ == "__main__":

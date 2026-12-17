@@ -134,8 +134,9 @@ signal is not lost, it just stops sounding through Do Not Disturb.
 
 The same target also receives the phone-system outage push (v0.119.0): when the
 link-health monitor raises "phones unreachable" it pushes "phones down" there,
-and "phones back" when they recover. Those are ordinary pushes, not critical
-ones, so they do not sound through Do Not Disturb. See
+and "phones back" when they recover (for an outage raised since 0.130.7, only
+after a "phones down" that was delivered or got no answer). Those are ordinary
+pushes, not critical ones, so they do not sound through Do Not Disturb. See
 [Link health](health-monitoring.md#link-health-link_health_).
 
 If `wakeup_retry_seconds` is shorter than `wakeup_ring_seconds` plus one 20 s poll,

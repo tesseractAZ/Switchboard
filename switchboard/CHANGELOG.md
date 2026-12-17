@@ -1,7 +1,43 @@
 # Changelog
 
-Recent releases. Releases up to 0.121.0 are in the
+Recent releases. Releases up to 0.122.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.7
+
+**A recovery is now kept until its card lands, for up to 7 days and across
+add-on restarts. A "phones back" push follows only a "phones down" push that
+may have arrived.**
+
+- **The close is owed until it lands.** The device-health and phone-outage
+  alert latches were cleared the moment a recovery fired, whatever became of
+  its card. A recovery card refused or unanswered and lost with a restart,
+  given up on after its hour of retries, or not sent while alerts were off
+  left the alert card in the drawer for good. While an alert card may be in
+  the drawer and no recovery card has been accepted, the close is now owed:
+  the recovery card is retried each cycle for an hour, then hourly, as one
+  card, until 7 days after the clear, and the cleared latch keeps it across a
+  restart.
+- **What a restart does with it.** With alerts on, the restarted monitor posts
+  the close at once, in the past tense: when the alert cleared (or lapsed),
+  for the phone outage any phones the recovery found still down (a list over
+  190 characters: that enough came back), and that no
+  card saying so was confirmed as shown. It makes no claim about now; a condition still there
+  raises a new alert, which replaces it. With alerts off, the log says nothing
+  is posted until they are on. A close from before a host reboot is not
+  posted. One not accepted within 7 days is given up on, then or at the next
+  start, with a log line saying the alert card may still be there (more
+  than a year on, it is ignored as malformed).
+- **The outage alert's channels.** A latch saved as shown now lists the
+  channels the alert may be out on when that is fewer than both, so after a
+  restart a "phones unreachable" card that never landed is not taken for one
+  in the drawer, and "phones back" is pushed only after a "phones down" push
+  that was delivered or got no answer. A "down" card that got no answer
+  counts as possibly in the drawer even when its push was delivered.
+- **Not covered.** A recovery refused or unanswered under 0.130.6 just before
+  the update was already cleared from its latch. An outage alert saved as
+  shown by 0.130.6 lists no channels, so its "phones back" is pushed. The outside
+  line's recovery is still kept for an hour.
 
 ## 0.130.6
 
@@ -478,33 +514,3 @@ documentation pass are corrected.**
   removes such a file 10 to 11 minutes after it was written.
   It takes only regular files with the names the voice scripts give them,
   never a link or a directory, and leaves every other file in `/tmp` alone.
-
-## 0.122.0
-
-**Spoken replies on a call are shaped for the phone band too.**
-
-- Everything the voice features say that has no recording is spoken by
-  espeak-ng through `switchboard-tts`: the directory (`411`), the lights menu
-  (`43`), dial-a-status (`45`), the announce line's prompts and read-back
-  (`46`), the wake-up weather and calendar, and the voice assistant (`47`).
-  That speech now goes through the handset announcements' mastering (0.121.0),
-  by the same code: the ffmpeg chain to the 300–3400 Hz band with the
-  consonants lifted and ffmpeg's resampler to 8 kHz, then the speech level set
-  to the built-in prompts' -15 dBFS under a -1 dBFS peak limit. espeak-ng's own
-  output measures -18.6 dBFS, so the replies are about 3.5 dB louder, level with
-  the prompts around them. On a Home Assistant host a 2-second reply renders in
-  about 0.20 s instead of 0.06 s, and a 9-second one in 0.28 s instead of
-  0.08 s.
-- If ffmpeg is missing, fails, runs past 3 seconds or returns unusable audio,
-  the reply is spoken exactly as in 0.121.0, and the Log tab says so once per
-  start, without the words. The limit is 3 seconds, not the announcements' 10,
-  because the callers allow a reply's synthesis 20 seconds (the assistant 25)
-  and espeak-ng alone may take 15. After a run past it the shaping is skipped
-  for 10 minutes, so a stalled ffmpeg delays one reply, not every reply after
-  it. Silence, replies under 20 ms and speech of 120 seconds or more are spoken
-  unshaped and not logged.
-- `switchboard-tts` now writes its own lines straight to the Log tab, so one
-  is not lost when the caller hangs up while a reply is being made. The
-  directory, dial-a-status, announce and wake-up features used to drop them; the
-  lights menu and the assistant, which carried them on their own `tts failed`
-  line, now show them on the line before it. They never contain the words.
