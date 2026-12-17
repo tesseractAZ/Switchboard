@@ -957,6 +957,148 @@ def test_a_time_just_before_midnight_is_dated_after_it():
     check("same day: no date", f"written at {HHMM(late - 3600)}," in ha.calls[-1]["message"])
 
 
+def test_a_card_kept_longer_is_retried_hourly_past_the_hour_then_dropped():
+    """v0.130.7: a card that closes an alert card which may be in the drawer
+    is kept for `keep_for` (up to 7 days), not RETRY_FOR. Retried each cycle
+    for the hour, then once per RETRY_FOR; dropped, unposted, at the first
+    flush past its window, so no retry lands after it. One line when kept,
+    one when it goes hourly, one when it is given up on: never a 'giving up'
+    while it is still kept. A window shorter than the hour is its own too."""
+    import io
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nid, title, week = "switchboard_gateway_health", "Switchboard: gxw gateway OK", 7 * 86400
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        nr.send(ha, "GXW gateway recovered — back to normal.", title, nid, now=T0, keep_for=week)
+        for t in range(120, nr.RETRY_FOR + 1, 120):          # each cycle in the hour
+            nr.flush(ha, now=T0 + t)
+        each = len(ha.calls)
+        nr.flush(ha, now=T0 + nr.RETRY_FOR + 120)             # past the hour: refused again
+        past = len(ha.calls)
+        for t in range(nr.RETRY_FOR + 240, 2 * nr.RETRY_FOR + 120, 120):
+            nr.flush(ha, now=T0 + t)                           # not due: skipped
+        skipped = len(ha.calls)
+        nr.flush(ha, now=T0 + 2 * nr.RETRY_FOR + 120)          # due again
+        hourly = len(ha.calls)
+    check(f"keep_for: each cycle for the hour ({each})", each == 1 + nr.RETRY_FOR // 120)
+    check("keep_for: past the hour it is still kept, and retried once then",
+          past == each + 1 and nr.status(nid) == "pending")
+    check(f"keep_for: then skipped until an hour later ({skipped - past}), then retried",
+          skipped == past and hourly == past + 1)
+    log = out.getvalue()
+    check(f"keep_for: one line kept, one going hourly, no 'giving up' ({log!r})",
+          log.count("\n") == 2 and "then every 60 min until" in log
+          and "retried every 60 min until" in log and "giving up" not in log)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        nr.flush(ha, now=T0 + week - 60)
+        kept, before = nr.status(nid), len(ha.calls)
+        nr.flush(ha, now=T0 + week + 1)
+    check("keep_for: still kept inside its window", kept == "pending")
+    check(f"keep_for: dropped, unposted, at the first flush past it, with one line "
+          f"({out.getvalue()!r})",
+          nr.status(nid) == "dropped" and len(ha.calls) == before
+          and out.getvalue().count("giving up") == 1
+          and f"still not accepted by {nr._when(T0 + week, T0 + week)}" in out.getvalue())
+    nr.clear()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        nr.send(ha, "x", title, nid, now=T0, keep_for=1200)
+        nr.flush(ha, now=T0 + 1200)
+        inside = (nr.status(nid), len(ha.calls))
+        nr.flush(ha, now=T0 + 1201)
+    check(f"keep_for under the hour: its own window, said so ({out.getvalue()!r})",
+          nr.pending() == [] and f"retried at each cycle before {nr._hhmm(T0 + 1200)}" in out.getvalue())
+    check("keep_for under the hour: retried inside it, dropped unposted past it",
+          inside[0] == "pending" and nr.status(nid) == "dropped" and len(ha.calls) == inside[1])
+
+
+def test_a_card_kept_longer_holds_nothing_back_between_its_retries():
+    """The flush stops at the first refusal, oldest first. A long-kept card
+    refused past its hour is skipped until its next hourly retry, so a newer
+    card behind it, for another id, is still retried each cycle and lands
+    once Home Assistant takes it."""
+    nr.clear()
+
+    class Picky(FakeHA):
+        def notify(self, message, title="", notification_id=""):
+            self.calls.append({"message": message, "title": title, "id": notification_id})
+            return "OK" not in title                    # refuses the close only
+    ha = Picky()
+    ha_off = FakeHA(accept=False)
+    nr.send(ha_off, "closed", "Switchboard: gxw gateway OK", "switchboard_gateway_health",
+            now=T0, keep_for=7 * 86400)
+    nr.flush(ha_off, now=T0 + nr.RETRY_FOR + 60)           # past the hour: now hourly
+    nr.send(ha_off, "cordless critical", "Switchboard: cordless CRITICAL",
+            "switchboard_cordless_health", now=T0 + nr.RETRY_FOR + 120)
+    landed = nr.flush(ha, now=T0 + nr.RETRY_FOR + 240)
+    check("hourly: the card behind it lands between its retries",
+          landed == 1 and nr.status("switchboard_cordless_health") == ""
+          and nr.status("switchboard_gateway_health") == "pending")
+    check("hourly: the long-kept card was not posted that cycle",
+          [c["id"] for c in ha.calls] == ["switchboard_cordless_health"])
+
+
+def test_a_card_kept_longer_lands_with_one_late_note():
+    """Kept as ONE card, it lands saying once that it was sent late, and lists
+    no copy of itself as an alert never delivered (a poller re-sending it
+    each hour would have)."""
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nr.send(ha, "GXW gateway recovered — back to normal.", "Switchboard: gxw gateway OK",
+            "switchboard_gateway_health", now=T0, keep_for=7 * 86400)
+    for t in range(120, 30 * 3600, 120):
+        nr.flush(ha, now=T0 + t)
+    ha.accept = True
+    nr.flush(ha, now=T0 + 31 * 3600)
+    msg = ha.calls[-1]["message"]
+    check(f"one note: posted, once ({msg!r})",
+          nr.pending() == [] and msg.count("Sent late") == 1 and "Not delivered" not in msg
+          and msg.startswith("GXW gateway recovered — back to normal."))
+
+
+def test_a_card_is_named_by_its_event_time_when_it_has_one() -> None:
+    """v0.130.7: a close posted after a restart is written days after its
+    alert cleared. A later card for the id that replaces it, or one that names
+    it after it was dropped, names it by the time the alert cleared (`at`),
+    never by its write time, which would read as a clear that just happened.
+    Without `at`, the write time is the event time, as before."""
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nid, title = "switchboard_gateway_health", "Switchboard: gxw gateway alert cleared"
+    cleared, wrote = T0 - 2 * 86400 - 3 * 3600, T0     # a different HH:MM from the write
+    when = nr._when(cleared, T0 + 600)
+    nr.send(ha, "The GXW gateway critical alert cleared at ...", title, nid, now=wrote,
+            at=cleared, keep_for=600)
+    nr.send(ha, "GXW gateway critical: ports down", "Switchboard: gxw gateway CRITICAL", nid,
+            now=T0 + 600)
+    note = ha.calls[-1]["message"]
+    check(f"replaced: named at the clear time, dated ({note!r})",
+          f"Not delivered at the time: gxw gateway alert cleared at {when}." in note
+          and " on " in when and nr._hhmm(wrote) not in note)
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nr.send(ha, "The GXW gateway critical alert cleared at ...", title, nid, now=wrote,
+            at=cleared, keep_for=600)
+    nr.flush(ha, now=wrote + 601)
+    dropped = nr.status(nid)
+    nr.send(ha, "GXW gateway critical: ports down", "Switchboard: gxw gateway CRITICAL", nid,
+            now=wrote + 1200)
+    note = ha.calls[-1]["message"]
+    check(f"dropped, then named by the next card at the clear time ({dropped}, {note!r})",
+          dropped == "dropped"
+          and f"gxw gateway alert cleared at {nr._when(cleared, wrote + 1200)}." in note
+          and nr._hhmm(wrote) not in note)
+    nr.clear()
+    ha = FakeHA(accept=False)
+    nr.send(ha, "GXW gateway recovered", "Switchboard: gxw gateway OK", nid, now=wrote)
+    nr.send(ha, "GXW gateway critical", "Switchboard: gxw gateway CRITICAL", nid, now=wrote + 60)
+    check(f"no `at`: named at its write time ({ha.calls[-1]['message']!r})",
+          f"gxw gateway OK at {nr._hhmm(wrote)}." in ha.calls[-1]["message"])
+    nr.clear()
+
+
 if __name__ == "__main__":
     import _runner
     raise SystemExit(_runner.run(globals()))

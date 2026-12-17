@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
 import stat
@@ -715,12 +716,16 @@ _retry_missing_logged = False
 
 
 def _send(ha_client, message: str, title: str, nid: str,
-          episodic: bool = False) -> bool | None:
+          episodic: bool = False, keep_for: float = 0,
+          at: float | None = None) -> bool | None:
     """Every alert this poller raises goes through here. Each is raised once, on a
     transition, so one Home Assistant refusal used to lose it for good
     (2026-11-07: the all-phones-dropped alert got a 502 while Core restarted
     after a host reboot). notify_retry keeps a refused alert and run() re-posts
-    it each cycle."""
+    it each cycle. `keep_for`: how long to keep it, in place of notify_retry's
+    hour (a close that is owed, see run()). `at`: when the event it reports
+    happened, if not now (a close posted after a restart), by which a later
+    card names it."""
     global _retry_missing_logged
     try:
         import notify_retry
@@ -731,8 +736,12 @@ def _send(ha_client, message: str, title: str, nid: str,
                              "alerts are sent once, with no retry\n")
         result = ha_client.notify(message, title=title, notification_id=nid)
         return None if result is None else bool(result)
+    # Each keyword only when it is needed.
+    kw: dict = {"keep_for": keep_for} if keep_for else {}
+    if at is not None:
+        kw["at"] = at
     return notify_retry.send(ha_client, message, title, nid, tag="switchboard-rtpmon",
-                             episodic=episodic)
+                             episodic=episodic, **kw)
 
 
 def _flush_notifications() -> None:
@@ -917,6 +926,54 @@ def _outage_card_status() -> str:
 # been (card_out in run()).
 OUTAGE_UNCONFIRMED_NOTE = (" The latest outage alert was not confirmed as shown, so it may "
                            "not have been.")
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _dated(ts: float) -> str:
+    """'20:30 on Mon 14 Dec', local time. Always dated: a close owed can be up
+    to OUTAGE_STATE_MAX_AGE_S old, and the add-on log carries no dates. Names
+    from fixed lists, so the locale cannot change them. devhealth's _dated is
+    the same: the two pollers share no module for such helpers. Never raises:
+    a time the platform cannot convert reads "an unknown time" (the loader
+    bounds what reaches here; this is the backstop)."""
+    try:
+        t = time.localtime(ts)
+    except (OverflowError, OSError, ValueError):
+        return "an unknown time"
+    return (f"{t.tm_hour:02d}:{t.tm_min:02d} on {_DAYS[t.tm_wday]} {t.tm_mday} "
+            f"{_MONTHS[t.tm_mon - 1]}")
+
+
+def _notify_outage_closed(owed: dict, keep_for: float = 0) -> bool | None:
+    """The close owed `owed` (v0.130.7, see run()) that a restarted process
+    posts: the outage card's recovery, in the past tense, card only (a push
+    is never sent late). True accepted, None sent and not answered, False
+    refused or not sent. It makes no claim about the phones now. The 'up' can
+    fire with phones still down (outage_is_clear): those it saw are named
+    (`down`), as its own card names them, and with no list saved it says only
+    that enough came back."""
+    try:
+        import ha_client
+    except Exception:
+        return False
+    still = owed.get("down")
+    if still is None:
+        back = "enough phones came back to end it"
+    elif still:
+        back = (f"the phones came back, except {'ext' if len(still) == 1 else 'exts'} "
+                f"{', '.join(still)}")
+    else:
+        back = "the phones came back"
+    msg = (f"The phone outage alert cleared at {_dated(owed['cleared'])}: {back}. No card "
+           "saying so was confirmed as shown."
+           f"{OUTAGE_UNCONFIRMED_NOTE if owed.get('unconfirmed') else ''}")
+    try:
+        return _send(ha_client, msg, "Switchboard: phone outage cleared",
+                     OUTAGE_NOTIFICATION_ID, keep_for=keep_for, at=owed["cleared"])
+    except Exception:
+        return False
 
 
 def _outage_card_unanswered() -> bool:
@@ -934,7 +991,8 @@ def _outage_card_unanswered() -> bool:
 
 def _notify_outage(event: str, summ: dict, push_target: str = "",
                    host: bool = False, outcome: dict | None = None,
-                   only: list[str] | None = None) -> bool:
+                   only: list[str] | None = None, push: bool = True,
+                   keep_for: float = 0) -> bool:
     """The outage card, and with a `push_target` a phone push beside it.
     Returns True when the alert was SHOWN: Home Assistant accepted the card on
     this call, or the push was delivered. A card refused and kept by
@@ -953,8 +1011,10 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
     goes on the channels listed alone ("card", "push": those on which the
     'down' may have reached the reader), and its card says it may not have
     been shown: there, a recovery on a channel whose 'down' was refused would close
-    an alert its reader never had. Every other 'up' goes on both channels: a
-    latch saved as shown does not record which channel showed it."""
+    an alert its reader never had. Every other 'up' card goes out, and its
+    push only with `push` (v0.130.7): run() passes whether a 'down' push may
+    be on the phone, so a "phones back" never follows a "phones down" that
+    was refused. `keep_for`: see _send (a close owed)."""
     if event not in ("down", "up"):
         return False
     try:
@@ -970,12 +1030,12 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
         # Same notification_id both ways so the recovery REPLACES the outage in
         # the bell menu (no stale "unreachable" left behind).
         try:
-            card = _send(ha_client, msg, title, OUTAGE_NOTIFICATION_ID)
+            card = _send(ha_client, msg, title, OUTAGE_NOTIFICATION_ID, keep_for=keep_for)
         except Exception:
             card = False
         out["card"] = None if card is None else bool(card)
         carded = bool(card)
-    if not push_target or (only is not None and "push" not in only):
+    if not push_target or not push or (only is not None and "push" not in only):
         return carded
     try:
         result = ha_client.push(push_msg, title=push_title, target=push_target,
@@ -1355,6 +1415,25 @@ def save_ever_registered(exts: set, path: str = None) -> bool:
 # in run()). Restored, that 'down' is raised again if the phones are still
 # down, and closed on those channels if they are back (outage_transition).
 #
+# ★ NOR WHICH CHANNEL SHOWED IT (v0.130.7). A latch saved as shown did not
+# say whether the card or the push had, so a restart took it for both: a
+# "phones back" push followed a "phones down" push that was refused, and a
+# card that never landed counted as one the next 'down' might leave in the
+# drawer. A shown latch lists the channels the 'down' may be out on (`out`)
+# when that is fewer than both; one without the list, as earlier versions
+# wrote it, counts as both.
+#
+# ★ NOR A CLOSE THAT HAS NOT LANDED (v0.130.7). The latch was cleared when
+# the 'up' fired, whatever became of its card, so an 'up' card refused or
+# unanswered and lost with the process, given up on by notify_retry after
+# its hour, or not sent while link_health_alerts was off, left the outage
+# card in the drawer for good. While an outage card may be in the drawer
+# (card_out in run()) and no 'up' card has been accepted, the close is owed:
+# its card is kept for up to OUTAGE_STATE_MAX_AGE_S after the clear, and the
+# cleared latch carries it (`owed`: when it cleared, whether the 'down' was
+# shown, the boot). A restarted process posts it in the past tense
+# (_notify_outage_closed), once alerts are on.
+#
 # ★ NOR IS ONE RAISED BEFORE A HOST REBOOT (v0.119.1). Home Assistant Core
 # keeps persistent notifications in memory and restarts with the host, so a
 # host reboot empties the drawer. Restored, the latch took a fleet still down
@@ -1382,6 +1461,10 @@ OUTAGE_STATE_PATH = os.environ.get("SWITCHBOARD_LINK_OUTAGE",
 # "already out" in any sense a reader would recognise, and holding it would
 # suppress a new 'down' indefinitely.
 OUTAGE_STATE_MAX_AGE_S = 7 * 86400
+# A close owed past its window is given up on at a start, with a dated line,
+# only when it cleared within this long: within a year, a day and month name
+# one date, and a time far back (a corrupt file) is not passed to localtime.
+OWED_AGED_MAX_S = 365 * 86400
 BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
 
@@ -1419,52 +1502,164 @@ def load_outage_latch(path: str = None, now: float | None = None,
     says: (True, []) for a 'down' that was shown; (False, channels) for one
     that was not, but may have reached the reader on `channels` ("card",
     "push"; v0.130.6: restored as st["unconfirmed_out"], see
-    outage_transition); (False, []) otherwise. Never raises."""
+    outage_transition); (False, []) otherwise. Never raises. The first two
+    fields of load_outage_record."""
+    rec = load_outage_record(path, now, boot)
+    return rec["alerted"], rec["unconfirmed"]
+
+
+def _real(v) -> bool:
+    """A finite number: not a bool, a string, NaN, an infinity, nor an integer
+    too large for a float."""
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        return False
+
+
+# An extension as a close owed may name it (`down`): what AMI reports, never text.
+_EXT_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+# ...and at most this many characters of them joined, so the late close's card
+# keeps its last sentence even when notify_retry posts it on a later day: 500
+# characters, less its longest note ("Sent late: written at ...", 98), less
+# the close's own text with two-digit days and the not-confirmed note (209),
+# leaves 193. A longer list is not saved: the close then says only that
+# enough phones came back, which is true of any list.
+_OWED_DOWN_CHARS = 190
+
+
+def _down_fits(down) -> bool:
+    """`down` is a list of extensions a close owed can name in full."""
+    return (isinstance(down, list)
+            and all(isinstance(e, str) and _EXT_RE.fullmatch(e) for e in down)
+            and len(", ".join(down)) <= _OWED_DOWN_CHARS)
+
+
+def _owed_trusted(owed, now: float, max_age: float = OUTAGE_STATE_MAX_AGE_S) -> dict | None:
+    """A saved close owed, normalised, or None when it is not one: a finite
+    clear time between `max_age` ago and `now` (dated when the 'up' fired,
+    never later), whether the 'down' was shown (a bool), a boot id or none.
+    `down`, the phones the 'up' saw still down, is kept only as a list of
+    extensions; anything else is no list (the close then names none).
+    Unknown keys are ignored. Never raises."""
+    if not isinstance(owed, dict):
+        return None
+    cleared, unconfirmed, b = owed.get("cleared"), owed.get("unconfirmed", False), owed.get("boot")
+    if not (_real(cleared) and 0 <= now - cleared <= max_age
+            and isinstance(unconfirmed, bool) and (b is None or isinstance(b, str))):
+        return None
+    down = owed.get("down")
+    if not _down_fits(down):
+        down = None
+    return {"cleared": float(cleared), "unconfirmed": unconfirmed, "boot": b,
+            "down": None if down is None else list(down)}
+
+
+def load_outage_record(path: str = None, now: float | None = None,
+                       boot: str | None = None) -> dict:
+    """The saved latch, judged as load_outage_alerted says, in ONE read:
+    {"alerted", "unconfirmed" (as load_outage_latch), "out" (the channels a
+    'down' shown may be out on: both unless the latch lists fewer, v0.130.7),
+    "down_at" (its 'down' time, or None), "owed" (a close owed, normalised by
+    _owed_trusted, or None), "ignored" (a latch was there and is not
+    restored: run() writes over it, so its line is not logged at every
+    start)}. Never raises. A malformed `out` counts as both channels, with
+    one stderr line: it never costs a 'down' shown its recovery. A close owed
+    is read only from a cleared latch, judged by its time and boot as an
+    alert is; one well formed and past its window is given up on, with the
+    line run() logs for one given up in-process."""
+    none = {"alerted": False, "unconfirmed": [], "out": list(OUTAGE_CHANNELS),
+            "down_at": None, "owed": None, "ignored": False}
+    ignored = {**none, "ignored": True}
     try:
         data = _read_state_json(path or OUTAGE_STATE_PATH)
     except (OSError, ValueError, RecursionError):
-        return False, []
-    if not isinstance(data, dict) or data.get("alerted") is not True:
-        return False, []
+        return none
+    if not isinstance(data, dict):
+        return none
+    now = time.time() if now is None else now
+    if data.get("alerted") is False and "owed" in data:
+        owed = _owed_trusted(data["owed"], now)
+        aged = owed or _owed_trusted(data["owed"], now, max_age=OWED_AGED_MAX_S)
+        if aged is None:
+            sys.stderr.write("switchboard-rtpmon: ignoring a saved fleet-outage close not "
+                             "confirmed as shown: undated, dated after now or more than a "
+                             "year ago, or malformed\n")
+            return ignored
+        if boot is not None and aged["boot"] not in (None, boot):
+            sys.stderr.write("switchboard-rtpmon: ignoring a saved fleet-outage close not "
+                             "confirmed as shown: its alert was raised before a host "
+                             "reboot, which cleared its card\n")
+            return ignored
+        if owed is None:
+            sys.stderr.write(f"switchboard-rtpmon: {_owed_given_up(aged)}\n")
+            return ignored
+        return {**none, "owed": owed}
+    if data.get("alerted") is not True:
+        return none
     unconfirmed: list[str] = []
     if data.get("announced") is not True:
         raw = data.get("unconfirmed")
         if not (isinstance(raw, list) and raw
                 and all(isinstance(c, str) and c in OUTAGE_CHANNELS for c in raw)):
-            return False, []
+            return none
         unconfirmed = sorted(set(raw))
     try:
         down_at = float(data.get("down_at"))
     except (TypeError, ValueError, OverflowError):
         down_at = None
-    now = time.time() if now is None else now
     # NaN and the infinities fail the range too.
     if down_at is None or not 0 <= now - down_at <= OUTAGE_STATE_MAX_AGE_S:
         sys.stderr.write("switchboard-rtpmon: ignoring a saved fleet-outage alert "
                          "with no 'down' time, one after now or one more than 7 days old\n")
-        return False, []
+        return ignored
     saved_boot = data.get("boot")
     if not (saved_boot is None or isinstance(saved_boot, str)):
         sys.stderr.write("switchboard-rtpmon: ignoring a saved fleet-outage alert "
                          "with a malformed boot id\n")
-        return False, []
+        return ignored
     if boot is not None and saved_boot not in (None, boot):
         sys.stderr.write("switchboard-rtpmon: ignoring a saved fleet-outage alert raised "
                          "before a host reboot, which cleared its card\n")
-        return False, []
-    return not unconfirmed, unconfirmed
+        return ignored
+    out = list(OUTAGE_CHANNELS)
+    if not unconfirmed and "out" in data:
+        raw = data["out"]
+        if (isinstance(raw, list) and raw
+                and all(isinstance(c, str) and c in OUTAGE_CHANNELS for c in raw)):
+            out = sorted(set(raw))
+        else:
+            sys.stderr.write("switchboard-rtpmon: the saved fleet-outage alert lists its "
+                             "channels malformed; counted as out on both\n")
+    return {"alerted": not unconfirmed, "unconfirmed": unconfirmed, "out": out,
+            "down_at": down_at, "owed": None, "ignored": False}
+
+
+def _owed_given_up(owed: dict) -> str:
+    """The line for a close owed that is no longer posted: not accepted by the
+    end of its window (OUTAGE_STATE_MAX_AGE_S after the clear), or pushed out
+    of notify_retry's full queue. The outage card may still be up."""
+    return (f"the fleet-outage close owed since {_dated(owed['cleared'])} was not confirmed "
+            "as shown; it is no longer posted, and the outage card may still be in Home "
+            "Assistant's notifications")
 
 
 def save_outage_state(alerted: bool, at: float, path: str = None,
                       announced: bool = False, boot: str | None = None,
-                      unconfirmed: list[str] | None = None) -> bool:
+                      unconfirmed: list[str] | None = None,
+                      out: list[str] | None = None, owed: dict | None = None) -> bool:
     """Write the latch, atomically. Returns True only if it reached the disk.
     `announced`: the 'down' was shown (see _notify_outage), and `boot`: the
     host boot it was raised on (None: unknown); both are recorded only with
     `alerted`. v0.119.0 reads the file and ignores `boot`. `unconfirmed`: the
     channels on which a 'down' not shown may have reached the reader
     (v0.130.6; see the latch notes above OUTAGE_STATE_PATH), recorded only for
-    such a 'down', so every other latch is written as before.
+    such a 'down', so every other latch is written as before. `out` (v0.130.7):
+    the channels a 'down' shown may be out on, recorded only when fewer than
+    both. `owed`: a close owed ({"cleared", "unconfirmed", "down"}), recorded
+    only on a cleared latch, with `boot`. A value that cannot be written (a time too
+    large for an integer, or not a number) is a save that fails, before any
+    temporary file is made.
 
     /data/state is writable by the asterisk user and this runs as root, so the
     temporary file is never a fixed name a link could be planted at: mkstemp
@@ -1473,12 +1668,6 @@ def save_outage_state(alerted: bool, at: float, path: str = None,
     fails leaves no temporary file behind."""
     target = path or OUTAGE_STATE_PATH
     try:
-        d = os.path.dirname(target) or "."
-        os.makedirs(d, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".link-outage-", suffix=".tmp")
-    except OSError:
-        return False
-    try:
         rec = {"alerted": bool(alerted),
                "down_at": int(at) if alerted else None,
                "announced": bool(alerted and announced),
@@ -1486,8 +1675,27 @@ def save_outage_state(alerted: bool, at: float, path: str = None,
         channels = sorted({c for c in unconfirmed or () if c in OUTAGE_CHANNELS})
         if alerted and not announced and channels:
             rec["unconfirmed"] = channels
+        shown_on = sorted({c for c in out or () if c in OUTAGE_CHANNELS})
+        if alerted and announced and shown_on and len(shown_on) < len(OUTAGE_CHANNELS):
+            rec["out"] = shown_on
+        if not alerted and owed:
+            rec["owed"] = {"cleared": int(owed["cleared"]),
+                           "unconfirmed": owed.get("unconfirmed") is True, "boot": boot}
+            down = owed.get("down")
+            if isinstance(down, list) and _down_fits([str(e) for e in down]):
+                rec["owed"]["down"] = [str(e) for e in down]
+        payload = json.dumps(rec)
+    except (TypeError, ValueError, OverflowError, KeyError):
+        return False
+    try:
+        d = os.path.dirname(target) or "."
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".link-outage-", suffix=".tmp")
+    except OSError:
+        return False
+    try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh)
+            fh.write(payload)
         os.replace(tmp, target)
         return True
     except OSError:
@@ -2078,7 +2286,10 @@ def run() -> int:
         # Said once, so a host on which the reboot check cannot work shows it.
         sys.stderr.write("switchboard-rtpmon: the host's boot id cannot be read; a saved "
                          "outage alert is restored whether or not the host rebooted\n")
-    alerted, unconfirmed_out = load_outage_latch(boot=boot)
+    latch = load_outage_record(boot=boot)
+    if latch["ignored"]:
+        save_outage_state(False, time.time(), boot=boot)   # logged once, not at every start
+    alerted, unconfirmed_out = latch["alerted"], latch["unconfirmed"]
     outage_st = {"cycles": 0, "clear": 0, "alerted": alerted}
     if unconfirmed_out:
         outage_st["unconfirmed_out"] = unconfirmed_out
@@ -2103,10 +2314,33 @@ def run() -> int:
     # 'up' card has been accepted since. A later 'down' whose card is not
     # shown is then saved with the card unconfirmed, so a restart still
     # closes the earlier one (as _raise does in devhealth). A latch restored
-    # as shown counts, though its push alone may have shown it: the latch
-    # does not record which channel did. A later 'down' not shown may then
-    # list a card that never landed, and its recovery card replaces none.
-    card_out = bool(alerted) or "card" in unconfirmed_out
+    # as shown counts when it lists the card as out (`out`, v0.130.7; one
+    # without the list counts as both channels).
+    # ★ push_out (v0.130.7): likewise for the phone push: the latest 'down'
+    # push was delivered or sent and not answered (set at each 'down'). Its
+    # 'up' push goes only then: a push is never sent late, so none is owed.
+    # ★ owed (v0.130.7): an 'up' while card_out holds owes the close until its
+    # card is accepted or posted by its retry, kept for up to
+    # OUTAGE_STATE_MAX_AGE_S after the clear and saved with the cleared
+    # latch ({"cleared", "unconfirmed": the 'down' was not shown, "down": the
+    # phones the 'up' saw still down}). A new 'down' replaces the card, by id,
+    # and ends it. Restored, it is posted in the past tense in the first cycle
+    # (owed_due), once alerts are on, and named by a later card at its clear
+    # time. Nothing retrying it (alerts off, no notify_retry), it is given up
+    # on when its window ends, as notify_retry gives up on one it keeps.
+    card_out = (alerted and "card" in latch["out"]) or "card" in unconfirmed_out
+    push_out = (alerted and "push" in latch["out"]) or "push" in unconfirmed_out
+    owed = latch["owed"]
+    owed_due = bool(owed)
+    card_out = card_out or owed_due
+    # The 'down' a latch rewrite saves: its time and whether it was shown.
+    down_at, down_shown = latch["down_at"], bool(alerted)
+
+    def _out() -> list[str]:
+        return [c for c, on in (("card", card_out), ("push", push_out)) if on]
+
+    def _give_up() -> None:
+        sys.stderr.write(f"switchboard-rtpmon: {_owed_given_up(owed)}\n")
     scrub_st = {"to": 0, "problem": ""}
     # Extensions this process has actually seen answer a qualify. A phone that
     # has never answered cannot have "dropped out" of the RTT sample, so it must
@@ -2122,21 +2356,57 @@ def run() -> int:
         if kept is not None:
             down = kept["event"] == "down"
             if down and _outage_card_unanswered():
-                card_out = True
+                was_out, card_out = card_out, True
                 if (not kept["announced"] and "card" not in kept_unconfirmed
                         and outage_st.get("alerted")):
                     kept_unconfirmed = sorted(set(kept_unconfirmed) | {"card"})
                     save_outage_state(True, kept["at"], announced=False, boot=boot,
                                       unconfirmed=kept_unconfirmed)
+                elif kept["announced"] and not was_out and outage_st.get("alerted"):
+                    # Shown by its push; the card may now be out too.
+                    save_outage_state(True, kept["at"], announced=True, boot=boot,
+                                      out=_out())
             fate = _outage_card_status()
             if fate != "pending":
                 # Posted (""), or given up on ("dropped": never shown).
                 if fate == "":
                     card_out = down
                     if down and outage_st.get("alerted"):
-                        save_outage_state(True, kept["at"], announced=True, boot=boot)
+                        down_shown = True
+                        save_outage_state(True, kept["at"], announced=True, boot=boot,
+                                          out=_out())
+                    elif not down and owed:
+                        owed = None             # the close landed
+                        save_outage_state(False, time.time(), boot=boot)
+                elif not down and owed:
+                    _give_up()                  # kept past its window
+                    owed = None
+                    save_outage_state(False, time.time(), boot=boot)
                 kept = None
         opts = _load_options()
+        if owed_due:
+            # A close owed from before the restart (see card_out above).
+            owed_due = False
+            on = opts.get("link_health_alerts", True)
+            sys.stderr.write(f"switchboard-rtpmon: the fleet-outage alert cleared at "
+                             f"{_dated(owed['cleared'])} with no card saying so confirmed "
+                             "as shown: " + ("its close is posted now\n" if on else
+                                             "link health alerts are off, so nothing is "
+                                             "posted until they are on\n"))
+            if on:
+                # At least a second: see devhealth's _post_owed_close.
+                shown = _notify_outage_closed(owed, max(1.0, OUTAGE_STATE_MAX_AGE_S
+                                                        - (time.time() - owed["cleared"])))
+                if shown:
+                    card_out, owed = False, None
+                    save_outage_state(False, time.time(), boot=boot)
+                elif _outage_card_status() == "pending":
+                    kept = {"event": "closed", "at": time.time(), "announced": False}
+        if (owed and kept is None and not owed_due
+                and time.time() - owed["cleared"] > OUTAGE_STATE_MAX_AGE_S):
+            _give_up()
+            owed = None
+            save_outage_state(False, time.time(), boot=boot)
         names = room_names(opts)
         wired = wired_exts(opts)
         # ★ THE BETWEEN-SAMPLES DETECTOR's harvest comes BEFORE the sample, so
@@ -2174,6 +2444,11 @@ def run() -> int:
             announced = False
             outcome: dict = {}
             sent = bool(event) and opts.get("link_health_alerts", True)
+            # An 'up' while an outage card may be in the drawer owes its close
+            # until its card lands (see card_out above).
+            if event == "up" and card_out and (only is None or "card" in only):
+                owed = owed or {"cleared": sampled_at, "unconfirmed": not down_shown,
+                                "down": _down_expected_exts(summ)}
             if sent:
                 # The phone push goes to the wake-up's push target: the one
                 # option naming the phone that should hear the phone system.
@@ -2181,7 +2456,9 @@ def run() -> int:
                     event, summ,
                     push_target=str(opts.get("wakeup_push_target") or "").strip(),
                     host=event == "down" and outage_cause_is_host(summ, outage_st),
-                    outcome=outcome, only=only)
+                    outcome=outcome, only=only, push=event == "down" or push_out,
+                    keep_for=(max(0.0, OUTAGE_STATE_MAX_AGE_S - (sampled_at - owed["cleared"]))
+                              if event == "up" and owed else 0))
             if event:
                 # A 'down' not shown, on a channel that may hold one anyway:
                 # this post was sent and not answered; a 'down' restored
@@ -2195,12 +2472,18 @@ def run() -> int:
                     if (c in outcome and outcome[c] is None)
                     or (c in reraised and outcome.get(c) is not True)
                     or (c == "card" and card_out)]
-                save_outage_state(outage_st["alerted"], sampled_at, announced=announced,
-                                  boot=boot, unconfirmed=unconfirmed)
+                # Out on each channel BEFORE the save, which records it.
                 if event == "down":
-                    card_out = card_out or "card" in unconfirmed or outcome.get("card") is True
-                elif outcome.get("card") is True:
-                    card_out = False            # the 'up' replaced it, by id
+                    owed = None                 # this card replaces the close, by id
+                    card_out = (card_out or "card" in unconfirmed or "card" in reraised
+                                or outcome.get("card", False) is not False)
+                    push_out = outcome.get("push", False) is not False or "push" in reraised
+                    down_at, down_shown = sampled_at, bool(announced)
+                else:
+                    if outcome.get("card") is True:
+                        card_out, owed = False, None    # the 'up' replaced it, by id
+                save_outage_state(outage_st["alerted"], sampled_at, announced=announced,
+                                  boot=boot, unconfirmed=unconfirmed, out=_out(), owed=owed)
                 kept = ({"event": event, "at": sampled_at, "announced": announced}
                         if sent and "card" in outcome and outcome["card"] is not True
                         and _outage_card_status() == "pending" else None)

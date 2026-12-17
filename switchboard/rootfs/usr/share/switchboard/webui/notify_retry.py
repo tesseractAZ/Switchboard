@@ -39,6 +39,19 @@ each cycle, posts what is kept, oldest first.
   not move; the wall clock is used only for the "written at" time in the text.
 - The queue lives in memory: an add-on restart starts it empty, as the
   scheduler's does.
+- A card that closes an alert card which may be in the drawer is kept for a
+  window of its own (`keep_for`, v0.130.7): retried each cycle for RETRY_FOR,
+  then once every RETRY_FOR until its window ends, and dropped, unposted, at
+  the first flush past it (it has had its retries; the window is a promise
+  the pollers' docs make). Dropped after an hour, the alert card it closes
+  stayed in the drawer for good; sent again by the poller each hour instead,
+  each copy would list the one before it as a separate alert never
+  delivered. Between its hourly retries it does not hold back the cards
+  behind it.
+- `at` (v0.130.7): when the event a card reports happened, if not when it
+  was written. A later card for the id names a card it replaced, or one
+  dropped, by that time: a close posted days after its alert cleared, named
+  "alert cleared at" its write time, gave a false time for the clear.
 
 - A post that was sent and got no answer (notify() returned None, v0.130.5)
   may have landed. It is kept and posted again like a refusal (the second post
@@ -182,7 +195,8 @@ def _remember_lost(key: str, item: dict, mono: float) -> None:
         return
     if len(_lost) >= MAX_PENDING and key not in _lost:
         del _lost[min(_lost, key=lambda k: _lost[k]["until"])]
-    _lost[key] = {"title": item["title"], "raised": item["raised"], "missed": item["missed"],
+    _lost[key] = {"title": item["title"], "raised": item["raised"],
+                  **({"at": item["at"]} if "at" in item else {}), "missed": item["missed"],
                   "omitted": item["omitted"], "omitted_unsure": item.get("omitted_unsure", 0),
                   "unconfirmed": item.get("unconfirmed", False),
                   "unanswered": item.get("unanswered", False),
@@ -217,11 +231,16 @@ def _post(ha, item: dict, late: bool, wall: float | None = None) -> bool | None:
 
 def send(ha, message: str, title: str = "Switchboard", notification_id: str = "",
          *, tag: str = "notify", now: float | None = None,
-         episodic: bool = False) -> bool | None:
+         episodic: bool = False, keep_for: float = 0,
+         at: float | None = None) -> bool | None:
     """Post a notification now; keep it for `flush()` if Home Assistant refuses.
 
     `episodic`: a one-off report under a fresh id each time (the mass-drop
-    card), evicted first when the queue is full. Returns True only if Home
+    card), evicted first when the queue is full. `keep_for`: seconds after
+    now to keep it, in place of RETRY_FOR (see the module doc); past RETRY_FOR
+    it is retried once every RETRY_FOR. `at`: the wall time of the event the
+    card reports, by which a later card names it (see the module doc).
+    Returns True only if Home
     Assistant accepted it on this call; None when the post was sent and not
     answered, so the card may exist (falsy, and kept as for a refusal: a caller
     that saves whether an alert was shown records it as unconfirmed, v0.130.6);
@@ -231,8 +250,9 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     prior, prior_unanswered = _take_prior(key, mono)
     missed, omitted, omitted_unsure = [], 0, 0
     if prior is not None:
-        entry = ((prior["title"], prior["raised"], True) if prior.get("unconfirmed")
-                 else (prior["title"], prior["raised"]))
+        when = prior.get("at", prior["raised"])
+        entry = ((prior["title"], when, True) if prior.get("unconfirmed")
+                 else (prior["title"], when))
         missed = prior["missed"] + [entry]
         omitted = prior["omitted"]
         omitted_unsure = prior.get("omitted_unsure", 0)
@@ -244,11 +264,16 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
     item = {"nid": notification_id, "message": message, "title": title,
             "raised": wall, "age_from": mono, "missed": missed, "omitted": omitted,
             "omitted_unsure": omitted_unsure, "episodic": episodic}
+    if keep_for > 0:
+        item["window"] = float(keep_for)
+    if at is not None:
+        item["at"] = float(at)
     result = _post(ha, item, late=False, wall=wall)
     if result:
         return True
     item["unconfirmed"] = result is None        # the first post decides; see the module doc
     item["unanswered"] = result is None or prior_unanswered
+    item["last"] = "confirmed" if result is None else "accepted"
     if len(_pending) >= MAX_PENDING:
         pool = [k for k in _pending if _pending[k]["episodic"]] or list(_pending)
         oldest = min(pool, key=lambda k: _pending[k]["age_from"])
@@ -258,13 +283,22 @@ def send(ha, message: str, title: str = "Switchboard", notification_id: str = ""
         _remember_lost(oldest, _pending[oldest], mono)
         del _pending[oldest]
     _pending[key] = item
+    window = item.get("window")
+    # A window shorter than the hour may end before the next cycle: "at each
+    # cycle before" stays true when no cycle falls in it.
+    if window is None:
+        cadence, until = "each cycle", f" until {RETRY_FOR // 60} min after it was raised"
+    elif window <= RETRY_FOR:
+        cadence, until = f"at each cycle before {_when(wall + window, wall)}", ""
+    else:
+        cadence, until = "each cycle", (f" for {RETRY_FOR // 60} min after it was raised, "
+                                        f"then every {RETRY_FOR // 60} min until "
+                                        f"{_when(wall + window, wall)}")
     if item["unconfirmed"]:
         _log(tag, f"Home Assistant did not confirm '{title}'; kept and posted again "
-                  f"each cycle (a second post replaces the first) until "
-                  f"{RETRY_FOR // 60} min after it was raised")
+                  f"{cadence} (a second post replaces the first){until}")
     else:
-        _log(tag, f"Home Assistant did not accept '{title}'; kept and retried each "
-                  f"cycle until {RETRY_FOR // 60} min after it was raised")
+        _log(tag, f"Home Assistant did not accept '{title}'; kept and retried {cadence}{until}")
     return None if item["unconfirmed"] else False
 
 
@@ -275,11 +309,22 @@ def flush(ha, *, tag: str = "notify", now: float | None = None) -> int:
     other attempt would fail the same way. Only the alert whose retry was just
     refused can be dropped there (if it is past its window), so nothing is
     dropped in a cycle where Home Assistant answers, and nothing is dropped
-    before a retry of its own; the alerts behind it wait for later cycles."""
+    before a retry of its own; the alerts behind it wait for later cycles. A
+    card kept for a window of its own (`keep_for` in send) is skipped between
+    its hourly retries, so it holds nothing back then, and is dropped,
+    unposted, once its window has ended."""
     wall, mono = _clocks(now)
     posted = 0
     for key in sorted(_pending, key=lambda k: _pending[k]["age_from"]):
         item = _pending[key]
+        if "window" in item and mono - item["age_from"] > item["window"]:
+            _log(tag, f"'{item['title']}' still not {item.get('last', 'accepted')} by "
+                      f"{_when(item['raised'] + item['window'], wall)}; giving up")
+            _remember_lost(key, item, mono)
+            del _pending[key]
+            continue
+        if mono < item.get("next_try", mono):
+            continue
         result = _post(ha, item, late=True, wall=wall)
         if result is None:
             item["unanswered"] = True
@@ -288,12 +333,20 @@ def flush(ha, *, tag: str = "notify", now: float | None = None) -> int:
             posted += 1
             _log(tag, f"posted '{item['title']}' {int(mono - item['age_from'])} s late")
             continue
-        if mono - item["age_from"] > RETRY_FOR:
-            word = "confirmed" if result is None else "accepted"     # this retry's own outcome
-            _log(tag, f"'{item['title']}' still not {word} "
-                      f"{RETRY_FOR // 60} min after it was raised; giving up")
+        word = "confirmed" if result is None else "accepted"     # this retry's own outcome
+        item["last"] = word
+        age, window = mono - item["age_from"], item.get("window", RETRY_FOR)
+        if age > window:        # no window of its own: one past it went above
+            _log(tag, f"'{item['title']}' still not {word} {RETRY_FOR // 60} min after it "
+                      "was raised; giving up")
             _remember_lost(key, item, mono)
             del _pending[key]
+        elif age > RETRY_FOR:
+            if "next_try" not in item:
+                _log(tag, f"'{item['title']}' still not {word} {RETRY_FOR // 60} min after "
+                          f"it was raised; retried every {RETRY_FOR // 60} min until "
+                          f"{_when(item['raised'] + window, wall)}")
+            item["next_try"] = mono + RETRY_FOR
         break
     return posted
 

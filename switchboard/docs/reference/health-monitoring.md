@@ -38,7 +38,11 @@ below), it is dropped only if Home Assistant refuses a retry of it more than an
 hour after it was raised, so it gets at least one retry of its own, whatever the
 poll interval. The late post says it is late and gives the time it was
 written; anything it says about the present (for example "the phones are up
-now") describes that time.
+now") describes that time. A device-health or phone-outage recovery that
+closes an alert card which may still be in the drawer is kept longer (since
+0.130.7): retried each cycle for the hour, then hourly, until 7 days after the
+alert cleared, when it is given up on. It stays one card, so when it lands it
+says once that it is late. The outside line's recovery is kept for the hour.
 
 An alert whose first post was sent and got no answer within 5 seconds may have
 been created, so it is kept and posted again the same way, and the second post
@@ -47,13 +51,14 @@ confirm` it (not `did not accept`), its second post says `Posted again` (not
 `Sent late`), and an alert that replaces it names it under `Not confirmed at
 the time`, not as never shown. The first post alone decides this: a later
 refusal does not take down a card the first post created. A give-up line says
-`still not confirmed` or `still not accepted` after the last retry's outcome.
+`still not confirmed` or `still not accepted` after its last post's outcome.
 
 Kept alerts follow Home Assistant's own rule for a shared `notification_id`: a
 newer one replaces an older one, so a "recovered" sent while the "critical" is
 still undelivered is what lands, never the stale "critical" after it. The
 replacing message names the alerts that were never shown: the first, how many
-came between, and the latest three, each with its time. An alert that was
+came between, and the latest three, each with its time (for a close posted
+after an add-on restart, see below, the time its alert cleared). An alert that was
 dropped is still named by the next alert for the same device or line, for 12
 hours. A time from an earlier day than the post carries its date (`at 19:00 on
 Mon 14 Dec`), since an episode can run for longer than a day. At most 20 alerts are kept;
@@ -149,7 +154,11 @@ Since v0.119.0:
   says all are back.
 - **The outage reaches the phone.** With `wakeup_push_target` set, the outage
   is also pushed there ("Switchboard: phones down"), and so is its recovery
-  ("Switchboard: phones back"), beside the cards. The pushes are not critical,
+  ("Switchboard: phones back"), beside the cards. For an outage raised since
+  0.130.7, the recovery push goes only when the "phones down" push was
+  delivered or got no answer, so a refused "phones down" is not followed by a
+  "phones back". An outage alert saved as shown by an earlier version and still
+  out at the update counts as pushed. The pushes are not critical,
   so they do not sound through Do Not Disturb, and they are not retried.
   `link_health_alerts: false` silences them with the cards. A push that fails is
   logged once in the add-on log.
@@ -174,9 +183,11 @@ Since v0.119.0:
   shown once its retry posts it. Since 0.130.6, one that was not shown may
   still have reached the reader on a channel: a post on it got no answer (the
   card, a retry of the card, or the push), or, for the card, an earlier outage
-  card that was shown or may have been is still in the drawer (one shown before
-  a restart counts, since the latch does not record which channel showed it).
-  The latch lists those channels as unconfirmed, and keeps listing them when
+  card that was shown or may have been is still in the drawer. Since 0.130.7 a
+  latch saved as shown also lists the channels the alert may be out on when
+  that is fewer than both (one without the list counts as both), so a card
+  that never landed is not taken for one in the drawer after a restart, and
+  the recovery push follows the rule above. The latch lists those channels as unconfirmed, and keeps listing them when
   the alert raised again after a restart is not shown (refused, unanswered, or
   not sent because alerts are off). The restarted monitor raises the alert
   again, card and push, if the outage is still on. If the phones are back, it
@@ -199,6 +210,27 @@ Since v0.119.0:
   the boot id cannot be read, at the restart or when the latch was saved (a
   latch saved before v0.119.1 has none), a host reboot cannot be told from an
   add-on restart, and a shown alert is restored.
+- **The recovery card is kept until it lands** (since 0.130.7). While an
+  outage card may be in the drawer and no recovery card has been accepted,
+  the close is owed. Before, the latch was cleared when the recovery fired,
+  so a recovery card refused or unanswered and lost with a restart, given up
+  on after an hour, or not sent while `link_health_alerts` was off left
+  "phones unreachable" in the drawer for good. The recovery card is now kept
+  as in [When Home Assistant is not answering](#when-home-assistant-is-not-answering),
+  and the cleared latch carries the close owed. A
+  restarted monitor with alerts on posts it at once as "Switchboard: phone
+  outage cleared": card only, in the past tense, with the date and time the
+  alert cleared, naming any phones the recovery found still down (a list
+  longer than 190 characters is not kept, and the card then says only that
+  enough phones came back to end it), and with
+  the note above when the outage alert itself was not confirmed as shown. It says nothing about the phones now; an outage
+  still on is raised again as usual, and its card replaces this one. With
+  alerts still off, the log says nothing is posted until they are on. A new
+  outage alert ends the close owed. One from before a host reboot is not
+  posted, and one never accepted is given up on 7 days after the clear (or at
+  the first start after that), with a log line saying the outage card may
+  still be in Home Assistant's notifications; at a first start more than a
+  year after the clear, it is ignored as malformed instead.
 
 A fleet that drops **between** two samples is caught from Asterisk's own log
 (the same half-the-fleet threshold, applied to the phones that went Unreachable
@@ -514,6 +546,25 @@ refused over a card that landed, or an alert restored unconfirmed and raised
 again, refused or with alerts off). Its condition, or a milder one, is raised
 again, because its own card may never have landed, and a recovery closes it,
 adding that the latest alert was not confirmed as shown.
+Since 0.130.7 a recovery is kept until its card lands. While an alert card
+may be in the drawer and no recovery card has been accepted, the close is
+owed. Before, the latch was cleared when the recovery fired, so a recovery card
+refused or unanswered and lost with a restart, given up on after an hour, or
+not sent while `device_health_alerts` was off left the alert card in the drawer
+for good. The recovery card is now kept as in
+[When Home Assistant is not answering](#when-home-assistant-is-not-answering), and the
+cleared latch carries the close owed. A restarted monitor with
+alerts on posts it at once, in the past tense, titled "alert cleared" ("alert
+lapsed" for an alert whose evidence aged out), with the date and time the
+alert cleared, and with the note above when the alert itself was not
+confirmed as shown. It says nothing about the device now; an unhealthy
+device raises a new alert as usual, and its card replaces this one. With
+alerts still off, the log says nothing is posted until they are on. A new
+alert ends the close owed. One from before a host reboot is not posted, and
+one never accepted is given up on 7 days after the clear (or at the first
+start after that), with a log line saying the alert card may still be in Home
+Assistant's notifications; at a first start more than a year after the clear,
+it is ignored as malformed instead.
 Where the boot id cannot be read, a host reboot cannot be told from an add-on
 restart, and a shown alert is restored. No count is kept, so an alert raised
 after a restart needs its two cycles or two samples afresh. A Home Assistant

@@ -2606,8 +2606,8 @@ def test_the_outage_latch_round_trips_and_degrades_safely() -> None:
           and json.load(open(p))["announced"] is False)
     check("latch: an unwritable path returns False, never raises",
           pm.save_outage_state(True, now, os.path.join(p, "under-a-file", "x.json")) is False)
-    check("latch: run() loads the latch at start",
-          "load_outage_latch(" in __import__("inspect").getsource(pm.run))
+    check("latch: run() loads the latch at start, in one read (load_outage_record)",
+          "load_outage_record(" in __import__("inspect").getsource(pm.run))
 
 
 def _published(summ, phones=None):
@@ -2927,7 +2927,9 @@ def test_a_down_card_posted_by_its_retry_counts_as_shown_across_a_restart() -> N
     latch still said it was not shown. A restart then raised and pushed the
     'down' again (with the gateway cause, since the restarted process saw no
     sample before the outage), or, with the phones back, never sent the
-    recovery that closes the card."""
+    recovery that closes the card. Its push was refused, so no "phones back"
+    push follows (v0.130.7): the latch says the 'down' is out on the card
+    alone. Before, a restart took a shown latch for both channels."""
     nr = SourceFileLoader("notify_retry_late_card", str(
         P_PATH.parents[1] / "webui" / "notify_retry.py")).load_module()
     titles = lambda xs: [x[0] for x in xs]  # noqa: E731
@@ -2950,23 +2952,25 @@ def test_a_down_card_posted_by_its_retry_counts_as_shown_across_a_restart() -> N
     check("late card: once posted, the latch says it was shown, with its 'down' time",
           saved["alerted"] is True and saved["announced"] is True
           and isinstance(saved["down_at"], int))
+    check(f"late card: ...out on the card alone, its push refused ({saved})",
+          saved.get("out") == ["card"])
     # Restart with the outage still on, then the phones back.
     nr.clear()
     p2 = []
     second = _drive_samples([(_S_ALL_DOWN, [])] * 4 + [(_S_UP, [])] * 2, target=_TARGET,
                             pushes=p2, retry=nr, state_path=path)
-    check("late card: no second 'down' card or push after the restart",
-          titles(second) == ["Switchboard: phones recovered"]
-          and titles(p2) == ["Switchboard: phones back"])
+    check("late card: no second 'down' card or push after the restart, and no 'phones "
+          "back' push for a 'phones down' push that was refused",
+          titles(second) == ["Switchboard: phones recovered"] and titles(p2) == [])
     # Restart with every phone already back: the recovery still comes.
     path, _posts, _p = first_run()
     nr.clear()
     p2 = []
     second = _drive_samples([(_S_UP, [])] * 3, target=_TARGET, pushes=p2, retry=nr,
                             state_path=path)
-    check("late card: after a restart into a recovered fleet the recovery still comes",
-          titles(second) == ["Switchboard: phones recovered"]
-          and titles(p2) == ["Switchboard: phones back"])
+    check("late card: after a restart into a recovered fleet the recovery card still "
+          "comes, with no push",
+          titles(second) == ["Switchboard: phones recovered"] and titles(p2) == [])
     # A card the retry gave up on was never shown: raised again after a restart.
     path = os.path.join(tempfile.mkdtemp(prefix="sb-outage-"), "link-outage.json")
     nr.clear()
@@ -3977,6 +3981,762 @@ def test_a_push_with_no_answer_is_logged_as_sent_not_as_not_delivered() -> None:
           "phone push for the outage alert (down) was sent; Home Assistant did not confirm it" in log)
     check("no-answer push: never called not delivered", "was not delivered" not in log)
     check("no-answer push: the log never carries the option's value", _TARGET not in log)
+
+# ── v0.130.7: the outage close is owed until it lands; channels are recorded ──
+
+_CLOSED_CARD = "Switchboard: phone outage cleared"
+_DATED_RE = (r"\d\d:\d\d on (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} "
+             r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)")
+_CLEARED_LATCH = {"alerted": False, "down_at": None, "announced": False, "boot": None}
+
+
+def test_an_up_refused_and_lost_to_a_restart_is_closed_after_it() -> None:
+    """v0.130.7. The 'down' is shown; the 'up' card and push are refused (no
+    retry posts them), and the add-on restarts. Before, the latch had been
+    cleared when the 'up' fired, and the "phones unreachable" card stayed for
+    good. The cleared latch now carries the close owed (one v0.130.6 reads as
+    no latch), and the restarted process posts it at once: card only, in the
+    past tense, dated. No push: a push is never sent late."""
+    (l1, l2, l3), _s, msgs = _lives_msgs(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False, "push_ok": False},
+        {"samples": _BACK_AGAIN})
+    check(f"owed: precondition — shown, then the 'up' refused ({l1[0]}, {l2[0]})",
+          l1[0] == [_OUT_CARD] and l2[0] == [_BACK_CARD] and l2[1] == [_BACK_PUSH])
+    held = l2[3] or {}
+    owed = held.get("owed") or {}
+    check(f"owed: the cleared latch carries it ({held})",
+          {k: held.get(k) for k in _CLEARED_LATCH} == _CLEARED_LATCH
+          and set(owed) == {"cleared", "unconfirmed", "boot", "down"}
+          and isinstance(owed["cleared"], int) and owed["unconfirmed"] is False
+          and owed["boot"] == _BOOT_A and owed["down"] == [])
+    check(f"owed: v0.130.6's read of it is no latch ({pm.load_outage_latch(_s)})",
+          pm.load_outage_latch(_s) == (False, []))
+    check(f"owed: the restart posts the close, card only ({l3[0]}, {l3[1]})",
+          l3[0] == [_CLOSED_CARD] and l3[1] == [])
+    check(f"owed: past tense, dated ({msgs[2]})",
+          re.fullmatch(r"The phone outage alert cleared at " + _DATED_RE + r": the phones came "
+                       r"back\. No card saying so was confirmed as shown\.", msgs[2][0]) is not None)
+    check(f"owed: once accepted, the latch is cleared ({l3[3]})", l3[3] == _CLEARED_LATCH)
+    check("owed: the log says it is posted",
+          "with no card saying so confirmed as shown: its close is posted now" in l3[4])
+
+
+def test_an_up_accepted_at_once_owes_nothing() -> None:
+    """The control: an 'up' card accepted on its first post replaces the
+    'down' card, and the cleared latch is the one earlier versions wrote."""
+    (l1, l2), _s = _lives({"samples": _OUTAGE}, {"samples": _BACK_AGAIN})
+    check(f"accepted: 'down' then 'up' on both channels ({l1[:2]}, {l2[:2]})",
+          l2[0] == [_BACK_CARD] and l2[1] == [_BACK_PUSH])
+    check(f"accepted: the cleared latch, exactly as before ({l2[3]})", l2[3] == _CLEARED_LATCH)
+
+
+def test_an_up_sent_while_alerts_are_off_is_closed_once_they_are_on() -> None:
+    """link_health_alerts off (turning it on takes a restart): the phones
+    come back and nothing is sent. The close is owed; a restart still off
+    says so and posts nothing; the first with alerts on posts it."""
+    (l1, l2, l3, l4), _s = _lives(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "alerts": False},
+        {"samples": _BACK_AGAIN, "alerts": False}, {"samples": _BACK_AGAIN})
+    check(f"muted: nothing sent ({l2[:2]}), the close owed ({l2[3]})",
+          l2[0] == [] and l2[1] == [] and (l2[3] or {}).get("owed"))
+    check(f"muted: still off -> nothing posted, still owed ({l3[:2]})",
+          l3[0] == [] and l3[1] == [] and l3[3] == l2[3]
+          and "link health alerts are off, so nothing is posted until they are on" in l3[4])
+    check(f"muted: alerts on -> the close, card only ({l4[:2]})",
+          l4[0] == [_CLOSED_CARD] and l4[1] == [] and l4[3] == _CLEARED_LATCH)
+
+
+def test_a_down_not_confirmed_as_shown_says_so_in_its_late_close() -> None:
+    """The 'down' card and push get no answer and no retry keeps them: the
+    latch lists both as unconfirmed. Restarted with the phones back, the 'up'
+    that closes it is refused. The late close after the next restart says the
+    'down' may not have been shown."""
+    (l1, l2, l3), _s, msgs = _lives_msgs(
+        {"samples": _OUTAGE, "notify_ok": None, "push_ok": None, "retry": False},
+        {"samples": _BACK_AGAIN, "notify_ok": False, "retry": False},
+        {"samples": _BACK_AGAIN})
+    check(f"unconfirmed: owed, the 'down' not shown ({l2[3]})",
+          ((l2[3] or {}).get("owed") or {}).get("unconfirmed") is True)
+    check(f"unconfirmed: the close carries the note ({msgs[2]})",
+          l3[0] == [_CLOSED_CARD] and msgs[2][0].endswith(pm.OUTAGE_UNCONFIRMED_NOTE))
+
+
+def test_an_up_refused_for_hours_is_kept_until_it_lands() -> None:
+    """With the add-on up, Home Assistant refuses the 'up' card for hours.
+    Before, notify_retry dropped it after an hour and the outage card stayed.
+    Now it is kept, retried each cycle for the hour and then hourly, and lands
+    with one late note; never accepted, it is given up on after 7 days, with
+    one line, and the latch stops carrying it."""
+    import io
+    import types
+    for accept_at, cycles in ((15, 60), (None, 2100)):
+        nr = _nr_copy("notify_retry_rtpmon_window")
+        clk = {"t": 1_797_460_000.0}
+        nr.time = types.SimpleNamespace(time=lambda: clk["t"], monotonic=lambda: clk["t"],
+                                        localtime=time.localtime, strftime=time.strftime)
+        real_flush = nr.flush
+
+        def _flush(ha, **kw):
+            clk["t"] += 300                          # one 300 s cycle per flush
+            return real_flush(ha, **kw)
+        nr.flush = _flush
+        state, at = _outage_file(), []
+
+        def _ok(k):
+            if k == 1:
+                return True                          # the 'down' card
+            at.append(clk["t"])                      # an 'up' post, by cycle time
+            return accept_at is not None and len(at) >= accept_at
+        samples = _OUTAGE + [(_S_UP, [])] * (cycles - len(_OUTAGE))
+        err, real_err = io.StringIO(), sys.stderr
+        try:
+            sys.stderr = err
+            notes = _drive_samples(samples, pushes=[], target=_TARGET, state_path=state,
+                                   retry=nr, notify_ok=_ok)
+        finally:
+            sys.stderr = real_err
+        gaps = [round((b - a) / 300) for a, b in zip(at, at[1:])]
+        check(f"window {accept_at}: each cycle for the hour, then hourly ({gaps[:14]}…)",
+              set(gaps[:11]) == {1} and set(gaps[13:]) == {12})
+        with open(state, encoding="utf-8") as fh:
+            held = json.load(fh)
+        if accept_at is not None:
+            last = notes[-1][1]
+            check(f"window: lands with one late note ({last!r})",
+                  notes[-1][0] == _BACK_CARD and last.count("Sent late") == 1
+                  and "Not delivered" not in last)
+            check(f"window: once posted, nothing is owed ({held})", held == _CLEARED_LATCH)
+        else:
+            check(f"window: about one post an hour past the first hour ({len(at)})",
+                  170 <= len(at) <= 185)
+            log = err.getvalue()
+            check("window: given up on after 7 days, with one line",
+                  log.count("close owed since") == 1
+                  and "the outage card may still be in Home Assistant's notifications" in log)
+            check(f"window: the latch stops carrying it ({held})", held == _CLEARED_LATCH)
+
+
+def test_a_phones_back_push_follows_only_a_phones_down_push_that_may_be_on_the_phone() -> None:
+    """v0.130.7, the push. A 'down' whose push was refused gets no 'phones
+    back' push, in-process or after a restart (the latch records the card
+    alone); one whose push got no answer, re-raised after a restart with its
+    push refused this time, still gets one: the first may be on the phone."""
+    out, _s = _lives({"samples": _OUTAGE + _BACK_AGAIN, "push_ok": False})
+    check(f"refused push: no 'phones back' in-process ({out[0][1]})",
+          out[0][1] == [_OUT_PUSH] and out[0][0] == [_OUT_CARD, _BACK_CARD])
+    (l1, l2), _s = _lives({"samples": _OUTAGE, "push_ok": False}, {"samples": _BACK_AGAIN})
+    check(f"refused push: the latch says the card alone ({l1[3]})", l1[3].get("out") == ["card"])
+    check(f"refused push: no 'phones back' after a restart ({l2[:2]})",
+          l2[0] == [_BACK_CARD] and l2[1] == [])
+    (l1, l2), _s = _lives({"samples": _OUTAGE, "notify_ok": None, "push_ok": None, "retry": False},
+                          {"samples": _STILL_DOWN_THEN_BACK, "push_ok": lambda k: k > 1})
+    check(f"re-raised: unconfirmed on both, then re-raised with its push refused ({l2[1]})",
+          l1[3].get("unconfirmed") == ["card", "push"] and l2[1] == [_OUT_PUSH, _BACK_PUSH])
+    out, _s = _lives({"samples": _OUTAGE + _BACK_AGAIN, "push_ok": None})
+    check(f"unanswered push: it may be on the phone, so 'phones back' follows ({out[0][1]})",
+          out[0][1] == [_OUT_PUSH, _BACK_PUSH])
+
+
+def test_a_down_card_that_may_have_landed_is_recorded_whatever_its_push_did() -> None:
+    """A 'down' shown by its push, whose card got no answer, on its first post
+    or on a retry: the card may be in the drawer, and the latch now says so
+    (out on both; v0.130.6 kept no channel list, and missed the first case
+    in memory too). The 'up' after a restart, refused, then owes the close."""
+    for why, ok, retry in (("first post unanswered", None, None),
+                           ("first post unanswered, no retry", None, False),
+                           ("refused, then its retry unanswered",
+                            lambda k: None if k > 1 else False, None)):
+        (l1, l2, l3), _s = _lives(
+            {"samples": _OUTAGE + [(_S_ALL_DOWN, [])], "notify_ok": ok, "push_ok": True,
+             "retry": retry},
+            {"samples": _BACK_AGAIN, "notify_ok": False}, {"samples": _BACK_AGAIN})
+        check(f"{why}: shown, out on both ({l1[3]})",
+              l1[3].get("announced") is True and "out" not in l1[3])
+        check(f"{why}: the refused 'up' owes the close ({l2[3]})", bool(l2[3].get("owed")))
+        check(f"{why}: closed after the next restart ({l3[0]})", l3[0] == [_CLOSED_CARD])
+
+
+def test_a_down_shown_by_its_push_alone_lists_no_card_after_a_restart() -> None:
+    """Gap 4b. The 'down' card is refused and never posted; its push is
+    delivered. The latch records the push alone, so after a restart the 'up'
+    push still goes, and a later 'down' not shown lists no card: v0.130.6
+    took the shown latch for both channels and listed a card that never
+    landed."""
+    (l1, l2), _s = _lives(
+        {"samples": _OUTAGE, "notify_ok": False, "push_ok": True, "retry": False},
+        {"samples": _BACK_AGAIN + _OUTAGE[1:], "notify_ok": False, "push_ok": False,
+         "retry": False})
+    check(f"push alone: recorded ({l1[3]})", l1[3].get("out") == ["push"])
+    check(f"push alone: the 'up' push goes, its card owes nothing ({l2[1]})",
+          l2[1] == [_BACK_PUSH, _OUT_PUSH])
+    check(f"push alone: the later 'down' not shown lists no card ({l2[3]})",
+          l2[3].get("alerted") is True and l2[3].get("announced") is False
+          and "unconfirmed" not in l2[3])
+
+
+def test_a_new_down_ends_a_close_owed() -> None:
+    """A new 'down' card replaces the drawer's card, by id: the close owed by
+    a refused 'up' ends. With no retry, that close is still owed when the new
+    'down' fires. The new outage's own 'up', refused too, then owes a close of
+    its own, so the latch describes the SECOND outage, cleared at its own
+    'up'. Kept past the new 'down', the first close was saved in its place,
+    with the first clear's time."""
+    _n, _p, _e, first = _clocked_life(_OUTAGE + _BACK_AGAIN, {"t": 1_797_460_000.0},
+                                      notify_ok=lambda k: k != 2, retry=False)
+    check(f"new down: precondition — the refused 'up' leaves the close owed ({first})",
+          bool((first or {}).get("owed")))
+    clk, at = {"t": 1_797_460_000.0}, []
+
+    def _ok(k):
+        at.append(clk["t"])                      # each card post, by cycle time
+        return k not in (2, 4)                   # each 'up' card refused
+    notes, _p, _e, held = _clocked_life(_OUTAGE + _BACK_AGAIN + _OUTAGE[1:] + _BACK_AGAIN, clk,
+                                        notify_ok=_ok, retry=False)
+    titles = [t for t, _m in notes]
+    check(f"new down: down, up refused, down, up refused ({titles})",
+          titles == [_OUT_CARD, _BACK_CARD, _OUT_CARD, _BACK_CARD])
+    owed = (held or {}).get("owed") or {}
+    check(f"new down: the close owed is the second outage's, cleared at its own 'up' "
+          f"({held}; 'up' posts at {at[1::2]})",
+          (held or {}).get("alerted") is False and len(at) == 4
+          and owed.get("cleared") == int(at[3]) and owed["cleared"] > at[1])
+
+
+def test_a_close_owed_from_before_a_host_reboot_is_not_posted() -> None:
+    """A host reboot empties the drawer: the close is not posted, and one
+    line says why, naming no boot id."""
+    (_l1, l2, l3), _s = _lives(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False},
+        {"samples": _BACK_AGAIN, "boot": _BOOT_B})
+    check(f"reboot: owed before, nothing posted after ({l2[3]}, {l3[0]})",
+          bool(l2[3].get("owed")) and l3[0] == [] and l3[1] == [])
+    check(f"reboot: one line ({l3[4]!r})",
+          l3[4].count("ignoring a saved fleet-outage close") == 1 and "host reboot" in l3[4]
+          and _BOOT_A not in l3[4] and _BOOT_B not in l3[4])
+
+
+def test_no_saved_close_owed_or_channel_list_can_stop_the_loop() -> None:
+    """The latch file is writable by the asterisk user. A malformed close owed
+    is ignored with one line and no value, and nothing is posted; a malformed
+    channel list on a shown latch counts as both channels (never as no latch:
+    that would cost a 'down' shown its recovery); an alert beside a close owed
+    wins. A save of a value that cannot be written fails, and leaves no
+    temporary file."""
+    import io
+    now = time.time()
+    good = {"cleared": int(now) - 600, "unconfirmed": False, "boot": _BOOT_A}
+    bad = {"cleared infinity": ("cleared", "1e400"), "cleared too large": ("cleared", "9" * 400),
+           "cleared NaN": ("cleared", "NaN"), "cleared a string": ("cleared", '"1797460000"'),
+           "cleared true": ("cleared", "true"), "cleared an hour ahead": ("cleared", str(int(now) + 3600)),
+           # Far back: before the bound, its give-up line raised at every start.
+           "cleared far back (OverflowError)": ("cleared", "-1e300"),
+           "cleared far back (OSError)": ("cleared", "-1e17"),
+           "cleared far back, an integer": ("cleared", "-10000000000000000000"),
+           "cleared at 0": ("cleared", "0"),
+           "cleared over a year ago": ("cleared", str(int(now) - 366 * 86400)),
+           "unconfirmed a string": ("unconfirmed", '"yes"'), "boot a number": ("boot", "7")}
+    files = {why: json.dumps({**_CLEARED_LATCH, "owed": {**good, key: "@"}}).replace('"@"', tok)
+             for why, (key, tok) in bad.items()}
+    for why, tok in (("a list", "[]"), ("a string", '"x"'), ("null", "null")):
+        files[f"owed {why}"] = json.dumps({**_CLEARED_LATCH, "owed": "@"}).replace('"@"', tok)
+    for why, text in files.items():
+        state = _outage_file()
+        with open(state, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        (l1,), _s = _lives({"samples": _BACK_AGAIN}, state=state)
+        check(f"{why}: nothing posted ({l1[:2]})", l1[0] == [] and l1[1] == [])
+        check(f"{why}: one line, no value ({l1[4]!r})",
+              l1[4].count("ignoring a saved fleet-outage close") == 1
+              and "1797460000" not in l1[4] and "1e400" not in l1[4])
+        check(f"{why}: written over at the start, so not logged again ({l1[3]})",
+              "owed" not in (l1[3] or {})
+              and pm.load_outage_record(state, now, _BOOT_A)["ignored"] is False)
+    state = _outage_file()
+    with open(state, "w", encoding="utf-8") as fh:
+        json.dump({**_CLEARED_LATCH, "owed": {**good, "cleared": int(now) - 8 * 86400}}, fh)
+    (l1,), _s = _lives({"samples": _BACK_AGAIN}, state=state)
+    check(f"cleared 8 days ago: given up on, nothing posted, with the line saying the card "
+          f"may still be up ({l1[4]!r})",
+          l1[0] == [] and l1[1] == [] and l1[4].count("close owed since") == 1
+          and f"since {pm._dated(int(now) - 8 * 86400)} was not confirmed" in l1[4]
+          and "the outage card may still be in Home Assistant's notifications" in l1[4]
+          and "owed" not in (l1[3] or {}))
+    for why, down, want in (("no list", None, None), ("a string", "11", None),
+                            ("text", ["11", "a b"], None), ("too long", ["1"] * 65, None),
+                            ("64, in 190 characters", ["1"] * 64, ["1"] * 64),
+                            ("50 in 298 characters", [str(1000 + i) for i in range(50)], None),
+                            ("38 in 191 characters", [str(100 + i) for i in range(37)] + ["123456"],
+                             None),
+                            ("a number", [11], None), ("empty", [], []),
+                            ("two", ["11", "12"], ["11", "12"])):
+        rec = pm._owed_trusted({**good, "down": down} if down is not None else good, now)
+        check(f"down {why}: {want} ({rec})", rec is not None and rec["down"] == want)
+    shown = {"alerted": True, "down_at": int(now) - 600, "announced": True, "boot": _BOOT_A}
+    for why, tok in (("a string", '"push"'), ("a dict", '{"card": 1}'), ("empty", "[]"),
+                     ("unknown", '["sms"]'), ("mixed", '["card", 1]'), ("nested", '[["card"]]'),
+                     ("true", "true"), ("null", "null")):
+        state = _outage_file()
+        with open(state, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({**shown, "out": "@"}).replace('"@"', tok))
+        err, real_err = io.StringIO(), sys.stderr
+        try:
+            sys.stderr = err
+            rec = pm.load_outage_record(state, now, _BOOT_A)
+        finally:
+            sys.stderr = real_err
+        check(f"out {why}: counted as both, with one line ({rec}, {err.getvalue()!r})",
+              rec["alerted"] is True and rec["out"] == ["card", "push"]
+              and err.getvalue().count("\n") == 1)
+        (l1,), _s = _lives({"samples": _BACK_AGAIN}, state=state)
+        check(f"out {why}: the 'up' goes on both ({l1[:2]})",
+              l1[0] == [_BACK_CARD] and l1[1] == [_BACK_PUSH])
+    state = _outage_file()
+    with open(state, "w", encoding="utf-8") as fh:
+        json.dump({**shown, "owed": good}, fh)
+    check("an alert beside a close owed wins",
+          pm.load_outage_record(state, now, _BOOT_A)["owed"] is None
+          and pm.load_outage_latch(state, now, _BOOT_A) == (True, []))
+    d = tempfile.mkdtemp(prefix="sb-outage-")
+    p = os.path.join(d, "link-outage.json")
+    for why, at in (("infinity", float("inf")), ("NaN", float("nan")), ("a string", "x")):
+        check(f"save of a 'down' time {why}: fails, never raises, no temporary file left",
+              pm.save_outage_state(True, at, p, announced=True) is False and os.listdir(d) == [])
+    check("save of a close owed at infinity: fails, no temporary file left",
+          pm.save_outage_state(False, now, p, owed={"cleared": float("inf")}) is False
+          and os.listdir(d) == [])
+
+
+def test_each_close_owed_describes_its_own_outage() -> None:
+    """A second outage's close owed is its own: a 'down' ends the first, so
+    the second 'up', refused, records whether ITS 'down' was shown. Here the
+    first 'down' is shown and the second is not (card and push refused, its
+    card possibly in the drawer under the first): the close says so."""
+    out, _s = _lives({"samples": _OUTAGE + _BACK_AGAIN + _OUTAGE[1:] + _BACK_AGAIN,
+                      "notify_ok": lambda k: k == 1, "push_ok": lambda k: k == 1,
+                      "retry": False})
+    check(f"two outages: the cards ({out[0][0]})",
+          out[0][0] == [_OUT_CARD, _BACK_CARD, _OUT_CARD, _BACK_CARD])
+    check(f"two outages: the close owed is the second's, its 'down' not shown ({out[0][3]})",
+          (out[0][3].get("owed") or {}).get("unconfirmed") is True)
+
+
+def test_a_down_card_posted_by_its_retry_makes_the_close_owed_say_shown() -> None:
+    """The 'down' card is refused, then posted by its retry: shown. Its 'up'
+    is refused, and the close owed says the 'down' was shown, so the late
+    close carries no note that it may not have been."""
+    (l1, l2), _s, msgs = _lives_msgs(
+        {"samples": _OUTAGE + [(_S_ALL_DOWN, [])] + _BACK_AGAIN,
+         "notify_ok": lambda k: k == 2, "push_ok": False}, {"samples": _BACK_AGAIN})
+    check(f"posted by its retry: owed, the 'down' shown ({l1[3]})",
+          (l1[3].get("owed") or {}).get("unconfirmed") is False)
+    check(f"posted by its retry: the close, with no note ({msgs[1]})",
+          l2[0] == [_CLOSED_CARD] and not msgs[1][0].endswith(pm.OUTAGE_UNCONFIRMED_NOTE))
+
+
+def test_a_close_owed_still_pending_keeps_the_card_listed_for_a_new_down() -> None:
+    """After a restart the close is posted and refused (kept). The phones go
+    down again and that 'down' is refused on both channels: the old outage
+    card may still be in the drawer, so the latch lists the card as
+    unconfirmed, and the next restart, with the phones back, closes it."""
+    (_l1, _l2, l3, l4), _s = _lives(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False},
+        {"samples": [(_S_ALL_DOWN, [])] * 4, "notify_ok": False, "push_ok": False},
+        {"samples": _BACK_AGAIN})
+    check(f"pending close: the new 'down' lists the card ({l3[3]})",
+          l3[3].get("alerted") is True and l3[3].get("unconfirmed") == ["card"])
+    check(f"pending close: closed after the next restart ({l4[0]}, {l4[1]})",
+          l4[0] == [_BACK_CARD] and l4[1] == [])
+
+
+# ── v0.130.7, continued: the close owed across restarts and over its window ──
+
+# The 'up' can fire with phones still down: up to T - 2 (3 of 9 here).
+_S_PART3 = pm.summarize(_fleet([e for e in _ALL9 if e not in ("11", "13", "17")]), _WIRED8,
+                        ever_registered=_EVER9)
+_S_PART1 = pm.summarize(_fleet([e for e in _ALL9 if e != "19"]), _WIRED8,
+                        ever_registered=_EVER9)
+_GIVE_UP = "the outage card may still be in Home Assistant's notifications"
+
+
+def _clocked_life(samples, clk, state=None, step=300, **kw):
+    """One run() of _drive_samples by a fresh poller (_process) on a fake
+    clock: `clk` ({"t": seconds}) is what both the poller and its
+    notify_retry read, moved on `step` s at the top of each cycle, before the
+    flush. `retry` None (the default) gives it a fresh notify_retry; False,
+    none; a module, that one. Either module reads `clk`. Other keywords go to
+    _drive_samples; `target` defaults to _TARGET. Returns (card (title,
+    message) posts, push titles, all of stderr, the latch file's content or
+    None)."""
+    import io
+    import types
+    state = state or _outage_file()
+    fake = types.SimpleNamespace(time=lambda: clk["t"], monotonic=lambda: clk["t"],
+                                 localtime=time.localtime, strftime=time.strftime,
+                                 sleep=time.sleep)
+    mod = _process()
+    mod.time = fake
+    flush = mod._flush_notifications
+
+    def _cycle_top():
+        clk["t"] += step
+        flush()
+    mod._flush_notifications = _cycle_top
+    retry = kw.pop("retry", None)
+    if retry is None:
+        retry = _nr_copy("notify_retry_rtpmon_clocked")
+    if retry is not False:
+        retry.time = fake
+    kw.setdefault("target", _TARGET)
+    pushes, err, real_err = [], io.StringIO(), sys.stderr
+    try:
+        sys.stderr = err
+        notes = _drive_samples(samples, pushes=pushes, state_path=state, mod=mod,
+                               retry=retry, **kw)
+    finally:
+        sys.stderr = real_err
+    held = None
+    if os.path.exists(state):
+        with open(state, encoding="utf-8") as fh:
+            held = json.load(fh)
+    return notes, [t for t, _m, _k in pushes], err.getvalue(), held
+
+
+def _plant_owed(cleared, **extra):
+    """A latch file holding a cleared latch with a close owed since `cleared`,
+    the 'down' shown, on _BOOT_A; `extra` adds to (or overrides) the close."""
+    state = _outage_file()
+    with open(state, "w", encoding="utf-8") as fh:
+        json.dump({**_CLEARED_LATCH, "owed": {"cleared": int(cleared), "unconfirmed": False,
+                                              "boot": _BOOT_A, **extra}}, fh)
+    return state
+
+
+def test_an_up_card_sent_and_never_answered_owes_its_close() -> None:
+    """The 'up' card is sent and Home Assistant does not answer: it may have
+    landed, or not. Only a card accepted ends the close owed, so the cleared
+    latch carries it, and after a restart the close is posted, card only.
+    Taken as shown, an unanswered 'up' that never landed, lost with the
+    process, left the outage card in the drawer for good."""
+    for why, retry in (("no notify_retry", False), ("notify_retry keeps it", None)):
+        (_l1, l2, l3), _s = _lives(
+            {"samples": _OUTAGE},
+            {"samples": _BACK_AGAIN, "notify_ok": None, "retry": retry},
+            {"samples": _BACK_AGAIN})
+        owed = (l2[3] or {}).get("owed") or {}
+        check(f"{why}: the 'up' card sent, not answered; the latch owes the close "
+              f"({l2[0]}, {l2[3]})",
+              l2[0] == [_BACK_CARD] and owed.get("unconfirmed") is False
+              and owed.get("down") == [])
+        check(f"{why}: the restart posts the close, card only ({l3[0]}, {l3[1]})",
+              l3[0] == [_CLOSED_CARD] and l3[1] == [])
+        check(f"{why}: accepted, the latch is cleared ({l3[3]})", l3[3] == _CLEARED_LATCH)
+
+
+def test_a_late_close_not_answered_is_still_owed_at_the_next_restart() -> None:
+    """The close a restart posts gets no answer: it may have landed, or not.
+    Only a close accepted ends what is owed, so the latch keeps it, and the
+    next restart posts it again. Taken as shown, a close that never landed was
+    forgotten with the process, and the outage card stayed."""
+    for why, retry in (("no notify_retry", False), ("notify_retry keeps it", None)):
+        (_l1, l2, l3, l4), _s = _lives(
+            {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False, "retry": False},
+            {"samples": _BACK_AGAIN, "notify_ok": None, "retry": retry},
+            {"samples": _BACK_AGAIN})
+        check(f"{why}: the late close sent, never answered ({l3[0]})",
+              l3[0][:1] == [_CLOSED_CARD] and set(l3[0]) == {_CLOSED_CARD})
+        check(f"{why}: still owed after it ({l2[3]} -> {l3[3]})",
+              bool((l2[3] or {}).get("owed")) and l3[3] == l2[3])
+        check(f"{why}: the next restart posts it again, card only ({l4[:2]}, {l4[3]})",
+              l4[0] == [_CLOSED_CARD] and l4[1] == [] and l4[3] == _CLEARED_LATCH)
+
+
+def test_a_late_close_is_kept_for_seven_days_from_the_clear() -> None:
+    """The close a restart posts is kept by notify_retry for what is left of
+    OUTAGE_STATE_MAX_AGE_S after the clear. Refused after a restart just after
+    the clear: retried each cycle for the hour, then hourly, and the latch
+    still owes it. After a restart 6 days after the clear, never accepted:
+    retried hourly up to 7 days from the clear and never past them, then given
+    up on with one line, and the latch stops carrying it. Kept for
+    notify_retry's hour, it was dropped after an hour; kept 7 days from the
+    restart, it was posted past the window the docs promise."""
+    at: list = []
+    clk = {"t": 1_797_460_000.0}
+
+    def _refuse(_k):
+        at.append(clk["t"])                      # a close post, by cycle time
+        return False
+    state = _outage_file()
+    _clocked_life(_OUTAGE, clk, state)
+    _n, _p, _e, owed = _clocked_life(_BACK_AGAIN, clk, state, notify_ok=False, retry=False)
+    _n, _p, err, held = _clocked_life([(_S_UP, [])] * 48, clk, state, notify_ok=_refuse)
+    gaps = [round((b - a) / 300) for a, b in zip(at, at[1:])]
+    check(f"after a restart: each cycle for the hour, then hourly, past the hour ({gaps})",
+          set(gaps[:11]) == {1} and set(gaps[13:]) == {12} and at[-1] - at[0] > 3 * 3600)
+    check(f"after a restart: still owed ({owed} -> {held})",
+          bool((owed or {}).get("owed")) and held == owed and "close owed since" not in err)
+    at.clear()
+    clk["t"] = 1_797_460_000.0
+    cleared = int(clk["t"]) - 6 * 86400 - 150
+    end = cleared + pm.OUTAGE_STATE_MAX_AGE_S
+    _n, _p, err, held = _clocked_life([(_S_UP, [])] * 320, clk, _plant_owed(cleared, down=[]),
+                                      notify_ok=_refuse)
+    check(f"6 days on: retried to 7 days from the clear, never past them "
+          f"({[round((t - end) / 60) for t in at[-3:]]} min from the end, {len(at)} posts)",
+          bool(at) and max(at) <= end and max(at) > end - 3600 - 300)
+    check(f"6 days on: given up on with one line ({err!r})",
+          err.count("close owed since") == 1 and _GIVE_UP in err
+          and f"since {pm._dated(cleared)} was not confirmed" in err)
+    check(f"6 days on: the latch stops carrying it ({held})", held == _CLEARED_LATCH)
+
+
+def test_a_late_close_is_dated_at_the_clear() -> None:
+    """The close posted after a restart says when the alert cleared, not when
+    it was posted: a day or more can lie between them, and the card is read
+    for the time the phones came back."""
+    clk = {"t": 1_797_460_000.0}
+    cleared = int(clk["t"]) - 86400 - 3700
+    notes, _p, _e, held = _clocked_life(_BACK_AGAIN, clk, _plant_owed(cleared, down=[]))
+    msg = notes[0][1] if notes else ""
+    check(f"dated at the clear, {pm._dated(cleared)} ({msg!r})",
+          [t for t, _m in notes] == [_CLOSED_CARD]
+          and msg.startswith(f"The phone outage alert cleared at {pm._dated(cleared)}: ")
+          and pm._dated(clk["t"]) not in msg and held == _CLEARED_LATCH)
+
+
+def test_a_late_close_posted_by_its_retry_ends_what_is_owed() -> None:
+    """The close a restart posts is refused, then posted by its retry: it has
+    landed, so the latch is cleared and the next restart posts nothing. Not
+    followed to its retry, the close stayed owed and was posted again at the
+    next restart."""
+    (_l1, l2, l3, l4), _s = _lives(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False},
+        {"samples": _BACK_AGAIN, "notify_ok": lambda k: k != 1}, {"samples": _BACK_AGAIN})
+    check(f"retried: refused, then posted by its retry ({l3[0]})",
+          bool((l2[3] or {}).get("owed")) and l3[0] == [_CLOSED_CARD, _CLOSED_CARD])
+    check(f"retried: the latch is cleared ({l3[3]})", l3[3] == _CLEARED_LATCH)
+    check(f"retried: the next restart posts nothing ({l4[:2]})", l4[0] == [] and l4[1] == [])
+
+
+def test_an_accepted_late_close_leaves_no_card_for_the_next_down() -> None:
+    """After a restart the close is accepted: no outage card is left in the
+    drawer. The phones then go down and that 'down' is refused, card and push,
+    so nothing of it can be on screen: it is saved with no channel
+    unconfirmed, and the next restart, with the phones back, posts nothing.
+    Still counted as out, the closed card made the refused 'down' list its
+    card, and a "phones recovered" followed an alert never shown."""
+    (_l1, _l2, l3, l4), _s = _lives(
+        {"samples": _OUTAGE}, {"samples": _BACK_AGAIN, "notify_ok": False},
+        {"samples": _OUTAGE, "notify_ok": lambda k: k == 1, "push_ok": False},
+        {"samples": _BACK_AGAIN})
+    check(f"accepted close: then a 'down' refused, card and push ({l3[:2]})",
+          l3[0] == [_CLOSED_CARD, _OUT_CARD] and l3[1] == [_OUT_PUSH])
+    check(f"accepted close: the 'down' is saved with no channel unconfirmed ({l3[3]})",
+          (l3[3] or {}).get("alerted") is True and l3[3].get("announced") is False
+          and "unconfirmed" not in l3[3])
+    check(f"accepted close: the next restart posts nothing ({l4[:2]})",
+          l4[0] == [] and l4[1] == [])
+
+
+def test_a_late_close_names_the_phones_its_up_saw_still_down() -> None:
+    """The 'up' can fire with phones still down (outage_is_clear allows up to
+    T - 2), and its card names them. The late close names them too, from the
+    list the latch saves; with all back it says so; and a close saved with no
+    list (as a planted latch holds it) claims only that enough came back."""
+    for why, back, exts, want in (
+            ("3 still down", _S_PART3, ["11", "13", "17"],
+             "the phones came back, except exts 11, 13, 17"),
+            ("1 still down", _S_PART1, ["19"], "the phones came back, except ext 19"),
+            ("all back", _S_UP, [], "the phones came back")):
+        (_l1, l2, l3), _s, msgs = _lives_msgs(
+            {"samples": _OUTAGE},
+            {"samples": [(back, [])] * 3, "notify_ok": False, "retry": False},
+            {"samples": _BACK_AGAIN})
+        check(f"{why}: the 'up' fired and was refused; the latch saves the list ({l2[0]}, {l2[3]})",
+              l2[0] == [_BACK_CARD] and ((l2[3] or {}).get("owed") or {}).get("down") == exts)
+        check(f"{why}: the late close names them ({msgs[2]})",
+              l3[0] == [_CLOSED_CARD]
+              and re.fullmatch(r"The phone outage alert cleared at " + _DATED_RE + ": "
+                               + re.escape(want) + r"\. No card saying so was confirmed as "
+                               r"shown\.", msgs[2][0]) is not None)
+    clk = {"t": 1_797_460_000.0}
+    notes, _p, _e, _h = _clocked_life(_BACK_AGAIN, clk, _plant_owed(clk["t"] - 600))
+    check(f"no list saved: enough came back ({notes})",
+          [t for t, _m in notes] == [_CLOSED_CARD]
+          and ": enough phones came back to end it. No card" in notes[0][1])
+
+
+def test_a_new_down_names_a_pending_late_close_at_its_clear_time() -> None:
+    """A close posted after a restart and still kept (refused) is replaced by
+    a new 'down' card, by id, whose note names it as not delivered: at the
+    time the alert cleared, dated, as the close itself says. Named at its
+    write time, the note gave the restart's time for the clear."""
+    clk = {"t": 1_797_460_000.0}
+    cleared = int(clk["t"]) - 2 * 86400 - 1800
+    nr = _nr_copy("notify_retry_rtpmon_named")
+    notes, _p, _e, _h = _clocked_life(_OUTAGE, clk, _plant_owed(cleared, down=[]), retry=nr,
+                                      notify_ok=lambda k: k >= 4)
+    titles = [t for t, _m in notes]
+    check(f"pending close: refused at the restart and twice more, then the 'down' ({titles})",
+          titles == [_CLOSED_CARD] * 3 + [_OUT_CARD])
+    when = nr._when(cleared, clk["t"])
+    note = f"Not delivered at the time: phone outage cleared at {when}."
+    check(f"pending close: named at its clear time, dated, {when} ({notes[-1][1]!r})",
+          " on " in when and notes[-1][1].endswith(note))
+
+
+def test_a_close_owed_while_alerts_are_off_is_given_up_after_seven_days() -> None:
+    """link_health_alerts off: an 'up' while the outage card is out owes its
+    close, and nothing is sent. Nothing retries it, so the poller gives it up
+    itself once OUTAGE_STATE_MAX_AGE_S has passed since the clear, with one
+    line, and the latch stops carrying it: a restart with alerts on then posts
+    nothing. Likewise for a close restored while alerts are still off. Never
+    given up on, it stayed owed, and the next restart inside its window posted
+    a close days after the card it closed was meant to go. The fake clock
+    starts nearly 7 days before now, so the restart with alerts on runs
+    inside the window the close would have had."""
+    start = float(int(time.time()) - pm.OUTAGE_STATE_MAX_AGE_S + 7200)
+    long_up = [(_S_UP, [])] * 2040                         # 7 days and 2 hours of cycles
+    for why, lives in (("in one process", [(_OUTAGE, True), (_BACK_AGAIN + long_up, False)]),
+                       ("restored", [(_OUTAGE, True), (_BACK_AGAIN, False), (long_up, False)])):
+        clk, state = {"t": start}, _outage_file()
+        runs = [_clocked_life(s, clk, state, alerts=on) for s, on in lives]
+        cards = [[t for t, _m in r[0]] for r in runs]
+        check(f"{why}: precondition — the 'down' shown, then nothing sent "
+              f"({cards}, {[r[1] for r in runs]})",
+              cards[0] == [_OUT_CARD] and all(c == [] for c in cards[1:])
+              and all(r[1] == [] for r in runs[1:]))
+        if why == "restored":
+            check(f"{why}: the 'up' while off owes the close ({runs[1][3]})",
+                  bool((runs[1][3] or {}).get("owed")))
+        err, held = runs[-1][2], runs[-1][3]
+        check(f"{why}: given up on after 7 days, with one line ({err.count('close owed since')})",
+              err.count("close owed since") == 1 and _GIVE_UP in err)
+        check(f"{why}: the latch stops carrying it ({held})", held == _CLEARED_LATCH)
+        (l_on,), _s = _lives({"samples": _BACK_AGAIN}, state=state)
+        check(f"{why}: a restart with alerts on posts nothing, and logs nothing of it "
+              f"({l_on[:2]})",
+              l_on[0] == [] and l_on[1] == [] and "fleet-outage" not in l_on[4])
+
+
+def test_a_latch_not_restored_is_written_over_so_it_is_logged_once() -> None:
+    """A latch that is not restored (malformed, dated after now, past its
+    window, or from before a host reboot) gets one line at the start and is
+    written over then, so the next start logs nothing about it. Left on disk,
+    it was logged again at every start."""
+    now = int(time.time())
+    owed = {"cleared": now - 600, "unconfirmed": False, "boot": _BOOT_A}
+    shown = {"alerted": True, "down_at": now - 600, "announced": True, "boot": _BOOT_A}
+    for why, latch, boot in (
+            ("an alert with no 'down' time", {**shown, "down_at": None}, _BOOT_A),
+            ("an alert dated after now", {**shown, "down_at": now + 3600}, _BOOT_A),
+            ("an alert more than 7 days old", {**shown, "down_at": now - 8 * 86400}, _BOOT_A),
+            ("an alert with a malformed boot id", {**shown, "boot": 7}, _BOOT_A),
+            ("an alert from before a host reboot", shown, _BOOT_B),
+            ("a malformed close owed", {**_CLEARED_LATCH, "owed": "x"}, _BOOT_A),
+            ("a close owed past its window",
+             {**_CLEARED_LATCH, "owed": {**owed, "cleared": now - 8 * 86400}}, _BOOT_A),
+            ("a close owed from before a host reboot", {**_CLEARED_LATCH, "owed": owed}, _BOOT_B)):
+        state = _outage_file()
+        with open(state, "w", encoding="utf-8") as fh:
+            json.dump(latch, fh)
+        (l1, l2), _s = _lives({"samples": _BACK_AGAIN, "boot": boot},
+                              {"samples": _BACK_AGAIN, "boot": boot}, state=state)
+        said = [ln for ln in l1[4].splitlines()
+                if "saved fleet-outage" in ln or "close owed since" in ln]
+        check(f"{why}: one line at the first start ({said})", len(said) == 1)
+        check(f"{why}: written over then ({l1[3]})", l1[3] == _CLEARED_LATCH)
+        check(f"{why}: nothing about it at the next start ({l2[4]!r})",
+              "saved fleet-outage" not in l2[4] and "close owed" not in l2[4]
+              and l2[3] == _CLEARED_LATCH)
+        check(f"{why}: nothing posted ({l1[:2]}, {l2[:2]})",
+              l1[0] == [] and l1[1] == [] and l2[0] == [] and l2[1] == [])
+
+
+def test_a_late_close_names_the_phones_still_down_in_full_or_not_at_all() -> None:
+    """The phones a recovery found still down are kept for the late close
+    only as a list it can name in full: at most 190 characters joined, so
+    the card's 500 characters keep its last sentence. A longer list is not
+    kept, and the close says only that enough phones came back, which is
+    true for any list. Cut at 64 names, it said the phones past them came
+    back."""
+    now = 1_797_460_000.0
+    for why, down, whole in (("3 phones", ["11", "13", "17"], True),
+                             ("64 names in 190 characters", [str(i % 10) for i in range(64)], True),
+                             ("65 names in 193 characters", [str(i % 10) for i in range(65)], False),
+                             ("50 names in 298 characters", [str(1000 + i) for i in range(50)], False)):
+        state = _outage_file()
+        pm.save_outage_state(False, now, state, boot=_BOOT_A,
+                             owed={"cleared": now - 60, "unconfirmed": False, "down": down})
+        with open(state, encoding="utf-8") as fh:
+            saved = json.load(fh)["owed"]
+        check(f"{why}: {'kept' if whole else 'not kept'} ({len(saved.get('down') or [])} saved)",
+              saved.get("down") == down if whole else "down" not in saved)
+        notes, _p, _e, _h = _clocked_life(_BACK_AGAIN, {"t": now}, state)
+        msg = notes[0][1] if notes else ""
+        back = f"except exts {', '.join(down)}. No card" if whole else \
+            "enough phones came back to end it. No card"
+        check(f"{why}: the close says {back[:30]!r}…, whole, under 500 ({len(msg)}: {msg[:90]!r}…)",
+              back in msg and msg.endswith("was confirmed as shown.") and len(msg) <= 500)
+    for ts in (-1e300, -1e17, float("nan")):
+        check(f"_dated({ts}) does not raise ({pm._dated(ts)!r})", pm._dated(ts) == "an unknown time")
+
+
+def test_a_late_close_at_the_end_of_its_window_is_not_kept_past_it() -> None:
+    """Restored moments before its window ends and posted just after it (a
+    start that straddles the end): the close is posted, as the start-up line
+    says, kept for a second, so refused it is dropped at the next cycle with
+    the give-up line. Kept for 0, it got notify_retry's hour, and was retried
+    past the 7 days."""
+    clk = {"t": 1_797_460_000.0}
+    cleared = int(clk["t"] - pm.OUTAGE_STATE_MAX_AGE_S + 150)     # cycles are 300 s
+    posts: list = []
+
+    def _refuse(_k):
+        posts.append(clk["t"] - cleared - pm.OUTAGE_STATE_MAX_AGE_S)
+        return False
+    _n, _p, err, held = _clocked_life([(_S_UP, [])] * 6, clk, _plant_owed(cleared, down=[]),
+                                      notify_ok=_refuse)
+    check(f"posted once, just past the window, never retried ({posts} s past)",
+          len(posts) == 1 and 0 < posts[0] <= 300)
+    check(f"given up on with one line ({err!r})",
+          err.count("close owed since") == 1 and _GIVE_UP in err and "posted now" in err)
+    check(f"the latch stops carrying it ({held})", held == _CLEARED_LATCH)
+
+
+def test_a_late_close_retried_on_a_later_day_keeps_its_last_sentence() -> None:
+    """The longest list a close owed keeps (_OWED_DOWN_CHARS), with the
+    not-confirmed note and two-digit days, still fits the card when the
+    first post is refused and notify_retry posts it on the next day with its
+    longest note ("Sent late: written at ..."): the list and the last
+    sentence arrive whole. At 200 characters, that retry cut the last
+    sentence."""
+    import datetime as _dt
+    t0 = time.mktime(_dt.datetime(2026, 12, 12, 23, 50).timetuple())     # local time
+    size = pm._OWED_DOWN_CHARS
+    n = (size - 5) // 5
+    down = [str(100 + i) for i in range(n)] + ["1" * (size - 5 * n)]
+    clk, calls = {"t": t0}, []
+
+    def _first_refused(_k):
+        calls.append(clk["t"])
+        return len(calls) > 1
+    notes, _p, _e, held = _clocked_life(
+        _BACK_AGAIN, clk, _plant_owed(t0 - 2 * 86400, down=down, unconfirmed=True),
+        notify_ok=_first_refused)
+    msg = notes[1][1] if len(notes) > 1 else ""
+    check(f"precondition: a list of {len(', '.join(down))} characters, kept whole "
+          f"({pm._down_fits(down)})", len(", ".join(down)) == size and pm._down_fits(down))
+    check(f"refused at 23:55, posted by its retry the next day "
+          f"({[time.strftime('%d %H:%M', time.localtime(c)) for c in calls]})",
+          len(calls) == 2 and time.localtime(calls[0]).tm_mday == 12
+          and time.localtime(calls[1]).tm_mday == 13)
+    check(f"the retry names every phone and keeps its last sentence, with the late note "
+          f"({len(msg)}: …{msg[-160:]!r})",
+          f"except exts {', '.join(down)}. No card saying so was confirmed as shown. The "
+          "latest outage alert was not confirmed as shown, so it may not have been." in msg
+          and "Sent late: written at 23:55 on Sat 12 Dec" in msg and len(msg) <= 500
+          and held == _CLEARED_LATCH)
+
 
 if __name__ == "__main__":
     import _runner

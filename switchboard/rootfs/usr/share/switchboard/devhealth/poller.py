@@ -1225,6 +1225,8 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
         st["cycles"] = 0
         st["level"] = "ok"
         if st.get("alerted"):
+            # The level this recovery closes, for a close that is owed (_raise).
+            st["cleared_level"] = st["alerted"]
             st["alerted"] = None
             if st.pop("restored_unconfirmed", False):
                 st["closing_unconfirmed"] = True
@@ -1816,11 +1818,15 @@ def _publish_gateway_unknown(reason: str, gw_exts: list[str]) -> None:
 _retry_missing_logged = False
 
 
-def _send(ha_client, message: str, title: str, nid: str) -> bool | None:
+def _send(ha_client, message: str, title: str, nid: str, keep_for: float = 0,
+          at: float | None = None) -> bool | None:
     """Every alert this poller raises goes through here. The alert is raised once,
     on a transition, so one Home Assistant refusal used to lose it for good
     (2026-11-07: three alerts got a 502 while Core restarted after a host reboot).
-    notify_retry keeps a refused alert and run() re-posts it each cycle."""
+    notify_retry keeps a refused alert and run() re-posts it each cycle.
+    `keep_for`: how long to keep it, in place of notify_retry's hour (a close
+    that is owed, see _raise). `at`: when the event it reports happened, if
+    not now (a close posted after a restart), by which a later card names it."""
     global _retry_missing_logged
     try:
         import notify_retry
@@ -1831,7 +1837,11 @@ def _send(ha_client, message: str, title: str, nid: str) -> bool | None:
                   "once, with no retry", flush=True)
         result = ha_client.notify(message, title=title, notification_id=nid)
         return None if result is None else bool(result)
-    return notify_retry.send(ha_client, message, title, nid, tag="devhealth")
+    # Each keyword only when it is needed.
+    kw: dict = {"keep_for": keep_for} if keep_for else {}
+    if at is not None:
+        kw["at"] = at
+    return notify_retry.send(ha_client, message, title, nid, tag="devhealth", **kw)
 
 
 def _flush_notifications() -> None:
@@ -1852,18 +1862,43 @@ def _flush_notifications() -> None:
 # got no answer, or it was refused or not sent while an earlier alert card of
 # the device was shown or may have been.
 UNCONFIRMED_NOTE = " The latest alert was not confirmed as shown, so it may not have been."
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _dated(ts: float) -> str:
+    """'20:30 on Mon 14 Dec', local time. Always dated: a close owed can be up to
+    ALERT_STATE_MAX_AGE_S old, and the add-on log carries no dates. Names
+    from fixed lists, so the locale cannot change them. Never raises: a time
+    the platform cannot convert reads "an unknown time" (the loaders bound
+    what reaches here; this is the backstop)."""
+    try:
+        t = time.localtime(ts)
+    except (OverflowError, OSError, ValueError):
+        return "an unknown time"
+    return (f"{t.tm_hour:02d}:{t.tm_min:02d} on {_DAYS[t.tm_wday]} {t.tm_mday} "
+            f"{_MONTHS[t.tm_mon - 1]}")
+
+
+def _alerts_on() -> bool:
+    return os.environ.get("DEVICE_HEALTH_ALERTS", "true").lower() not in ("false", "0", "no")
 
 
 def _notify(device: str, event: str, reasons: list[str],
-            earlier_unconfirmed: bool = False) -> bool | None:
+            earlier_unconfirmed: bool = False, keep_for: float = 0,
+            owed: dict | None = None) -> bool | None:
     """Post a device's card. True when Home Assistant accepted it on this call
     (the latch records it as shown); None when it was sent and not answered
     (it may exist: the latch records it as unconfirmed); False when alerts are
     off, or the card was refused, whether or not notify_retry kept it.
     `earlier_unconfirmed`: a recovery that closes an alert restored
-    unconfirmed, whose card may never have been shown."""
+    unconfirmed, whose card may never have been shown. `keep_for`: see _send.
+    Event "closed" (v0.130.7) is the close owed `owed` posted after a restart
+    (see _raise): it says when the alert cleared, in the past tense, and makes
+    no claim about the device now."""
     note = UNCONFIRMED_NOTE if earlier_unconfirmed else ""
-    if os.environ.get("DEVICE_HEALTH_ALERTS", "true").lower() in ("false", "0", "no"):
+    if not _alerts_on():
         return False
     try:
         import ha_client
@@ -1871,9 +1906,22 @@ def _notify(device: str, event: str, reasons: list[str],
         return False
     nid = f"switchboard_{device}_health"
     label = "Cordless" if device == "cordless" else "GXW gateway"
+    if event == "closed":
+        o = owed or {}
+        lapsed = o.get("event") == "stale-clear"
+        what = ("lapsed", "its evidence aged out, and nothing new was measured") if lapsed \
+            else ("cleared", f"the {device} read healthy again")
+        name = "cordless" if device == "cordless" else label     # mid-sentence
+        return _send(ha_client,
+                     f"The {name} {o.get('level')} alert {what[0]} at "
+                     f"{_dated(o.get('cleared', 0))}: {what[1]}. No card saying so was "
+                     "confirmed as shown."
+                     f"{UNCONFIRMED_NOTE if o.get('unconfirmed') else ''}",
+                     f"Switchboard: {label.lower()} alert {what[0]}", nid, keep_for,
+                     at=o.get("cleared"))
     if event == "recovered":
         return _send(ha_client, f"{label} recovered — back to normal.{note}",
-                     f"Switchboard: {label.lower()} OK", nid)
+                     f"Switchboard: {label.lower()} OK", nid, keep_for)
     if event == "stale-clear":
         # NOT "back to normal" -- nothing was re-measured. Say what actually
         # happened so the reader does not infer a fresh all-clear.
@@ -1881,7 +1929,7 @@ def _notify(device: str, event: str, reasons: list[str],
                      f"The {label.lower()} alert cleared because its evidence aged out — "
                      "nothing new was measured. Treat the current state as unknown until "
                      f"the next call.{note}",
-                     f"Switchboard: {label.lower()} alert lapsed", nid)
+                     f"Switchboard: {label.lower()} alert lapsed", nid, keep_for)
     why = "; ".join(reasons) or event
     title = f"Switchboard: {label.lower()} {'CRITICAL' if event == 'critical' else 'degraded'}"
     return _send(ha_client, f"{label} {event}: {why}", title, nid)
@@ -1918,6 +1966,21 @@ def _notify(device: str, event: str, reasons: list[str],
 # restore_latch marks it: a recovery closes it, and a device still unhealthy
 # raises it again.
 #
+# ★ v0.130.7: NOR IS A CLOSE THAT HAS NOT LANDED. The latch was cleared when
+# the recovery fired, whatever became of its card. A recovery card refused or
+# unanswered and lost with the process, one given up on by notify_retry after
+# its hour, or one not sent while alerts were off, left the alert card in the
+# drawer for good. While an alert card may be in the drawer (st["card_out"])
+# and no recovery card has been accepted, the close is OWED (st["owed"]: the
+# level it closes, when, how, and whether the alert itself was shown). Its
+# recovery card is kept by notify_retry for up to ALERT_STATE_MAX_AGE_S after
+# the clear; the cleared latch carries it ("owed"), and a restarted process
+# posts it in the past tense ("closed", see _notify), once alerts are on. It
+# is given up on, with a line saying the alert card may still be up, when
+# that window ends: by notify_retry, by _owed_expired for one nothing
+# retries, or at a start (load_alert_latches). Posted after a restart, it is
+# named by a later card at its clear time, not its write time (`at`).
+#
 # ★ NOR IS ONE RAISED BEFORE A HOST REBOOT. Home Assistant Core keeps
 # persistent notifications in memory, and it restarted with the host, so the
 # card is gone. Restored, the latch took a device still down for an alert
@@ -1942,6 +2005,10 @@ def _notify(device: str, event: str, reasons: list[str],
 # file that cannot be read (see read_alert_latches), as at devhealth's other
 # reads from /data/state.
 ALERT_STATE_MAX_AGE_S = 7 * 86400
+# A close owed past its window is given up on at a start, with a dated line,
+# only when it cleared within this long: within a year, a day and month name
+# one date, and a time far back (a corrupt file) is not passed to localtime.
+OWED_AGED_MAX_S = 365 * 86400
 BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 ALERT_LEVELS = ("degraded", "critical")
 _LATCH_DEVICES = ("cordless", "gateway")
@@ -1980,7 +2047,18 @@ def latch_record(st: dict, boot: str | None = None) -> dict:
     out."""
     alerted = st.get("alerted")
     if alerted not in ALERT_LEVELS:
-        return {"alerted": None, "reasons": [], "at": None, "announced": False, "call_end": None}
+        rec = {"alerted": None, "reasons": [], "at": None, "announced": False, "call_end": None}
+        # A close owed (v0.130.7; see _raise). Written only then, so every
+        # other cleared record is the one earlier versions wrote; they skip a
+        # cleared record, so one going back to them ignores it.
+        owed = st.get("owed")
+        if (isinstance(owed, dict) and owed.get("level") in ALERT_LEVELS
+                and _finite(owed.get("cleared"))):
+            rec["owed"] = {"level": owed["level"], "cleared": int(owed["cleared"]),
+                           "event": "stale-clear" if owed.get("event") == "stale-clear"
+                           else "recovered",
+                           "unconfirmed": owed.get("unconfirmed") is True, "boot": boot}
+        return rec
     reasons = [str(r) for r in st.get("reasons") or []]
     at, end = st.get("at"), st.get("mos_call_end")
     # clear_is_fresh reads the call's end only when no other reason is out.
@@ -2010,6 +2088,23 @@ def _latch_trusted(rec: dict, now: float) -> bool:
             and isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)
             and (end is None or _finite(end))
             and (rec.get("boot") is None or isinstance(rec.get("boot"), str)))
+
+
+def owed_trusted(owed, now: float, max_age: float = ALERT_STATE_MAX_AGE_S) -> dict | None:
+    """A saved close owed (latch_record), normalised, or None when it is not
+    one: a level, a finite clear time between `max_age` ago and `now` (a
+    close is dated when its alert clears, never later), how it cleared,
+    whether the alert was shown, and a boot id or none. Unknown keys are
+    ignored. Never raises."""
+    if not isinstance(owed, dict):
+        return None
+    cleared, unconfirmed, b = owed.get("cleared"), owed.get("unconfirmed", False), owed.get("boot")
+    if not (owed.get("level") in ALERT_LEVELS and owed.get("event") in ("recovered", "stale-clear")
+            and _finite(cleared) and 0 <= now - cleared <= max_age
+            and isinstance(unconfirmed, bool) and (b is None or isinstance(b, str))):
+        return None
+    return {"level": owed["level"], "cleared": float(cleared), "event": owed["event"],
+            "unconfirmed": unconfirmed, "boot": b}
 
 
 # The latch file is a few hundred bytes. Anything past this is not one, and is
@@ -2052,7 +2147,9 @@ def load_alert_latches(path: str | None = None, now: float | None = None,
     boot other than `boot` (the current one; None, or none saved: not
     compared). Never raises. A missing file, or a device with no alert out,
     is no latch, silently; a corrupt file or an untrusted latch is none
-    either, with one stderr line and no values."""
+    either, with one stderr line and no values. A device with no alert out
+    and a close owed (v0.130.7) is {"alerted": None, "owed": owed_trusted},
+    judged the same way; an alert out wins over one."""
     data = read_alert_latches(path)
     if data is None:
         sys.stderr.write("[switchboard-devhealth] the saved alert state is unreadable; "
@@ -2062,7 +2159,26 @@ def load_alert_latches(path: str | None = None, now: float | None = None,
     out = {}
     for device in _LATCH_DEVICES:
         rec = data.get(device)
-        if rec is None or (isinstance(rec, dict) and rec.get("alerted") is None):
+        if rec is None:
+            continue
+        if isinstance(rec, dict) and rec.get("alerted") is None:
+            if "owed" not in rec:
+                continue
+            owed = owed_trusted(rec["owed"], now)
+            # Well formed and past its window: given up on, as in-process.
+            aged = owed or owed_trusted(rec["owed"], now, max_age=OWED_AGED_MAX_S)
+            if aged is None:
+                sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} close "
+                                 "not confirmed as shown: undated, dated after now or more "
+                                 "than a year ago, or malformed\n")
+            elif boot is not None and aged["boot"] not in (None, boot):
+                sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} close "
+                                 "not confirmed as shown: its alert was raised before a host "
+                                 "reboot, which cleared its card\n")
+            elif owed is None:
+                sys.stderr.write(f"[switchboard-devhealth] {_owed_given_up(device, aged)}\n")
+            else:
+                out[device] = {"alerted": None, "owed": owed}
             continue
         if not (isinstance(rec, dict) and _latch_trusted(rec, now)):
             sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} alert: "
@@ -2189,12 +2305,25 @@ def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> No
     card is not shown (refused, unanswered, or alerts off) is saved as
     unconfirmed while it holds: before, a refused CRITICAL over an accepted
     'degraded', or a refused re-raise of an alert restored unconfirmed, was
-    saved as never shown, so the next restart left the earlier card up."""
-    closing = ev in ("recovered", "stale-clear") and st.pop("closing_unconfirmed", False)
-    # The keyword only when it is true: a three-argument _notify keeps working.
-    shown = (_notify(device, ev, reasons, earlier_unconfirmed=True) if closing
-             else _notify(device, ev, reasons))
+    saved as never shown, so the next restart left the earlier card up.
+
+    ★ st["owed"] (v0.130.7): a recovery while card_out holds owes a close
+    until its card is accepted, or posted by its retry (_note_posted); its
+    card is kept for up to ALERT_STATE_MAX_AGE_S, and the latch carries the
+    close across a restart (see the latch notes). A recovery not sent (alerts
+    off) owes it too. A new alert replaces the card, by id, and ends it."""
+    recovery = ev in ("recovered", "stale-clear")
+    closing = recovery and st.pop("closing_unconfirmed", False)
+    level = st.pop("cleared_level", None)
+    # Each keyword only when it is needed: a three-argument _notify keeps working.
+    kw: dict = {"earlier_unconfirmed": True} if closing else {}
+    if recovery and st.get("card_out") and level in ALERT_LEVELS:
+        st["owed"] = {"level": level, "cleared": time.time(), "event": ev,
+                      "unconfirmed": not st.get("announced")}
+        kw["keep_for"] = ALERT_STATE_MAX_AGE_S
+    shown = _notify(device, ev, reasons, **kw)
     if ev in ALERT_LEVELS:
+        st.pop("owed", None)
         st["at"], st["announced"] = time.time(), bool(shown)
         # Not shown, but a card may be in the drawer: this one was sent and
         # not answered, or an earlier one was shown or may have been (a kept
@@ -2203,7 +2332,40 @@ def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> No
         st["card_out"] = bool(shown) or shown is None or st["unconfirmed"]
     elif shown:
         st["card_out"] = False          # the recovery replaced it, by id
+        st.pop("owed", None)
     kept[device] = ev if _card_status(device) == "pending" else False
+
+
+def _post_owed_close(device: str, st: dict, kept: dict) -> None:
+    """Post the close owed that a restarted process restored (see the latch
+    notes), in the past tense, kept for what is left of its window."""
+    owed = st["owed"]
+    # At least a second: the loader found it in its window moments ago, and
+    # the start-up line said it is posted now. Refused, it is dropped then.
+    left = ALERT_STATE_MAX_AGE_S - (time.time() - owed["cleared"])
+    if _notify(device, "closed", [], keep_for=max(1.0, left), owed=owed):
+        st["card_out"] = False
+        st.pop("owed", None)
+    kept[device] = "closed" if _card_status(device) == "pending" else False
+
+
+def _owed_given_up(device: str, owed: dict) -> str:
+    """The line for a close owed that is no longer posted: not accepted by the
+    end of its window (ALERT_STATE_MAX_AGE_S after the clear), or pushed out
+    of notify_retry's full queue. Its alert card may still be up."""
+    return (f"the {device} close owed since {_dated(owed['cleared'])} was not confirmed "
+            "as shown; it is no longer posted, and its alert card may still be in Home "
+            "Assistant's notifications")
+
+
+def _owed_expired(device: str, st: dict, kept: dict, now: float) -> None:
+    """A close owed that nothing is retrying (alerts off, no notify_retry, or
+    not yet posted) is given up on once its window has ended, as notify_retry
+    gives up on one it keeps; the latch then no longer carries it."""
+    owed = st.get("owed")
+    if owed and not kept.get(device) and now - owed["cleared"] > ALERT_STATE_MAX_AGE_S:
+        st.pop("owed")
+        print(f"[devhealth] {_owed_given_up(device, owed)}", flush=True)
 
 
 def _note_posted(device: str, st: dict, kept: dict) -> None:
@@ -2225,6 +2387,11 @@ def _note_posted(device: str, st: dict, kept: dict) -> None:
     if fate == "":
         st["announced"] = True
         st["card_out"] = alert
+        if not alert:
+            st.pop("owed", None)
+    elif not alert and st.get("owed"):
+        # Kept past its window (or pushed out of a full queue): given up on.
+        print(f"[devhealth] {_owed_given_up(device, st.pop('owed'))}", flush=True)
     kept[device] = False
 
 
@@ -2279,8 +2446,23 @@ def run() -> None:
         print("[devhealth] the host's boot id cannot be read; a saved alert is restored "
               "whether or not the host rebooted", flush=True)
     restored = load_alert_latches(now=time.time(), boot=boot)
+    # A close owed (see _raise) is posted in the first cycle, in the past
+    # tense; the device's state starts fresh beside it.
+    owed_due = []
     for device, st in (("cordless", cst), ("gateway", gst)):
-        if device in restored:
+        if device in restored and restored[device].get("alerted") is None:
+            owed = st["owed"] = dict(restored[device]["owed"])
+            st["card_out"] = True
+            how = "lapsed" if owed["event"] == "stale-clear" else "cleared"
+            if _alerts_on():
+                owed_due.append((device, st))
+                then = "its close is posted now"
+            else:
+                then = "device health alerts are off, so nothing is posted until they are on"
+            print(f"[devhealth] the {device} {owed['level']} alert {how} at "
+                  f"{_dated(owed['cleared'])} with no card saying so confirmed as shown: "
+                  f"{then}", flush=True)
+        elif device in restored:
             restore_latch(st, restored[device])
             if st.get("restored_unconfirmed"):
                 print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
@@ -2303,6 +2485,13 @@ def run() -> None:
         _flush_notifications()
         _note_posted("cordless", cst, kept)
         _note_posted("gateway", gst, kept)
+        while owed_due:
+            try:
+                _post_owed_close(*owed_due.pop(0), kept)
+            except Exception as e:  # noqa: BLE001 — never let a close stop the poll
+                print(f"[devhealth] owed close error: {e}", flush=True)
+        _owed_expired("cordless", cst, kept, time.time())
+        _owed_expired("gateway", gst, kept, time.time())
         # ONE read of rtpmon's rollup per cycle, so the cordless's registration
         # and the gateway's ports are judged on the same sample. A rollup
         # measured before this process started describes the plant before the

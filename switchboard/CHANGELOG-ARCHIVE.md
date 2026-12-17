@@ -3,6 +3,36 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.122.0
+
+**Spoken replies on a call are shaped for the phone band too.**
+
+- Everything the voice features say that has no recording is spoken by
+  espeak-ng through `switchboard-tts`: the directory (`411`), the lights menu
+  (`43`), dial-a-status (`45`), the announce line's prompts and read-back
+  (`46`), the wake-up weather and calendar, and the voice assistant (`47`).
+  That speech now goes through the handset announcements' mastering (0.121.0),
+  by the same code: the ffmpeg chain to the 300–3400 Hz band with the
+  consonants lifted and ffmpeg's resampler to 8 kHz, then the speech level set
+  to the built-in prompts' -15 dBFS under a -1 dBFS peak limit. espeak-ng's own
+  output measures -18.6 dBFS, so the replies are about 3.5 dB louder, level with
+  the prompts around them. On a Home Assistant host a 2-second reply renders in
+  about 0.20 s instead of 0.06 s, and a 9-second one in 0.28 s instead of
+  0.08 s.
+- If ffmpeg is missing, fails, runs past 3 seconds or returns unusable audio,
+  the reply is spoken exactly as in 0.121.0, and the Log tab says so once per
+  start, without the words. The limit is 3 seconds, not the announcements' 10,
+  because the callers allow a reply's synthesis 20 seconds (the assistant 25)
+  and espeak-ng alone may take 15. After a run past it the shaping is skipped
+  for 10 minutes, so a stalled ffmpeg delays one reply, not every reply after
+  it. Silence, replies under 20 ms and speech of 120 seconds or more are spoken
+  unshaped and not logged.
+- `switchboard-tts` now writes its own lines straight to the Log tab, so one
+  is not lost when the caller hangs up while a reply is being made. The
+  directory, dial-a-status, announce and wake-up features used to drop them; the
+  lights menu and the assistant, which carried them on their own `tts failed`
+  line, now show them on the line before it. They never contain the words.
+
 ## 0.121.0
 
 **Announcements to the handsets are shaped for the phone band.**
