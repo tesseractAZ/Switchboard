@@ -1,7 +1,26 @@
 # Changelog
 
-Recent releases. Releases up to 0.125.0 are in the
+Recent releases. Releases up to 0.126.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.11
+
+**A cordless battery or Wi-Fi warning ends with the last good reading, even if
+the cordless reads as unregistered at that moment.**
+
+- **What was wrong.** No cordless alert is closed while the newest link-health
+  sample shows the handset unregistered. A battery or Wi-Fi reading that came
+  back good in that time was not noted, though. If the next check could not read
+  it, or had no address to read it from, the old warning was back on
+  `sensor.switchboard_cordless_health`, and a missing reading also kept the alert
+  from closing until one succeeded.
+- **Now.** The good reading counts: the sensor stays `ok`, and the first sample
+  that shows the cordless registered closes the alert. A problem read before
+  then keeps it open. After an add-on restart, a reason the alert still rests
+  on is back until it is read again.
+- An unreachable or login reason found cleared in that time also stays off the
+  sensor.
+- The rules for raising an alert do not change.
 
 ## 0.130.10
 
@@ -496,21 +515,3 @@ documentation pass are corrected.**
   capture: the salted login hash, from which the password can be recovered
   offline (the password itself is never sent).
 - Nothing else changes: calls, prompts and every option behave as in 0.126.0.
-
-## 0.126.0
-
-**What a caller said no longer reaches the add-on's log when a spoken reply fails.**
-
-- The phone-to-speaker announce confirms with "Announcing on the speakers:"
-  followed by the words it heard. When that reply could not be rendered, the
-  line logged for the failure quoted the start of its text, and a render that
-  timed out logged all of it, so the caller's words reached the add-on's log
-  (the Log tab) whatever `assistant_transcripts` said.
-- The line logged when a reply cannot be rendered, for dial-a-status, the
-  directory, the announce and the wake-up readout, now follows the rule the
-  speech recognizer and the voice assistant already follow: it quotes the reply
-  only while `assistant_transcripts` is on, and otherwise gives its length and,
-  for a render that failed with an error, only the kind of error. If the
-  setting cannot be read, the reply is left out. The wake-up readout's own note
-  that it skipped the weather or a calendar entry still names what it skipped.
-- Calls sound the same; only the log line of a failed reply differs.

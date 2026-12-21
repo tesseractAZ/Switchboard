@@ -1332,8 +1332,13 @@ def reasons_after(st: dict, reasons: list[str], snap: dict | None = None) -> lis
     sample shows the cordless registered (v0.130.10). Inside the startup grace
     an unregistered sample is no reason of its own, so a login refused there
     replaced it on a restored alert, and one blind read later the alert was
-    closed as recovered with the cordless still off."""
+    closed as recovered with the cordless still off.
+
+    Reasons all read well since (st["well"], still_unread) are not kept. A poor
+    call alone is: clear_is_fresh tells its lapse from a recovery by it."""
     last = st.get("reasons") or []
+    if st.pop("well", False) and any(not r.startswith(MOS_REASON) for r in last):
+        last = []
     if not st.get("alerted"):
         return list(reasons)
     readings = (MOS_REASON, BATTERY_REASON, WIFI_LOST_REASON, WIFI_WEAK_REASON)
@@ -1350,15 +1355,28 @@ def still_unread(st: dict, level: str, snap: dict, probed: bool) -> bool:
     unhealthy cycle rests on a battery or Wi-Fi reading that `snap` lacks
     (unread_reasons). What the cycle did read is then dropped from
     st["reasons"], and so it is while the registration stays among them; with
-    nothing `probed` that is the registration alone."""
+    nothing `probed` that is the registration alone.
+
+    ★ With none of them missing the 'ok' closes the alert, unless run() holds
+    it for the registration. That every reason was read well is then noted, as
+    st["well"] (v0.130.11): it was not, so a 5% battery since read at 80% was
+    critical again on the sensor, and held the close, on the next cycle that
+    could not read it. The reasons themselves stay, for clear_is_fresh and the
+    latch, and the next unhealthy cycle ends the note (reasons_after). It is
+    not saved: after a restart they are read again. It stands for a missing
+    reading only on a sample that shows the cordless registered: a cycle with
+    no usable rollup would else close the alert having read neither."""
     if level != "ok" or st.get("level") not in ALERT_LEVELS:
         return False
-    missing = unread_reasons(st.get("reasons"), snap)
+    noted = st.get("well") and snap.get("sip_registered") is True
+    missing = [] if noted else unread_reasons(st.get("reasons"), snap)
     left = [r for r in st.get("reasons") or []
             if (snap.get("sip_registered") is not True if r == UNREGISTERED_REASON
                 else r in missing or not probed)]
     if missing or UNREGISTERED_REASON in left:
         st["reasons"] = left
+    elif probed:
+        st["well"] = True
     return bool(missing)
 
 
@@ -2642,7 +2660,9 @@ def run() -> None:
                 # An 'ok' is none either while the last unhealthy cycle rests on
                 # a battery or Wi-Fi reading this cycle could not take, alert out
                 # or not: it neither clears the alert nor restarts the count
-                # toward one (unread_reasons).
+                # toward one (unread_reasons), unless all were read well since
+                # and this cycle's sample shows the cordless registered
+                # (still_unread).
                 #
                 # ★ An alert restored to hold nothing back (restored_unconfirmed)
                 # is out only for the recovery that closes it (v0.130.10).
@@ -2668,8 +2688,10 @@ def run() -> None:
                 # nothing left the previous cycle's sip_registered true, and
                 # reachable false from a probe of an address the unregistered
                 # handset no longer had. For a missing reading, its own reason
-                # and level are what stays.
-                shown = list(cst["reasons"]) if unread or (unsure and not probe_ip) else []
+                # and level are what stays. Once the reasons have all been read
+                # well (still_unread) none of them does.
+                shown = (list(cst["reasons"]) if not cst.get("well")
+                         and (unread or (unsure and not probe_ip)) else [])
                 if shown:
                     _publish_cordless(reasons_level(shown), shown, snap, th)
                 else:
