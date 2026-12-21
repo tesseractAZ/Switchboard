@@ -1859,9 +1859,11 @@ def _flush_notifications() -> None:
 
 # The closing card of an alert restored unconfirmed (see health_transition).
 # True of each way a latch is saved unconfirmed (_raise): the alert's own card
-# got no answer, or it was refused or not sent while an earlier alert card of
-# the device was shown or may have been.
-UNCONFIRMED_NOTE = " The latest alert was not confirmed as shown, so it may not have been."
+# got no answer, it was refused or not sent while an earlier alert card of the
+# device was shown or may have been, or the process stopped before what became
+# of its post was saved, when Home Assistant may even have accepted it
+# (v0.130.9). So it says what is recorded, not what was confirmed.
+UNCONFIRMED_NOTE = " The latest alert is not recorded as shown, so it may not have been."
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -1914,8 +1916,8 @@ def _notify(device: str, event: str, reasons: list[str],
         name = "cordless" if device == "cordless" else label     # mid-sentence
         return _send(ha_client,
                      f"The {name} {o.get('level')} alert {what[0]} at "
-                     f"{_dated(o.get('cleared', 0))}: {what[1]}. No card saying so was "
-                     "confirmed as shown."
+                     f"{_dated(o.get('cleared', 0))}: {what[1]}. No card saying so is "
+                     "recorded as shown."
                      f"{UNCONFIRMED_NOTE if o.get('unconfirmed') else ''}",
                      f"Switchboard: {label.lower()} alert {what[0]}", nid, keep_for,
                      at=o.get("cleared"))
@@ -1980,6 +1982,17 @@ def _notify(device: str, event: str, reasons: list[str],
 # that window ends: by notify_retry, by _owed_expired for one nothing
 # retries, or at a start (load_alert_latches). Posted after a restart, it is
 # named by a later card at its clear time, not its write time (`at`).
+#
+# ★ v0.130.9: THE LATCHES ARE SAVED BEFORE EACH POST AS WELL AS AFTER IT. They
+# were saved at the end of a cycle, after its cards had been posted and its
+# devices probed. An add-on stopped in between (an update, a restart, a
+# crash) left latches that did not know of a card that had landed: an alert's
+# stayed up if the device was well again by the next start, and a recovery's
+# left the alert latched, so one that began before the restarted process had
+# seen the device well was held as already announced. So first the latch says
+# what may be true during the post (st["posting"]: an alert, or a retry of its
+# card, not shown and unconfirmed; a recovery, cleared, its close owed if an
+# alert card may be up), then what became of it.
 #
 # ★ NOR IS ONE RAISED BEFORE A HOST REBOOT. Home Assistant Core keeps
 # persistent notifications in memory, and it restarted with the host, so the
@@ -2068,9 +2081,10 @@ def latch_record(st: dict, boot: str | None = None) -> dict:
            "announced": announced,
            "call_end": end if mos_only and _number(end) else None, "boot": boot}
     # Not shown while a card may be in the drawer (v0.130.6; see _raise and
-    # restore_latch). Written only when
-    # true, so every other record is the one earlier versions wrote and read.
-    if not announced and st.get("unconfirmed"):
+    # restore_latch), or while its card is being posted (v0.130.9). Written
+    # only when true, so every other record is the one earlier versions wrote
+    # and read.
+    if not announced and (st.get("unconfirmed") or st.get("posting")):
         rec["unconfirmed"] = True
     return rec
 
@@ -2169,11 +2183,11 @@ def load_alert_latches(path: str | None = None, now: float | None = None,
             aged = owed or owed_trusted(rec["owed"], now, max_age=OWED_AGED_MAX_S)
             if aged is None:
                 sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} close "
-                                 "not confirmed as shown: undated, dated after now or more "
+                                 "not recorded as shown: undated, dated after now or more "
                                  "than a year ago, or malformed\n")
             elif boot is not None and aged["boot"] not in (None, boot):
                 sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} close "
-                                 "not confirmed as shown: its alert was raised before a host "
+                                 "not recorded as shown: its alert was raised before a host "
                                  "reboot, which cleared its card\n")
             elif owed is None:
                 sys.stderr.write(f"[switchboard-devhealth] {_owed_given_up(device, aged)}\n")
@@ -2289,7 +2303,8 @@ def _card_unanswered(device: str) -> bool:
         return False
 
 
-def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> None:
+def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict,
+           save=lambda: None) -> None:
     """Post a device's event and note on its alert state what the latch
     saves: for an alert, when it was raised and whether its card was shown.
     Its reasons are run()'s to keep: the cordless's can rest on more than this
@@ -2311,7 +2326,10 @@ def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> No
     until its card is accepted, or posted by its retry (_note_posted); its
     card is kept for up to ALERT_STATE_MAX_AGE_S, and the latch carries the
     close across a restart (see the latch notes). A recovery not sent (alerts
-    off) owes it too. A new alert replaces the card, by id, and ends it."""
+    off) owes it too. A new alert replaces the card, by id, and ends it.
+
+    `save` writes the latches: called before the post, and after what became of
+    it is on `st` (v0.130.9, see the latch notes)."""
     recovery = ev in ("recovered", "stale-clear")
     closing = recovery and st.pop("closing_unconfirmed", False)
     level = st.pop("cleared_level", None)
@@ -2321,10 +2339,18 @@ def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> No
         st["owed"] = {"level": level, "cleared": time.time(), "event": ev,
                       "unconfirmed": not st.get("announced")}
         kw["keep_for"] = ALERT_STATE_MAX_AGE_S
-    shown = _notify(device, ev, reasons, **kw)
     if ev in ALERT_LEVELS:
         st.pop("owed", None)
-        st["at"], st["announced"] = time.time(), bool(shown)
+        st["at"], st["announced"] = time.time(), False
+    if _alerts_on():
+        st["posting"] = True
+        save()
+    try:
+        shown = _notify(device, ev, reasons, **kw)
+    finally:
+        st.pop("posting", None)
+    if ev in ALERT_LEVELS:
+        st["announced"] = bool(shown)
         # Not shown, but a card may be in the drawer: this one was sent and
         # not answered, or an earlier one was shown or may have been (a kept
         # card whose retry went unanswered counts: _note_posted).
@@ -2334,6 +2360,23 @@ def _raise(device: str, ev: str, reasons: list[str], st: dict, kept: dict) -> No
         st["card_out"] = False          # the recovery replaced it, by id
         st.pop("owed", None)
     kept[device] = ev if _card_status(device) == "pending" else False
+    save()
+
+
+def _retry_kept(states: dict, kept: dict, save) -> None:
+    """Re-post what Home Assistant refused earlier (_flush_notifications), and
+    note what became of each device's card (_note_posted). The latches are saved
+    before, saying that an alert card about to be posted again may be in the
+    drawer, and after (v0.130.9, see the latch notes). `states`: {device: st}."""
+    for device, st in states.items():
+        if kept.get(device) in ALERT_LEVELS:
+            st["posting"] = True
+    save()
+    _flush_notifications()
+    for device, st in states.items():
+        st.pop("posting", None)
+        _note_posted(device, st, kept)
+    save()
 
 
 def _post_owed_close(device: str, st: dict, kept: dict) -> None:
@@ -2353,7 +2396,7 @@ def _owed_given_up(device: str, owed: dict) -> str:
     """The line for a close owed that is no longer posted: not accepted by the
     end of its window (ALERT_STATE_MAX_AGE_S after the clear), or pushed out
     of notify_retry's full queue. Its alert card may still be up."""
-    return (f"the {device} close owed since {_dated(owed['cleared'])} was not confirmed "
+    return (f"the {device} close owed since {_dated(owed['cleared'])} is not recorded "
             "as shown; it is no longer posted, and its alert card may still be in Home "
             "Assistant's notifications")
 
@@ -2460,14 +2503,15 @@ def run() -> None:
             else:
                 then = "device health alerts are off, so nothing is posted until they are on"
             print(f"[devhealth] the {device} {owed['level']} alert {how} at "
-                  f"{_dated(owed['cleared'])} with no card saying so confirmed as shown: "
+                  f"{_dated(owed['cleared'])} with no card saying so recorded as shown: "
                   f"{then}", flush=True)
         elif device in restored:
             restore_latch(st, restored[device])
             if st.get("restored_unconfirmed"):
                 print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
-                      "the restart, not confirmed as shown: raised again if it is still "
-                      "out, closed if not", flush=True)
+                      "the restart, not recorded as shown: with device health alerts on, "
+                      "it is raised again if a check finds it still out and closed if one "
+                      "finds it over", flush=True)
             else:
                 print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
                       "the restart", flush=True)
@@ -2479,17 +2523,21 @@ def run() -> None:
     current = {"cordless": latch_record(cst, boot), "gateway": latch_record(gst, boot)}
     written = {"latches": current if read_alert_latches() in ({}, current) else None}
     kept: dict = {}
+
+    def save() -> None:
+        keep_alert_latches(written, cst, gst, boot)
     while True:
         # First, whatever Home Assistant refused on an earlier cycle. An alert
         # card it posts has been shown from then, and the latch says so.
-        _flush_notifications()
-        _note_posted("cordless", cst, kept)
-        _note_posted("gateway", gst, kept)
+        _retry_kept({"cordless": cst, "gateway": gst}, kept, save)
         while owed_due:
             try:
                 _post_owed_close(*owed_due.pop(0), kept)
             except Exception as e:  # noqa: BLE001 — never let a close stop the poll
                 print(f"[devhealth] owed close error: {e}", flush=True)
+            # Now, not once the devices have been probed: a stop there would
+            # post an accepted close again.
+            save()
         _owed_expired("cordless", cst, kept, time.time())
         _owed_expired("gateway", gst, kept, time.time())
         # ONE read of rtpmon's rollup per cycle, so the cordless's registration
@@ -2619,7 +2667,7 @@ def run() -> None:
                     if ev == "stale-clear":
                         cst.pop("mos_call_end", None)
                     print(f"[devhealth] cordless {ev}: {'; '.join(reasons) or ev}", flush=True)
-                    _raise("cordless", ev, reasons, cst, kept)
+                    _raise("cordless", ev, reasons, cst, kept, save)
             except Exception as e:
                 print(f"[devhealth] cordless poll error: {e}", flush=True)
         # --- gateway (derived from rtpmon rollup) ---
@@ -2677,7 +2725,7 @@ def run() -> None:
                         print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)
                         if ev in ALERT_LEVELS:
                             gst["reasons"] = list(reasons)
-                        _raise("gateway", ev, reasons, gst, kept)
+                        _raise("gateway", ev, reasons, gst, kept, save)
             if down is None or unread:
                 # No usable rollup (link-health poller down, stale, or HA
                 # unreadable), or one whose ports are not checked yet. Publish
@@ -2697,7 +2745,7 @@ def run() -> None:
         except Exception as e:
             print(f"[devhealth] gateway poll error: {e}", flush=True)
         # Whatever this cycle changed in either latch, saved before the sleep.
-        keep_alert_latches(written, cst, gst, boot)
+        save()
         time.sleep(interval)
 
 

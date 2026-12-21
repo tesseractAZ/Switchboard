@@ -1,7 +1,39 @@
 # Changelog
 
-Recent releases. Releases up to 0.123.0 are in the
+Recent releases. Releases up to 0.124.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.9
+
+**An outside-line alert is kept across an add-on restart. It and the
+phone-outage and device-health alerts are saved before their cards are posted,
+so a stop in between no longer loses one.**
+
+- **The outside line.** Its alert was in memory only, and its recovery card was
+  kept for an hour. A line that registered again while the add-on restarted, or
+  whose recovery card was refused for longer, left "outside line down" in the
+  notification drawer for good. It now has a latch of its own, with the phone
+  outage's rules: an alert that was shown is not raised twice, one not recorded
+  as shown, or more than 7 days old, is raised again if the line is still down,
+  and the first check that finds the line registered closes any whose card may
+  be up. The recovery is retried for up to 7 days, across restarts. An alert
+  raised by 0.130.8 or earlier is in no latch: if the line registers before it
+  is raised again, its card stays until it is dismissed.
+- **Saved before the post.** The phone-outage latch was saved once its card and
+  push had been answered, up to 10 seconds later, and the device-health latches
+  at the end of the check. After a stop in between, a card that had landed
+  could stay up for good, and an alert soon after a recovery could be held.
+  Before an alert is posted or retried, its latch now says that the card may be
+  up; the recovery of an alert that was shown is saved as cleared, with its
+  close owed.
+- **After such a stop**, an alert not recorded as shown is raised again if its
+  condition is still there, and a recovery saved as cleared is posted again as
+  a late close, without a "phones back" push that had not gone out.
+- **A phone-outage latch that could not be saved** is tried again each cycle. It
+  was tried once, and a stale one could hold back the next outage.
+- **Texts.** "Outside line down" says a re-register was sent only when one was.
+  A restored alert or close is "not recorded as shown", not "not confirmed": a
+  stop can come after Home Assistant accepted the card.
 
 ## 0.130.8
 
@@ -51,8 +83,7 @@ may have arrived.**
   push that was delivered or got no answer.
 - **Not covered.** A recovery refused or unanswered under 0.130.6 just before
   the update was already cleared from its latch. An outage alert saved as
-  shown by 0.130.6 lists no channels, so its "phones back" is pushed. The outside
-  line's recovery is still kept for an hour.
+  shown by 0.130.6 lists no channels, so its "phones back" is pushed.
 
 ## 0.130.6
 
@@ -268,28 +299,25 @@ number that begins a longer one.**
   phone cannot dial. Both reference devices were running Grandstream's factory
   plan, `{ x+ | \+x+ | *x+ | *xx*x+ }`, whose `x+` can always take another
   digit, so every number waited for the timer. A dial plan and a 3-second
-  timeout written earlier from the gateway's SSH shell were not in effect.
+  timeout written from the gateway's SSH shell were not in effect.
 - **The add-on prints the plan its numbering needs.** At start it logs a
   `device dial plan` line for the gateway (Profile 1 Dial Plan, `P4200`) and
   the cordless (Account 1 Dial Plan, `P290`), and writes the same plan to
   `/run/switchboard/device-dialplan.txt`. The plan lists exactly what the
   dialplan answers: `0`, every room, every feature code in use, `911` and
-  `933`, and with the trunk on the outside numbers (`1[2-9]xx[2-9]xxxxxx` in
-  direct-dial mode, the prefix followed by `x+` in prefix mode). In direct-dial
-  mode one more entry, a 10-digit number beginning with a digit nothing else
-  uses, lets a number dialled without the `1` still reach the "needs a one in
-  front" prompt. A WARNING names every room or code that waits because a longer
+  `933`, and with the trunk on the outside numbers. In direct-dial mode one
+  more entry, a 10-digit number beginning with a digit nothing else uses, lets
+  a number dialled without the `1` still reach the "needs a one in front"
+  prompt. A WARNING names every room or code that waits because a longer
   number begins with it, and a plan longer than the 1,024 characters the
-  cordless's setting holds. The plan follows the options: a change to the
-  rooms, the codes or the trunk changes it. The Asterisk dialplan generated for
+  cordless's setting holds. A change to the rooms, the codes or the trunk
+  changes the plan. The Asterisk dialplan generated for
   the same options is unchanged apart from comments.
 - **The cordless check compares its dial plan.** While that file holds a
   plan, the device-health monitor reads the handset's `P290` first on a poll's
-  own login and compares it with the plan, ignoring whitespace. A `matches` is
-  read again after an hour, or on the next poll once the plan changes; a
-  `differs`, an `unknown` or a poll that could not log in is read again on the
-  next poll. `sensor.switchboard_cordless_health` gains a `dial_plan`
-  attribute: `matches`, `differs` or `unknown`. The first `differs` logs one
+  own login and compares it with the plan, ignoring whitespace.
+  `sensor.switchboard_cordless_health` gains a `dial_plan` attribute:
+  `matches`, `differs` or `unknown`. The first `differs` logs one
   WARNING, logged again only after a `matches`. It never changes the health
   level and raises no alert.
 - **A cordless call-quality alert that only aged out says so.** A poor-call
@@ -299,8 +327,8 @@ number that begins a longer one.**
   slow. The monitor now tells one call from the next by the handset's own end
   time for the call, so the same call is never taken for a newer one.
 - **New reference numbering and defaults.** The reference home moves to numbers
-  that nothing longer begins with: rooms `71`–`78` on the gateway's eight
-  ports, the cordless on `79`, a softphone on `80`, and the feature codes clock
+  that nothing longer begins with: rooms `71`–`78` on the gateway,
+  the cordless on `79`, a softphone on `80`, and the feature codes clock
   `31`, wake-up `32`, lights `33`, page `34`, status `35`, announce `36` and
   voice assistant `37` (still off by default). `0`, `411`, `911` and `933` are
   unchanged. The option defaults follow: `clock_ext` to `assistant_ext` are
@@ -336,15 +364,10 @@ number that begins a longer one.**
   wake-up list said "dial 42" whatever the options said. It now names the code
   the dialplan answers (`wakeup_code` in `/api/status`), and no code when
   wake-up calls are off or the code was refused at start.
-- **Documentation.** Feature-code tables, option defaults and examples use the
-  new numbering. The gateway page's dial-plan section explains why numbers
-  wait and gives the plan for the reference home and for prefix mode; the
-  reference No Key Entry Timeout is the factory 4 s. It no longer calls the
-  gateway's SSH shell authoritative: a `set` + `commit` from the shell has been
-  seen not to take effect, so settings are written in the web UI or through
-  the HTTP API and read back after a reboot. The cordless page has a Dial plan
-  section, `P290` is in the WP826 P-code reference, and troubleshooting has a
-  row for a room or code that rings seconds late.
+- **Documentation.** The new numbering throughout; the gateway page explains why
+  numbers wait and gives the reference-home and prefix-mode plans. It no longer calls the gateway's SSH shell
+  authoritative: a `set` + `commit` there has been seen not to take effect, so
+  settings are written in the web UI or the HTTP API and read back after a reboot.
 
 ## 0.129.0
 
@@ -490,26 +513,3 @@ documentation pass are corrected.**
   longer needs a password file, and `WP826_PORT` sets a port other than 443 (a
   value that is not a port number is refused). The tool is not part of the
   add-on image.
-
-## 0.124.0
-
-**No feature code or room can take the place of the emergency notice.**
-
-- `911` and `933` are always answered with the spoken notice that emergency
-  calls cannot be made from these phones, and with a trunk in prefix mode so
-  are the prefix followed by either (`9911` and `9933` by default). The check
-  that skips a feature code colliding with a room or another code did not
-  include them: a feature code set to `911` or `933` was written into the
-  dialplan ahead of the notice and answered those calls in its place, and the
-  start-up check said nothing about it. Now any of the eight feature codes set
-  to one of these numbers is skipped at start, with a log line saying it is an
-  emergency number, and the notice keeps the number.
-- A room numbered `911`, `933`, or a prefixed form while the trunk is on, gets
-  a WARNING at start. Dialling its number from a phone plays the notice, because
-  the notice's extension outranks the room pattern, while the operator,
-  directory assistance, transfers, paging and inbound calls still reach it.
-  The room is kept, so its phone still registers and places calls. A prefixed
-  form is an ordinary number while the trunk is off, since nothing answers it
-  then.
-- Configurations that use none of these numbers produce the same dialplan as
-  before.

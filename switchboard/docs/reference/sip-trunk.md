@@ -88,10 +88,15 @@ it authenticates per-INVITE). v0.48.0 closes it from three sides:
    accounts is authorised to run, so that recovery was inert until
    v0.49.0);
 3. if the registration stays down for 2 consecutive cycles, a persistent
-   notification fires. Recovery does **not** dismiss it: the poller posts a
+   notification fires; it says a re-register was sent only when that check
+   sent one. Recovery does **not** dismiss it: the poller posts a
    *second* notification ("the outside line re-registered") under the same
    `notification_id`, which **replaces** the outage entry in the notification
-   list. So the bell is never left showing a stale "outside line down", but you
-   are left with a recovery notice to dismiss yourself.
+   list. You are left with a recovery notice to dismiss yourself. An alert
+   raised by v0.130.9 or later is kept across an add-on restart, and its
+   recovery is retried for up to 7 days, so a line that recovers while the
+   add-on restarts, or while Home Assistant is away, still replaces the outage
+   entry
+   ([Health monitoring](health-monitoring.md#link-health-link_health_)).
 
 ---
