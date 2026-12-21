@@ -833,7 +833,9 @@ def outage_transition(summ: dict, st: dict, settled: bool = True) -> str:
     listing them unless the new 'down' is shown (refused, unanswered or not
     sent, it is not). But two settled clear samples close it with an 'up', on those
     channels only, and st["closing_unconfirmed"] tells run() which they are,
-    so its card says the 'down' may not have been shown."""
+    so its card says the 'down' may not have been shown. A 'down' more than
+    7 days old is restored the same way (v0.130.10), but run() closes one
+    that was shown as any shown one is, with no such note."""
     if is_mass_outage(summ):
         if not settled:
             return ""
@@ -1141,16 +1143,9 @@ def trunk_transition(status: str, st: dict, settled: bool = True) -> str:
 # shown or may have been, the host boot, 7 days, and a close owed until its
 # card lands. It has one channel, the card.
 #
-# Two rules differ. The recovery of an alert not recorded as shown is written
+# One rule differs. The recovery of an alert not recorded as shown is written
 # ahead too, its close owed if its card may be up (_trunk_event): there is no
 # push for it to lose.
-# And the fleet's alert is forgotten once it is more than 7 days
-# old, so that it holds no new 'down' back. A line can be down for longer than
-# that (a changed password, a suspended account), and correcting its options
-# takes a restart, so the first start after the 7 days is the likely one to
-# find it registered: forgotten there, its card would stay up. So one raised
-# on this host boot is restored as an unconfirmed one is, holding nothing back,
-# and is closed, or raised again over its own card.
 #
 # The state (`st`, from _trunk_restore) is trunk_transition's plus: "at" and
 # "announced" (the latest 'down': when, and whether its card was accepted),
@@ -1171,7 +1166,7 @@ def _trunk_restore(boot: str | None, now: float | None = None) -> dict:
     for, or a file that is no latch) reads as none, and stays as it is until
     the next 'down'."""
     rec = load_outage_record(TRUNK_STATE_PATH, now, boot, what="outside-line",
-                             channels=("card",), keep_aged=True)
+                             channels=("card",))
     st = {"cycles": 0, "alerted": rec["alerted"], "announced": rec["shown"],
           "at": rec["down_at"], "owed": rec["owed"], "owed_due": bool(rec["owed"]),
           "card_out": bool(rec["alerted"] or rec["unconfirmed"] or rec["owed"]),
@@ -1667,6 +1662,20 @@ def save_ever_registered(exts: set, path: str = None) -> bool:
 # reboot cannot be told from an add-on restart, and the latch is judged as
 # before. devhealth keeps its alert latches the same way.
 #
+# ★ BUT ONE MORE THAN 7 DAYS OLD IS NOT FORGOTTEN (v0.130.10). It was, so that
+# it held no new 'down' back. Correcting an option that kept the phones off (a
+# room's secret or extension) takes a restart, so the first start after the 7
+# days can be the one that finds them back: nothing closed the card, and it
+# could stay until it was dismissed or Home Assistant restarted. Raised on
+# this very boot, such an alert is now restored as an unconfirmed one is,
+# holding nothing back, on the channels it may be out on: two settled clear
+# samples close it, and an outage still there is raised again over its own
+# card. One that was shown is closed as any shown one is: no note on its card,
+# and a "phones back" push if its 'down' push may be out (this process's own
+# samples found the phones back, so that push is not late). From another boot,
+# or where either boot id is unknown, it is ignored as before: the drawer may
+# have been emptied since.
+#
 # ★ AND NO VALUE IN THE FILE CAN STOP THE LOOP. /data/state is
 # writable by the asterisk user, and this runs as root. A 'down' time too large
 # for a float, or a file nested too deep to parse, raised out of the load and
@@ -1678,9 +1687,10 @@ def save_ever_registered(exts: set, path: str = None) -> bool:
 # /data/state.
 OUTAGE_STATE_PATH = os.environ.get("SWITCHBOARD_LINK_OUTAGE",
                                    "/data/state/link-outage.json")
-# A latch older than this is not trusted: an alert raised a week ago is not
+# A latch older than this holds nothing back: an alert raised a week ago is not
 # "already out" in any sense a reader would recognise, and holding it would
-# suppress a new 'down' indefinitely.
+# suppress a new 'down' indefinitely. Its card can still be up (see the notes
+# above).
 OUTAGE_STATE_MAX_AGE_S = 7 * 86400
 # A close owed past its window is given up on at a start, with a dated line,
 # only when it cleared within this long: within a year, a day and month name
@@ -1723,7 +1733,8 @@ def load_outage_latch(path: str = None, now: float | None = None,
     says: (True, []) for a 'down' that was shown; (False, channels) for one
     that was not, but may have reached the reader on `channels` ("card",
     "push"; v0.130.6: restored as st["unconfirmed_out"], see
-    outage_transition); (False, []) otherwise. Never raises. The first two
+    outage_transition), and for one more than 7 days old raised on boot `boot`
+    (v0.130.10); (False, []) otherwise. Never raises. The first two
     fields of load_outage_record."""
     rec = load_outage_record(path, now, boot)
     return rec["alerted"], rec["unconfirmed"]
@@ -1778,24 +1789,25 @@ def _owed_trusted(owed, now: float, max_age: float = OUTAGE_STATE_MAX_AGE_S) -> 
 
 def load_outage_record(path: str = None, now: float | None = None,
                        boot: str | None = None, what: str = "fleet-outage",
-                       channels: tuple = OUTAGE_CHANNELS, keep_aged: bool = False) -> dict:
+                       channels: tuple = OUTAGE_CHANNELS) -> dict:
     """The saved latch, judged as load_outage_alerted says, in ONE read
     (`what` names the alert in its lines and `channels` are those it goes out
     on: the outside line's latch is read here too, see _trunk_restore):
     {"alerted", "unconfirmed" (as load_outage_latch), "out" (the channels a
-    'down' shown may be out on: both unless the latch lists fewer, v0.130.7),
+    'down' shown may be out on: all unless the latch lists fewer, v0.130.7),
     "shown" (the latch says the 'down' was shown), "down_at" (its 'down' time,
     or None), "owed" (a close owed, normalised by _owed_trusted, or None),
     "ignored" (a latch was there and is not restored, and a line says why:
     the caller writes over it, so the line is not logged at every start)}.
-    Never raises. With `keep_aged`, an alert more than 7 days old is not
-    ignored if it was raised on this very boot: it reads as unconfirmed on
-    every channel, "shown" telling the two apart (the outside line's: see the
-    notes above TRUNK_NOTIFICATION_ID). A malformed `out` counts as both channels, with
+    Never raises. An alert more than 7 days old is not ignored if it was
+    raised on this very boot (v0.130.10, see the notes above
+    OUTAGE_STATE_PATH): it is not "alerted" but "unconfirmed", on the channels
+    it may be out on, and "shown" tells one that was shown from one that was
+    not. A malformed `out` counts as every channel, with
     one stderr line: it never costs a 'down' shown its recovery. A close owed
-    is read only from a cleared latch, judged by its time and boot as an
-    alert is; one well formed and past its window is given up on, with the
-    line run() logs for one given up in-process."""
+    is read only from a cleared latch, judged by the same boots and by the
+    time it cleared; one well formed and past its window is given up on, with
+    the line run() logs for one given up in-process."""
     none = {"alerted": False, "unconfirmed": [], "out": list(channels), "shown": False,
             "down_at": None, "owed": None, "ignored": False}
     ignored = {**none, "ignored": True}
@@ -1838,12 +1850,10 @@ def load_outage_record(path: str = None, now: float | None = None,
     except (TypeError, ValueError, OverflowError):
         down_at = None
     saved_boot = data.get("boot")
-    if (keep_aged and _real(down_at) and now - down_at > OUTAGE_STATE_MAX_AGE_S
-            and boot is not None and saved_boot == boot):
-        return {**none, "unconfirmed": list(channels), "shown": not unconfirmed,
-                "down_at": down_at}
+    aged = (_real(down_at) and now - down_at > OUTAGE_STATE_MAX_AGE_S
+            and boot is not None and saved_boot == boot)
     # NaN and the infinities fail the range too.
-    if down_at is None or not 0 <= now - down_at <= OUTAGE_STATE_MAX_AGE_S:
+    if not aged and (down_at is None or not 0 <= now - down_at <= OUTAGE_STATE_MAX_AGE_S):
         sys.stderr.write(f"switchboard-rtpmon: ignoring a saved {what} alert "
                          "with no 'down' time, one after now or one more than 7 days old\n")
         return ignored
@@ -1864,8 +1874,9 @@ def load_outage_record(path: str = None, now: float | None = None,
         else:
             sys.stderr.write(f"switchboard-rtpmon: the saved {what} alert lists its "
                              "channels malformed; counted as out on both\n")
-    return {"alerted": not unconfirmed, "unconfirmed": unconfirmed, "out": out,
-            "shown": not unconfirmed, "down_at": down_at, "owed": None, "ignored": False}
+    shown = not unconfirmed
+    return {"alerted": shown and not aged, "unconfirmed": out if shown and aged else unconfirmed,
+            "out": out, "shown": shown, "down_at": down_at, "owed": None, "ignored": False}
 
 
 def _owed_given_up(owed: dict, what: str = "fleet-outage", card: str = "outage") -> str:
@@ -2526,7 +2537,8 @@ def run() -> int:
     if boot is None:
         # Said once, so a host on which the reboot check cannot work shows it.
         sys.stderr.write("switchboard-rtpmon: the host's boot id cannot be read; a saved "
-                         "outage alert is restored whether or not the host rebooted\n")
+                         "outage alert up to 7 days old is restored whether or not the "
+                         "host rebooted\n")
     # The latch's latest save that failed, as save_outage_state's arguments (see
     # the note on failed saves above OUTAGE_STATE_PATH): each save says all there
     # is to say, so the latest alone is tried again.
@@ -2549,8 +2561,9 @@ def run() -> int:
     if unconfirmed_out:
         outage_st["unconfirmed_out"] = unconfirmed_out
         which = " and ".join("phone push" if c == "push" else c for c in unconfirmed_out)
+        why = "more than 7 days ago" if latch["shown"] else f"not recorded as shown on its {which}"
         sys.stderr.write(f"switchboard-rtpmon: restored the fleet-outage alert raised before "
-                         f"the restart, not recorded as shown on its {which}: with link "
+                         f"the restart, {why}: with link "
                          "health alerts on, it is raised again if a check finds the phones "
                          "still down and closed if one finds them back\n")
     trunk_st = _trunk_restore(boot)
@@ -2589,8 +2602,8 @@ def run() -> int:
     owed = latch["owed"]
     owed_due = bool(owed)
     card_out = card_out or owed_due
-    # The 'down' a latch rewrite saves: its time and whether it was shown.
-    down_at, down_shown = latch["down_at"], bool(alerted)
+    # Whether the latest 'down' was shown, however old it is.
+    down_shown = latch["shown"]
 
     def _out() -> list[str]:
         return [c for c, on in (("card", card_out), ("push", push_out)) if on]
@@ -2706,6 +2719,8 @@ def run() -> int:
             # The channels of a 'down' restored unconfirmed that this 'up'
             # closes, or that this 'down' raises again.
             only = outage_st.pop("closing_unconfirmed", None)
+            if down_shown:
+                only = None         # more than 7 days old, and shown: closed as any other
             reraised = outage_st.pop("reraised_unconfirmed", None) or []
             announced = False
             outcome: dict = {}
@@ -2755,7 +2770,7 @@ def run() -> int:
                     card_out = (card_out or "card" in unconfirmed or "card" in reraised
                                 or outcome.get("card", False) is not False)
                     push_out = outcome.get("push", False) is not False or "push" in reraised
-                    down_at, down_shown = sampled_at, bool(announced)
+                    down_shown = bool(announced)
                 else:
                     if outcome.get("card") is True:
                         card_out, owed = False, None    # the 'up' replaced it, by id

@@ -521,7 +521,7 @@ def test_outage_latch_read_refuses_a_link_a_fifo_and_an_oversized_file(tmp_path)
 
     def line(path):                             # as the outside line's is read
         return pm.load_outage_record(str(path), now, None, what="outside-line",
-                                     channels=("card",), keep_aged=True)["alerted"]
+                                     channels=("card",))["alerted"]
     assert line(target) is True, "positive control"
     assert pm.load_outage_alerted(str(link), now=now) is False, "read through a link"
     assert line(link) is False, "the outside line's, read through a link"
