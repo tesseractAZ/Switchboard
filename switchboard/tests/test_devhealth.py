@@ -4301,6 +4301,142 @@ def test_a_restored_battery_alert_that_holds_nothing_back_counts_like_a_fresh_on
         check(f"{name}, unregistered, one failed probe at a time: nothing ({cards})", cards == [])
 
 
+def test_a_good_reading_counts_while_the_cordless_reads_unregistered() -> None:
+    """v0.130.11. An 'ok' closes no alert while the newest sample has the
+    cordless unregistered, and that everything the alert rests on had been read
+    well was not noted: a 5% battery since read at 80% was critical again on
+    the sensor, and held the close, on the next cycle that could not read it."""
+    battery = f"{dh.BATTERY_REASON}5% and discharging"
+    gone = {"env": {"CORDLESS_EXT": "19"}, "contact_at": lambda c, _k: "192.0.2.1" if c == 0 else None}
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        for what, reasons, level, snaps, how in (
+                ("battery", [battery], "critical", (_HEALTHY_SNAP,) * 3 + (_NO_BATTERY,), {}),
+                ("Wi-Fi", [dh.WIFI_LOST_REASON], "degraded",
+                 (_HEALTHY_SNAP,) * 3 + (_NO_WIFI,), {}),
+                ("both, read in turn", [battery, dh.WIFI_LOST_REASON], "critical",
+                 (_NO_WIFI, _NO_BATTERY, _NO_WIFI, _NO_BATTERY), {}),
+                ("battery, then nothing to probe", [battery], "critical", (_HEALTHY_SNAP,), gone),
+                ("unreachable, then nothing to probe", [dh.UNREACHABLE_REASON], "critical",
+                 (_HEALTHY_SNAP,), gone),
+                ("login, then nothing to probe", [dh.API_REASON], "degraded", (_HEALTHY_SNAP,),
+                 gone)):
+            cards, sensor, _r = _cl_life(reasons, change, *snaps, cycles=6, alerted=level,
+                                         cordless_in=lambda k: k == 0, **how)
+            check(f"{name}, {what}: closed on the first sample that shows it registered ({cards})",
+                  cards == [(3, _CL_OK)])
+            first = 1 if what.startswith("both") else 0
+            check(f"{name}, {what}: 'ok' on the sensor from the good reading on ({sensor})",
+                  sensor[first:] == [("ok", [])] * (6 - first))
+            if first:
+                check(f"{name}, {what}: the one not read yet stays ({sensor[0]})",
+                      sensor[0] == ("degraded", [dh.WIFI_LOST_REASON]))
+
+
+def test_a_good_reading_is_outdated_by_the_next_bad_one() -> None:
+    """The note that all was read well ends at the next unhealthy cycle, and
+    what was read before it does not come back with that cycle."""
+    def unregistered_first(k):
+        return k == 0
+    battery = f"{dh.BATTERY_REASON}5% and discharging"
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        # Weak again, then unread: that reading holds the close.
+        cards, sensor, r1 = _cl_life([battery], change, _HEALTHY_SNAP, _WEAK, _NO_BATTERY, cycles=6,
+                                     cordless_in=unregistered_first)
+        check(f"{name}, weak again: not closed ({cards})", cards == [])
+        check(f"{name}, weak again: only the new reading is out ({sensor})",
+              sensor[0] == ("ok", []) and len(sensor[1][1]) == 1
+              and sensor[1][0] == "degraded" and sensor[2:] == [sensor[1]] * 4)
+        check(f"{name}, weak again: and in the latch ({r1[2]['cordless']})",
+              r1[2]["cordless"]["reasons"] == sensor[1][1])
+        # A refused login then says nothing about the battery, nor about a poor
+        # call that was out with it.
+        for what, reasons in (("refused", [battery]),
+                              ("refused, a poor call too", [battery, f"{dh.MOS_REASON} (MOS 2.2)"])):
+            cards, sensor, _r = _cl_life(reasons, change, _HEALTHY_SNAP, _REFUSED, _NO_BATTERY,
+                                         cycles=6, cordless_in=unregistered_first)
+            check(f"{name}, {what}: closed on the first registered sample ({cards})",
+                  cards == [(3, _CL_OK)])
+            check(f"{name}, {what}: the old battery stays off the sensor ({sensor})",
+                  not any(r.startswith(dh.BATTERY_REASON) for _st, rs in sensor for r in rs))
+
+
+def test_a_good_reading_closes_nothing_while_the_registration_is_unknown() -> None:
+    """v0.130.11 review. The battery read well with the cordless unregistered,
+    then a cycle with no usable rollup that could not read it: closing there
+    said "recovered" with neither read. One that reads it well closes it."""
+    battery = f"{dh.BATTERY_REASON}5% and discharging"
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        cards, sensor, _r = _cl_life([battery], change, _HEALTHY_SNAP, _NO_BATTERY, cycles=6,
+                                     cordless_in=lambda k: k == 0, stale=lambda c: c in (1, 2))
+        check(f"{name}, unread: held until a sample shows it registered ({cards})",
+              cards == [(3, _CL_OK)])
+        check(f"{name}, unread: 'ok' on the sensor throughout ({sensor})",
+              sensor == [("ok", [])] * 6)
+        cards, _sn, _r = _cl_life([battery], change, _HEALTHY_SNAP, _NO_BATTERY, cycles=8,
+                                  cordless_in=lambda k: True, stale=lambda c: c == 1)
+        check(f"{name}, unread, unregistered all along: no recovery ({cards})",
+              cards == ([] if (name, change) == _HOLDS else [(5, _CL_CRIT)]))
+        cards, _sn, _r = _cl_life([battery], change, _HEALTHY_SNAP, cycles=6,
+                                  cordless_in=lambda k: k == 0, stale=lambda c: c in (1, 2))
+        check(f"{name}, read well again: closed there ({cards})", cards == [(1, _CL_OK)])
+
+
+def test_a_good_reading_is_not_saved_over_a_restart() -> None:
+    """v0.130.11 review. The latch keeps the reasons: after a restart the
+    battery is held until it is read again, and then the alert closes."""
+    battery = f"{dh.BATTERY_REASON}5% and discharging"
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        rec = _gw_latch(alerted="critical", reasons=[battery], **change)
+        (r1, r2, r3), _s = _lives(
+            _run(lambda k: False, cycles=2, env=_ON_LAN, probe=_probe_seq(_HEALTHY_SNAP),
+                 cordless_in=lambda k: True),
+            _run(lambda k: False, cycles=4, env=_ON_LAN, probe=_probe_seq(_NO_BATTERY),
+                 cordless_in=lambda k: False),
+            _run(lambda k: False, cycles=2, env=_ON_LAN, probe=_probe_seq(_HEALTHY_SNAP),
+                 cordless_in=lambda k: False),
+            state=_planted(json.dumps({"cordless": rec})))
+        check(f"{name}: the latch keeps the battery ({r1[2]['cordless']})",
+              r1[2]["cordless"]["reasons"] == [battery] and "well" not in r1[2]["cordless"])
+        check(f"{name}: held after the restart, then closed by the battery read well "
+              f"({_cl_of(r1)}, {_cl_of(r2)}, {_cl_of(r3)})",
+              _cl_of(r1) == [] and _cl_of(r2) == [] and _cl_of(r3) == [(0, _CL_OK)])
+        sensor = [a["reasons"] for e, _st, a in r2[0] if e == "sensor.switchboard_cordless_health"]
+        check(f"{name}: the sensor shows the battery again after the restart ({sensor})",
+              sensor == [[battery]] * 4)
+
+
+def test_a_good_reading_does_not_outlive_the_alert_it_closed() -> None:
+    """The next alert, raised in the same life, is held through a cycle that
+    cannot read its battery."""
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        cards, _sn, _r = _cl_life([f"{dh.BATTERY_REASON}5% and discharging"], change,
+                                  *(_HEALTHY_SNAP,) * 4, _WEAK, _WEAK, _NO_BATTERY, cycles=9,
+                                  cordless_in=lambda k: k == 0)
+        check(f"{name}: closed, raised again, then held ({cards})",
+              cards == [(3, _CL_OK), (5, _CL_DEG)])
+
+
+def test_a_poor_call_that_aged_out_is_still_told_from_a_recovery() -> None:
+    """A poor call clears by ageing. With that noted as read well, a failed
+    login must not turn "alert lapsed" into "recovered": no call was measured."""
+    call = f"{dh.MOS_REASON} (MOS 2.2, 30s ago)"
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        cards, _sn, _r = _cl_life([call], change, _HEALTHY_SNAP, _REFUSED, _HEALTHY_SNAP, cycles=6,
+                                  alerted="degraded", cordless_in=lambda k: k == 0)
+        check(f"{name}: lapsed ({cards})", [c for c, _t in cards] == [3] and "lapsed" in cards[0][1])
+
+
+def test_nothing_probed_is_no_good_reading() -> None:
+    """With nothing to probe an 'ok' measured the registration alone: a login
+    that was refused is not noted as working again."""
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        _c, sensor, _r = _cl_life([dh.API_REASON], change, _HEALTHY_SNAP, cycles=6,
+                                  alerted="degraded", cordless_in=lambda k: True,
+                                  env={"CORDLESS_EXT": "19"})
+        check(f"{name}: the reason stays on the sensor through the grace ({sensor})",
+              sensor[:3] == [("degraded", [dh.API_REASON])] * 3)
+
+
 def test_a_restored_gateway_alert_does_not_put_off_the_next_one() -> None:
     """v0.130.10 review. A port not checked yet makes a sample blind while a
     gateway alert is out, which also reset the count toward the next one: an

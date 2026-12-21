@@ -3,6 +3,24 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.126.0
+
+**What a caller said no longer reaches the add-on's log when a spoken reply fails.**
+
+- The phone-to-speaker announce confirms with "Announcing on the speakers:"
+  followed by the words it heard. When that reply could not be rendered, the
+  line logged for the failure quoted the start of its text, and a render that
+  timed out logged all of it, so the caller's words reached the add-on's log
+  (the Log tab) whatever `assistant_transcripts` said.
+- The line logged when a reply cannot be rendered, for dial-a-status, the
+  directory, the announce and the wake-up readout, now follows the rule the
+  speech recognizer and the voice assistant already follow: it quotes the reply
+  only while `assistant_transcripts` is on, and otherwise gives its length and,
+  for a render that failed with an error, only the kind of error. If the
+  setting cannot be read, the reply is left out. The wake-up readout's own note
+  that it skipped the weather or a calendar entry still names what it skipped.
+- Calls sound the same; only the log line of a failed reply differs.
+
 ## 0.125.0
 
 **Fixes found by a documentation review.**

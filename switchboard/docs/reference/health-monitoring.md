@@ -521,7 +521,8 @@ on the LAN again a sample before it re-registers keeps its alert until a sample
 shows it registered. With nothing to probe, such a cycle publishes the reasons
 the alert still rests on, and the level they make, rather than an `ok` it did
 not measure, beside its own readings: `sip_registered` `false` and `reachable`
-`null`.
+`null`. If a probed cycle since the last unhealthy one found none of them, it
+publishes `ok`.
 `sip_registered` reads `false` from the first unregistered sample, while the
 state can still be `ok`. No usable rollup, a blank `cordless_ext`, or an
 extension that has never registered is *unknown*,
@@ -547,8 +548,9 @@ instead, and says the state is unknown until the next call. Every other reason
 measurement, so its clearing is a recovery; before v0.119.0 those read as lapses
 too whenever no newer call had been scored. What counts is the last unhealthy
 cycle, except that one on which the handset answered but the login failed does
-not stand in for a poor call, a battery or a Wi-Fi reason: through v0.130.0 a
-failed login just before the call aged out turned a lapse into "recovered".
+not stand in for a poor call, a battery or a Wi-Fi reason, unless a battery or
+Wi-Fi reason was among them and all have been read well since: through v0.130.0
+a failed login just before the call aged out turned a lapse into "recovered".
 
 **A reading that could not be taken is not a good one** (v0.130.2). The battery
 and the Wi-Fi are each read by a request of their own after the login, and either
@@ -561,6 +563,20 @@ later. Since 0.130.10 that covers a reading taken while a "not registered" alert
 is held on an unknown registration: it was not kept, so the first sample that
 showed the cordless registered could close the alert with the battery not read
 again.
+
+A good reading counts even when it can close nothing. No alert clears while the
+newest sample shows the handset unregistered, and through v0.130.10 a battery
+or Wi-Fi reason read well on such a cycle was not noted as cleared: on the next
+cycle that could not read it, or had nothing to probe, the sensor showed it
+again, and an unread one also held the recovery back. Since 0.130.11 the sensor
+stays `ok` (for an unreachable or login reason found cleared too), and the
+first sample that shows the handset registered closes the alert, unless a
+problem is read before that. A cycle with no usable sample closes it only if
+nothing the alert still rests on is missing from its own reading; the sensor
+stays `ok` either way. A problem read after the good reading replaces the
+reasons it covered, as on any unhealthy cycle. The good reading is not saved:
+after an add-on restart, a reason the alert still rests on is back until it is
+read again.
 
 **Why a login failed** (v0.130.2). When the handset answers but the login fails,
 the reason says which: no usable reply to the login (it may be asleep or busy),
