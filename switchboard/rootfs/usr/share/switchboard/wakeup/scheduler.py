@@ -72,10 +72,10 @@ RETRY_CONFIGURED = int(_RETRY_RAW) if _RETRY_RAW else RING + 30
 # 'Ringing', which is not on a call (no hold) and not 'Not in use' (no re-ring),
 # so a critical push said the handset was not available, about a phone ringing
 # in the room — and dropped the entry, so the answer that followed was never
-# read. Clamped to the ring plus one POLL: the verdict is taken on a tick, and
-# the Originate's own timeout starts a little after `started` is stamped, so a
-# judgement exactly at RING could still catch the last of the ring. main() says
-# so when it clamps.
+# read. Clamped to the ring plus one POLL: `started` is stamped when the phone
+# system accepts the Originate, and the Originate's own timeout runs from about
+# then, so a judgement exactly at RING could still catch the last of the ring.
+# main() says so when it clamps.
 RETRY_AFTER = max(RETRY_CONFIGURED, RING + POLL)
 # config.yaml schema: wakeup_retry_seconds int(30,600)
 RETRY_OPTION_MAX = 600
@@ -91,8 +91,13 @@ PUSH_TARGET = os.environ.get("WAKEUP_PUSH_TARGET", "mobile_app_iphone").strip()
 # not an option: it covers one dial-42 call, which nothing configures.
 SNOOZE_HOLD_SECONDS = 90
 
-# ext -> {"target_epoch", "hhmm", "started", "retried", "held_since"} for rings
-# we have dispatched but not yet reconciled. In memory on purpose: the window is
+# ext -> {"target_epoch", "hhmm", "started", "since", "retried", "held_since"}
+# for rings we have dispatched but not yet reconciled. `started`: when the phone
+# system accepted the ring, from which its verdict is timed. `since`: the start of
+# the tick that placed it, from which the ledger is read for it. Two times on
+# purpose (v0.130.8): the phone system can take seconds to answer the Originate,
+# and a phone picked up in those seconds has its rows BEFORE `started`.
+# In memory on purpose: the window is
 # ~90 s (plus SNOOZE_HOLD_SECONDS while the room is on a call), and a restart
 # inside it loses at most one reconciliation rather than requiring a schema
 # change to the on-disk store.
@@ -209,6 +214,12 @@ def _on_a_call(state: str) -> bool:
     return norm in _ON_A_CALL
 
 
+# The undelivered-wake-up alerts raised by the tick in progress, sent once it
+# has placed every call it has to place (see tick()); None outside a tick, when
+# _escalate sends at once.
+_held_alerts: list | None = None
+
+
 def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> None:
     """Record an undelivered wake-up AND tell somebody about it.
 
@@ -227,11 +238,21 @@ def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> No
 
     Split out so the record and the notification cannot drift apart: a caller
     that records an undelivered wake-up without telling anyone is the defect,
-    and now there is no way to write one.
+    and now there is no way to write one. Inside a tick the notification waits
+    for the tick's calls (_held_alerts); the record does not.
     """
     log(f"wake-up for ext {ext} ({hhmm}) UNDELIVERED — {reason}")
     _record(ext, "undelivered", hhmm=hhmm, attempt=attempt, reason=reason)
     msg = f"The {hhmm} wake-up call for extension {ext} was not delivered. {detail}"
+    if _held_alerts is None:
+        _alert(ext, msg)
+    else:
+        _held_alerts.append((ext, msg))
+
+
+def _alert(ext: str, msg: str) -> bool:
+    """Push an undelivered wake-up to the phone, and post its card unless Home
+    Assistant accepted the push. True when it accepted either. Never raises."""
     pushed = False
     if ha_client is not None and PUSH_TARGET:
         try:
@@ -246,10 +267,11 @@ def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> No
         # The card is kept and retried if Home Assistant refuses it (the push is
         # not: an alarm-failed alert sounding an hour late is the wrong signal).
         try:
-            _card(msg, "Switchboard: wake-up not delivered",
-                  f"switchboard_undelivered_wakeup_{ext}")
+            return bool(_card(msg, "Switchboard: wake-up not delivered",
+                              f"switchboard_undelivered_wakeup_{ext}"))
         except Exception as exc:  # noqa: BLE001
             log(f"could not post the undelivered-wake-up card: {exc}")
+    return bool(pushed)
 
 
 def _card(msg: str, title: str, nid: str) -> bool | None:
@@ -335,7 +357,7 @@ def _reconcile_rings(now: float) -> None:
         answered = spoken = dialled = False
         if _delivery is not None:
             try:
-                spoken = _delivery.outcomes_since(ext, "wakeup", "spoken", r["started"])
+                spoken = _delivery.outcomes_since(ext, "wakeup", "spoken", r["since"])
                 # ★ v0.97.0 — ...OR the hangup extension measured the audio.
                 #
                 # `spoken` is written by the delivery AGI from the line AFTER
@@ -357,11 +379,11 @@ def _reconcile_rings(now: float) -> None:
                 # rather than by a detached process. Two instruments, and the
                 # wake-up is delivered if EITHER of them says so.
                 spoken = spoken or _delivery.outcomes_since(
-                    ext, "wakeup", _delivery.AUDIO_DELIVERED, r["started"])
+                    ext, "wakeup", _delivery.AUDIO_DELIVERED, r["since"])
                 answered = spoken or _delivery.outcomes_since(
-                    ext, "wakeup", "answered", r["started"])
+                    ext, "wakeup", "answered", r["since"])
                 dialled = _delivery.outcomes_since(
-                    ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["started"])
+                    ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["since"])
             except Exception as exc:  # noqa: BLE001  (never let telemetry break the alarm)
                 log(f"could not read delivery outcomes for ext {ext}: {exc}")
                 _ringing.pop(ext, None)                 # unknowable -> stop tracking, do not guess
@@ -411,10 +433,10 @@ def _reconcile_rings(now: float) -> None:
         snooze = None
         if _delivery is not None:
             try:
-                snooze = _delivery.room_changed_wakeup(ext, r["started"],
+                snooze = _delivery.room_changed_wakeup(ext, r["since"],
                                                        skip=_next_day_set)
                 if snooze is None and not r.get("next_day_noted"):
-                    later = _delivery.room_changed_wakeup(ext, r["started"])
+                    later = _delivery.room_changed_wakeup(ext, r["since"])
                     if later is not None:
                         r["next_day_noted"] = True
                         log(f"wake-up for ext {ext} ({r['hhmm']}): the room's own "
@@ -472,7 +494,7 @@ def _reconcile_rings(now: float) -> None:
             if dialled:
                 try:
                     took = _delivery.last_outcome_at(
-                        ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["started"])
+                        ext, "wakeup", _delivery.WAKEUP_DIALLED_IN, r["since"])
                 except Exception:  # noqa: BLE001
                     took = None
                 if took is not None and took > held_from:
@@ -498,7 +520,7 @@ def _reconcile_rings(now: float) -> None:
             # ★ THE RE-RING GETS THE SAME GATE THE FIRST RING GETS.
             #
             # The initial fire defers unless the room reads "Not in use"
-            # (see tick()), precisely because an Async Originate reports
+            # (see _place_calls()), precisely because an Async Originate reports
             # "queued" the instant AMI accepts it and says nothing about
             # whether a channel was ever created. This path had no such check:
             # it re-ran the identical unguarded originate ninety seconds later.
@@ -544,7 +566,7 @@ def _reconcile_rings(now: float) -> None:
                         # rows are older than the second ring's start, which is
                         # all that is read from here on (v0.130.3 review).
                         r["first_ring"] = (answered, dialled)
-                        r["started"] = now
+                        r["started"], r["since"] = time.time(), now
                         r["rang_again"] = True
                         # The second ring's verdict gets a hold of its own, not
                         # whatever the first one's left behind.
@@ -1005,8 +1027,9 @@ def _record_retry_failure(cand: dict, attempt: int, reason: str,
 # before Home Assistant Core. After a power cut (2026-10-04: host down 01:46 to
 # 08:15) the first tick finds the morning's wake-up already missed and reports it
 # while Core is still booting — the one notify went nowhere and the miss stayed
-# invisible. So a notification is kept and retried every tick until notify()
-# reports success, for up to NOTIFY_RETRY_FOR seconds.
+# invisible. So a notification is kept and retried until notify() reports
+# success, for up to NOTIFY_RETRY_FOR seconds: on every tick, or, with several
+# kept, in turn (see _flush_missed_notifications).
 _pending_missed: dict = {}
 NOTIFY_RETRY_FOR = int(os.environ.get("WAKEUP_MISSED_NOTIFY_RETRY_SECONDS", "3600"))
 
@@ -1023,10 +1046,16 @@ def _missed_message(ext: str, hhmm, late: int, not_running: bool) -> str:
 
 
 def _flush_missed_notifications(now: float) -> None:
-    """Post every pending missed-wake-up notification; keep the ones that fail."""
+    """Post the pending missed-wake-up notifications; keep the ones that fail.
+    After the first that Home Assistant does not accept, the rest wait for the
+    next tick (v0.130.8): each could wait out its own time limit against the
+    same Home Assistant, and hold back the next tick's rings. That one goes to
+    the end of the queue, so the next tick starts with the one after it and
+    none is given up on without a post of its own."""
     if ha_client is None:
         _pending_missed.clear()
         return
+    refused = False
     for ext, item in list(_pending_missed.items()):
         if now - item["since"] > NOTIFY_RETRY_FOR:
             # notify() returns None for a post sent and not answered (v0.130.5):
@@ -1035,6 +1064,8 @@ def _flush_missed_notifications(now: float) -> None:
             log(f"missed-wake-up notification for ext {ext} still not {word} "
                 f"after {NOTIFY_RETRY_FOR}s; giving up (the ledger has the record)")
             del _pending_missed[ext]
+            continue
+        if refused:
             continue
         ok = False
         try:
@@ -1049,10 +1080,44 @@ def _flush_missed_notifications(now: float) -> None:
         if ok:
             del _pending_missed[ext]
             log(f"missed-wake-up notification posted for ext {ext}")
+        else:
+            refused = True
+            _pending_missed[ext] = _pending_missed.pop(ext)
 
 
 def tick() -> None:
+    """One pass: place the calls that are due, then post to Home Assistant.
+
+    ★ EVERY CALL IS PLACED BEFORE ANYTHING IS POSTED (v0.130.8). Through v0.130.7
+    the cards kept from earlier ticks, the missed-wake-up notifications and
+    another room's undelivered-wake-up push all went out before the wake-ups due
+    on that tick were rung. A Home Assistant that takes a request and does not
+    answer can hold each post for ha_client.TIMEOUT, so with k of them a wake-up
+    rang up to k times that late. `started` was the tick's start, so the wait
+    also came off RETRY_AFTER, and a verdict could fall due while the phone was
+    still ringing. The posts still go out when placing the calls raised.
+
+    The cards kept from earlier ticks wait for the next one when an alert of
+    this tick was not accepted: its own card is kept now, and would be posted
+    twice in one tick."""
+    global _held_alerts
     now = time.time()
+    _held_alerts = []
+    try:
+        _place_calls(now)
+    finally:
+        held, _held_alerts = _held_alerts, None
+        accepted = [_alert(ext, msg) for ext, msg in held]
+        _flush_missed_notifications(now)
+        if all(accepted):
+            _flush_cards()
+
+
+def _place_calls(now: float) -> None:
+    """The part of a tick that rings phones: judge the open rings, ringing again
+    where needed, then ring what is due. Posts nothing to Home Assistant: an
+    alert it raises is left in _held_alerts and a missed wake-up in
+    _pending_missed, for tick() to send."""
     _reconcile_rings(now)
     fired, missed = store.due(now)
     for ext, entry in missed:
@@ -1075,8 +1140,6 @@ def tick() -> None:
         if ha_client is not None:
             _pending_missed[ext] = {"since": now,
                                     "message": _missed_message(ext, hhmm, late, not_running)}
-    _flush_missed_notifications(now)
-    _flush_cards()
     if not fired:
         return
 
@@ -1091,6 +1154,11 @@ def tick() -> None:
         log(f"endpoint states unavailable ({exc}); deferring this tick")
     for ext, entry in fired:
         state = states.get(ext, "")
+        if _ringing.get(ext, {}).get("since") == now:
+            # _reconcile_rings rang this room again a moment ago, for an earlier
+            # wake-up: its phone can still read "Not in use", and a second call
+            # would go to a phone already being rung (v0.130.8).
+            state = "rung again on this pass"
         if state.strip().lower() != "not in use":
             log(f"wake-up for ext {ext} ({entry.get('hhmm')}) deferred — room '{state or 'unknown'}'")
             # A deferral is a wake-up that did NOT happen at its appointed time.
@@ -1113,6 +1181,7 @@ def tick() -> None:
             log(f"originate wake-up for ext {ext} failed: {exc}")
             _record(ext, "originate-error", hhmm=entry.get("hhmm"),
                     detail=str(exc)[:120])
+        placed = time.time()
         log(f"wake-up for ext {ext} ({entry.get('hhmm')}): ring queued={ok}")
         # Record the ATTEMPT, not just the log line. The QoS ledger is written
         # from the dialplan's hangup extension, so it can only ever describe a
@@ -1131,8 +1200,8 @@ def tick() -> None:
             # below (so the next 20 s tick cannot re-fire it into a ring storm);
             # this is what remembers that the ring is unresolved.
             _ringing[ext] = {"target_epoch": entry.get("target_epoch"),
-                             "hhmm": entry.get("hhmm"), "started": now,
-                             "retried": False}
+                             "hhmm": entry.get("hhmm"), "started": placed,
+                             "since": now, "retried": False}
         elif not errored:
             _record(ext, "originate-refused", hhmm=entry.get("hhmm"))
             # ★ The phone never rang at all, and until v0.100.0 this was the

@@ -104,7 +104,7 @@ def _rows(delivery):
 
 def _ring(sched, retried=False):
     sched._ringing["19"] = {"target_epoch": T0, "hhmm": "06:15",
-                            "started": T0, "retried": retried}
+                            "started": T0, "since": T0, "retried": retried}
 
 
 # --------------------------------------------------------------------------- #
@@ -284,9 +284,10 @@ def test_every_undelivered_record_goes_through_the_escalation():
     """★ THE CLASS, not the four instances.
 
     The defect was a caller writing an `undelivered` row and returning. There is
-    now exactly one place that writes that outcome, and it notifies before it
-    returns — so a future path cannot record a missed alarm silently without
-    deleting this test first.
+    now exactly one place that writes that outcome, and it hands the alert to
+    _alert() — at once, or, inside a tick, when the tick has placed its calls —
+    so a future path cannot record a missed alarm silently without deleting this
+    test first.
     """
     src = SCHED_SRC.read_text()
     code = re.sub(r'"""(?:.|\n)*?"""', "",
@@ -294,13 +295,18 @@ def test_every_undelivered_record_goes_through_the_escalation():
     writes = re.findall(r'_record\(\s*ext\s*,\s*"undelivered"', code)
     assert len(writes) == 1, (
         f"{len(writes)} places write an `undelivered` record; it must be written "
-        f"only by _escalate(), which notifies before it returns")
-    # _escalate's own body only: _card (the card, kept and retried if Home
-    # Assistant refuses it) is defined right after it, and its fallback line
-    # must not be what satisfies this check.
-    body = code[code.index("def _escalate"):code.index("def _card")]
-    assert '_record(ext, "undelivered"' in body
-    assert "ha_client.push(" in body and "_card(" in body
+        f"only by _escalate(), which hands the alert to _alert()")
+    # Each function's own body only: _alert is defined right after _escalate,
+    # and _card (the card, kept and retried if Home Assistant refuses it) right
+    # after that, and neither must be what satisfies the one before.
+    escalate = code[code.index("def _escalate"):code.index("def _alert")]
+    assert '_record(ext, "undelivered"' in escalate
+    assert "_alert(ext, msg)" in escalate and "_held_alerts.append(" in escalate
+    alert = code[code.index("def _alert"):code.index("def _card")]
+    assert "ha_client.push(" in alert and "_card(" in alert
+    # ...and what a tick holds, it sends.
+    tick = code[code.index("def tick"):code.index("def _place_calls")]
+    assert "_alert(ext, msg) for ext, msg in held" in tick
 
 
 def test_the_escalation_falls_back_to_a_card_when_the_push_fails(tmp_path):

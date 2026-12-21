@@ -316,7 +316,7 @@ def _reconcile_with(tmp_path, outcome):
     sched.log = lambda m: pushed.append(m)
     sched._ringing.clear()
     sched._ringing["19"] = {"target_epoch": started, "hhmm": "06:12",
-                            "started": started, "retried": False}
+                            "started": started, "since": started, "retried": False}
     sched._reconcile_rings(now)
     recs = [json.loads(l) for l in Path(mod.OUTCOME_PATH).read_text().splitlines()
             if l.strip()]

@@ -3,6 +3,22 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.123.0
+
+**A spoken reply no longer stays behind in the add-on after a hang-up.**
+
+- Every reply a voice feature speaks on a call (the directory, home
+  automation, dial-a-status, the phone-to-speaker announce, the wake-up
+  readout and the voice assistant) is rendered to a WAV in the add-on's
+  `/tmp` and deleted once it has played. A call that hung up while a reply
+  was being rendered or played skipped that deletion, and the WAV stayed until
+  the add-on next restarted: about 16 KB per second of speech, and a reply
+  can repeat what the caller said: the announce line's read-back always does,
+  and an assistant reply can. The web UI's once-a-minute housekeeping now
+  removes such a file 10 to 11 minutes after it was written.
+  It takes only regular files with the names the voice scripts give them,
+  never a link or a directory, and leaves every other file in `/tmp` alone.
+
 ## 0.122.0
 
 **Spoken replies on a call are shaped for the phone band too.**

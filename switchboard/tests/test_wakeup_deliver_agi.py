@@ -32,19 +32,21 @@ def check(name: str, cond: bool) -> None:
 
 
 def _load(mode_argv, *, scene="scene.wakeup_master_bedroom", weather=True,
-          scene_result=True, logs=None):
+          scene_result=True, logs=None, calendar="", report=""):
     """Load the AGI with its dependencies stubbed and run main() once.
 
     `scene_result` is what the stand-in call_service() returns, the way the real
     one reports whether Home Assistant accepted the call, or an exception for it
-    to raise; `logs`, when given, collects every line the AGI logs.
+    to raise; `logs`, when given, collects every line the AGI logs. `calendar`
+    is the configured entity and `report` what the stand-in calendar_report()
+    returns for it.
 
     Returns (services_called, spoken_lines, delivery_records)."""
     services, spoken, recorded = [], [], []
 
     sp = types.ModuleType("agi_speech")
     sp.read_env = lambda: {"agi_channel": "PJSIP/19-00000001"}
-    sp.load_features = lambda: {"wakeup": {"weather": weather, "calendar": ""}}
+    sp.load_features = lambda: {"wakeup": {"weather": weather, "calendar": calendar}}
     sp.channel_ext = lambda env: "19"
     sp.wakeup_scene_for = lambda wk, ext: scene
     sp.say = lambda text: spoken.append(text) or True
@@ -70,7 +72,7 @@ def _load(mode_argv, *, scene="scene.wakeup_master_bedroom", weather=True,
 
     reports = types.ModuleType("ha_reports")
     reports.weather_line = lambda: "Sunny, high of 100."
-    reports.next_event_line = lambda cal: ""
+    reports.calendar_report = lambda cal: report
 
     saved_mods = {k: sys.modules.get(k)
                   for k in ("agi_speech", "ha_client", "ha_reports", "delivery")}
@@ -109,6 +111,22 @@ def test_speak_mode_speaks_and_does_not_refire_the_scene() -> None:
     check("speak mode: the scene was NOT fired again", services == [])
     check("speak mode: the weather was spoken",
           any("weather" in s.lower() for s in spoken))
+
+
+def test_a_calendar_that_was_not_read_is_never_logged_as_empty() -> None:
+    """Through v0.130.7 a calendar Home Assistant did not answer for came back as
+    an empty list, and the log said "nothing due": a statement about a calendar
+    nobody had read (v0.130.8)."""
+    want = {None: (["calendar calendar.home SKIPPED: its events could not be read "
+                    "from Home Assistant"], []),
+            "": (["calendar calendar.home: no event to read out, skipping"], []),
+            "Your next event is Dentist.": ([], ["Your next event is Dentist."])}
+    for report, (lines, said) in want.items():
+        logs = []
+        _, spoken, _ = _load(["speak"], weather=False, logs=logs,
+                             calendar="calendar.home", report=report)
+        check(f"calendar {report!r}: the log ({logs})", logs == lines)
+        check(f"calendar {report!r}: what is spoken", spoken == said)
 
 
 def test_no_argument_keeps_the_original_both_behaviour() -> None:

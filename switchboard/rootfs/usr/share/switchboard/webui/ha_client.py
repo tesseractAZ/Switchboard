@@ -47,8 +47,8 @@ TIMEOUT = float(os.environ.get("HA_TIMEOUT", "5") or "5")
 # off, and the 5 s limit reported a scene that ran as one that never fired.
 # Only the services that wait on a device get it (DEVICE_DOMAINS); reads,
 # notifications and pushed states keep TIMEOUT. The wake-up scheduler posts its
-# cards before it rings due wake-ups, so a longer limit there delays alarms
-# while Home Assistant is hung.
+# cards between one pass of ringing due wake-ups and the next, so a longer limit
+# there delays the next pass while Home Assistant is hung.
 SERVICE_TIMEOUT = float(os.environ.get("HA_SERVICE_TIMEOUT", "15") or "15")
 # climate and tts are here because call_service() allows them; no feature calls them yet.
 DEVICE_DOMAINS = frozenset({"climate", "conversation", "light", "media_player", "scene", "tts"})
@@ -602,18 +602,26 @@ def ha_location():
         return None, None, None
 
 
-def get_calendar_events(entity_id: str, start_iso: str, end_iso: str) -> list:
-    """Events in [start,end) for a calendar.* entity, or [] on any error. Used by
-    smart wake-up to read the next event; graceful when no calendar is configured."""
+def get_calendar_events(entity_id: str, start_iso: str, end_iso: str) -> list | None:
+    """Events in [start,end) for a calendar.* entity: [] when it has none, None
+    when they could not be read, for whatever reason (v0.130.8: it was [] too,
+    and a wake-up call logged a calendar it never read as "nothing due").
+    Never raises. Used by the wake-up call to read the next event."""
     if not is_entity_id(entity_id):
-        return []
+        _log("a calendar was not read: its name is not an entity id")
+        return None
     from urllib.parse import quote
     path = f"/calendars/{entity_id}?start={quote(start_iso)}&end={quote(end_iso)}"
     status, text = _request("GET", path)
-    if status != 200 or not text:
-        return []
+    if status != 200:
+        if status is not None:      # None: no answer to describe
+            _log(f"calendar read failed (status={status})")
+        return None
     try:
         d = json.loads(text)
-        return d if isinstance(d, list) else []
     except (ValueError, TypeError):
-        return []
+        d = None
+    if not isinstance(d, list):
+        _log("calendar read failed: the reply is not a list of events")
+        return None
+    return d

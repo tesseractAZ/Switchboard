@@ -249,7 +249,7 @@ def main() -> None:
             if not w:
                 sp.log("wakeup-deliver",
                        "weather SKIPPED: no forecast (HA location unreadable or "
-                       "the NWS fetch failed/timed out) — greeting + time only")
+                       "the NWS fetch failed/timed out)")
             elif not sp.say("Today's weather. " + w):
                 sp.log("wakeup-deliver",
                        f"weather SKIPPED: TTS/playback failed for {w!r}")
@@ -262,8 +262,12 @@ def main() -> None:
     if cal and ha_reports:
         try:
             c = ha_reports.calendar_report(cal)
-            if not c:
-                sp.log("wakeup-deliver", f"calendar {cal}: nothing due, skipping")
+            if c is None:
+                sp.log("wakeup-deliver",
+                       f"calendar {cal} SKIPPED: its events could not be read from "
+                       f"Home Assistant")
+            elif not c:
+                sp.log("wakeup-deliver", f"calendar {cal}: no event to read out, skipping")
             elif not sp.say(c):
                 sp.log("wakeup-deliver", f"calendar SKIPPED: TTS/playback failed for {c!r}")
         except Exception as exc:  # noqa: BLE001
