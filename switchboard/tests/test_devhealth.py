@@ -2449,14 +2449,15 @@ _GW_OK = "Switchboard: gxw gateway OK"
 
 
 def _gw_sampled(ports_in, period=300, offset=0.0, stale=None, stamped=True,
-                cordless_in=None):
+                cordless_in=None, pending=None):
     """rtpmon's rollup as Home Assistant holds it, gateway ports included:
     sample k is measured `offset + period * k` seconds after this process
     started and stays until the next. Before sample 0 the previous instance's
     last rollup is still there, measured before the start (so it reads
     unknown). `ports_in(k)`: the gateway ports down in sample k, True for all
-    eight. `cordless_in(k)`: ext 19 unregistered in sample k. `stale(cycle)`:
-    no usable rollup on that read. `stamped=False`: no `measured_at`, as an
+    eight. `cordless_in(k)`: ext 19 unregistered in sample k. `pending(k)`: the
+    ports Asterisk has not checked yet in sample k. `stale(cycle)`: no usable
+    rollup on that read. `stamped=False`: no `measured_at`, as an
     older rtpmon published it."""
     def at(cycle, clk):
         k = int((clk.time() - clk.start_wall - offset) // period)
@@ -2468,6 +2469,8 @@ def _gw_sampled(ports_in, period=300, offset=0.0, stale=None, stamped=True,
                  "unreachable_exts": down + ["20"], "offline_exts": down + ["20"],
                  "never_registered_exts": ["20"], "expected": 9,
                  "other_rtt_ms": None if off else {"19": 9.1}}
+        if pending:
+            attrs["pending_exts"] = list(pending(k) or []) if k >= 0 else []
         if stamped:
             when = clk.start_wall + offset + period * k
             attrs["measured_at"] = _iso(when - (5000 if stale and stale(cycle) else 0))
@@ -2821,7 +2824,8 @@ def _lives(*runs, state=None, gap=60.0):
 def _run(ports_in, cycles, **kw):
     """A run for _lives over rtpmon's 300 s rollup (_gw_sampled), cordless_ext
     19 with nothing to probe unless `env`/`probe` say otherwise."""
-    rollup_kw = {k: kw.pop(k) for k in ("offset", "stale", "stamped", "cordless_in", "period")
+    rollup_kw = {k: kw.pop(k) for k in ("offset", "stale", "stamped", "cordless_in", "period",
+                                               "pending")
                  if k in kw}
     env = {"CORDLESS_EXT": "19", **kw.pop("env", {})}
     return dict(rollup=_gw_sampled(ports_in, **rollup_kw), cycles=cycles, env=env, **kw)
@@ -2864,14 +2868,16 @@ def test_a_restored_gateway_alert_is_closed_by_its_recovery_after_the_grace() ->
 def test_run_dates_a_saved_alert_by_the_wall_clock() -> None:
     """The 7-day bound, through run(): the add-on starts 8 days after the
     previous process's last read. The monotonic clock counts from the host's
-    boot, so dated by it every latch would read as new. Over 7 days old the
-    alert is not restored: a gateway already back posts nothing, one still
-    down is raised again on the second sample read after the grace (600 s).
-    6 days old, it is restored and its recovery closes the card (360 s)."""
+    boot, so dated by it every latch would read as new. 6 days old, the alert
+    is restored as already out: its recovery closes the card (360 s), and a
+    gateway still down raises no second one. 8 days old, its recovery closes
+    the card too (v0.130.10), but one still down is raised again on the second
+    sample read after the grace (600 s)."""
     day = 86400
-    for gap, life_2, want in ((8 * day, _run(lambda k: False, cycles=6), []),
+    for gap, life_2, want in ((8 * day, _run(lambda k: False, cycles=6), [(3, _GW_OK)]),
                               (8 * day, _run(lambda k: True, cycles=6), [(5, _GW_CRIT)]),
-                              (6 * day, _run(lambda k: False, cycles=6), [(3, _GW_OK)])):
+                              (6 * day, _run(lambda k: False, cycles=6), [(3, _GW_OK)]),
+                              (6 * day, _run(lambda k: True, cycles=6), [])):
         (r1, r2), _s = _lives(_run(lambda k: k >= 2, cycles=9), life_2, gap=gap)
         check(f"aged {gap // day} d: precondition — run 1 leaves one CRITICAL out",
               _gw_of(r1) == [(8, _GW_CRIT)])
@@ -3388,12 +3394,12 @@ def test_the_latch_round_trips_an_unconfirmed_alert() -> None:
     check("round trip: unconfirmed must be exactly true",
           not dh._latch_trusted({**rec, "unconfirmed": 1}, now))
     st: dict = {}
-    dh.restore_latch(st, rec)
+    dh.restore_latch(st, rec, now)
     check(f"round trip: restored, out, marked ({st})",
           st.get("alerted") == "critical" and st.get("restored_unconfirmed") is True
           and st.get("announced") is False and st.get("unconfirmed") is True)
     st = {}
-    dh.restore_latch(st, {**rec, "announced": True})
+    dh.restore_latch(st, {**rec, "announced": True}, now)
     check("round trip: a shown latch is restored unmarked",
           "restored_unconfirmed" not in st and st.get("announced") is True)
 
@@ -3559,7 +3565,7 @@ def test_the_alert_latches_round_trip_and_degrade_safely() -> None:
                            "announced": True})
           == {"alerted": None, "reasons": [], "at": None, "announced": False, "call_end": None})
     restored = {}
-    dh.restore_latch(restored, cl)
+    dh.restore_latch(restored, cl, now)
     check(f"restore: alerted, level, reasons and the call; counting starts over ({restored})",
           restored.get("alerted") == restored.get("level") == "degraded"
           and restored.get("cycles", 0) == 0 and restored.get("reasons") == cl["reasons"]
@@ -3838,8 +3844,8 @@ def test_a_saved_alert_dated_after_the_start_is_not_restored() -> None:
 
 
 def test_a_saved_latch_needs_finite_times() -> None:
-    """The load's own checks: a date that is not a finite number in the last
-    7 days, or a poor call's end that is not a finite number, is not trusted,
+    """The load's own checks: a date that is not a finite number up to now, or
+    a poor call's end that is not a finite number, is not trusted,
     and the check never raises. Each record is otherwise trusted, so only the
     time named can reject it, and the gateway beside it is still restored."""
     import io
@@ -3892,7 +3898,10 @@ def test_a_saved_alert_that_is_ignored_is_cleared_from_the_file() -> None:
     import io
     cleared = {"cordless": dh.latch_record({}), "gateway": dh.latch_record({})}
     files = {"not shown": json.dumps({"gateway": _gw_latch(announced=False)}),
-             "over 7 days old": json.dumps({"gateway": _gw_latch(at=_START - 8 * 86400)}),
+             "over 7 days old, its boot not saved":
+                 json.dumps({"gateway": _gw_latch(at=_START - 8 * 86400, boot=None)}),
+             "over 7 days old, raised before a host reboot":
+                 json.dumps({"gateway": _gw_latch(at=_START - 8 * 86400, boot=_BOOT_B)}),
              "raised before a host reboot": json.dumps({"gateway": _gw_latch(boot=_BOOT_B)}),
              "dated after the start": json.dumps({"gateway": _gw_latch(at=_START + 3600)}),
              "dated by infinity": _with(json.dumps({"gateway": _gw_latch(at="@")}), "1e400"),
@@ -3924,6 +3933,471 @@ def test_a_saved_alert_that_is_ignored_is_cleared_from_the_file() -> None:
                   f"({held[:80]!r})", json.loads(held) == want)
         check(f"{why}: the first start says why, once ({logs[0]!r})", logs[0].count("\n") == 1)
         check(f"{why}: the next start says nothing ({logs[1]!r})", logs[1] == "")
+
+
+_AGED_AT = _START - 8 * 86400
+_NOTE = " The latest alert is not recorded as shown, so it may not have been."
+
+
+def _of_device(life, device):
+    label = "gxw gateway" if device == "gateway" else "cordless"
+    return [(c, t, m) for c, t, m in life[1] if label in t]
+
+
+def test_a_device_alert_of_over_a_week_is_closed_after_the_restart_that_ended_it() -> None:
+    """v0.130.10. An alert out for 8 days (a wrong cordless_password, a gateway
+    off), ended by the restart that corrected it. The saved latch was ignored
+    for its age, and the card stayed up for good. Raised on this very host
+    boot, it is restored: the recovery closes it, with the note only when the
+    alert is not recorded as shown, and the next start posts nothing. The
+    start says which it is."""
+    probed = {"env": {"CORDLESS_IP": "192.0.2.1"}, "probe": lambda *a, **k: dict(_HEALTHY_SNAP)}
+    cases = (("gateway", _gw_latch(at=_AGED_AT), {}, (3, _GW_OK)),
+             ("cordless", _gw_latch(at=_AGED_AT, reasons=[dh.UNREGISTERED_REASON]), {}, (0, _CL_OK)),
+             ("cordless", _gw_latch(at=_AGED_AT, alerted="degraded", reasons=[dh.API_REASON]),
+              probed, (0, _CL_OK)),
+             ("cordless", _gw_latch(at=_AGED_AT, alerted="degraded", call_end=_AGED_AT - 100,
+                                    reasons=[f"{dh.MOS_REASON} (MOS 2.2, 30s ago)"]),
+              probed, (0, _CL_LAPSED)))
+    for device, latch, how, want in cases:
+        for name, rec, note in (("shown", latch, False),
+                                ("not shown", {**latch, "announced": False, "unconfirmed": True},
+                                 True)):
+            why = f"8 days, {device} ({latch['reasons'][0][:20]}), {name}"
+            ((r1, r2), _s), log = _logged(lambda rec=rec, how=how, device=device: _lives(
+                _run(lambda k: False, cycles=6, **how), _run(lambda k: False, cycles=6, **how),
+                state=_planted(json.dumps({device: rec}))))
+            got = _of_device(r1, device)
+            check(f"{why}: closed, once ({got})", [(c, t) for c, t, _m in got] == [want])
+            check(f"{why}: the note only if it was not shown ({got[0][2]!r})",
+                  got[0][2].endswith(_NOTE) is note)
+            check(f"{why}: cleared, and nothing at the next start ({r1[2]}, {r2[1]})",
+                  r1[2][device] == dh.latch_record({}) and r2[1] == [])
+            check(f"{why}: the start says which it is, and ignores nothing ({log!r})",
+                  log.count(f"restored the {device} {latch['alerted']} alert raised before the "
+                            "restart, " + ("not recorded as shown" if note else
+                                           "more than 7 days ago") + ": with device health "
+                            "alerts on") == 1 and "ignoring" not in log)
+
+
+def test_a_device_still_unhealthy_a_week_on_is_raised_again_after_a_restart() -> None:
+    """The other half of the 7 days: an alert that old holds nothing back, shown
+    or not, at its own level or a milder one. It is raised again over its card,
+    once, and dated then, so the restart after it takes it for one already
+    out."""
+    for name, change in (("shown", {}), ("not shown", {"announced": False, "unconfirmed": True})):
+        for what, down, want in (("still down", lambda k: True, _GW_CRIT),
+                                 ("a port still down", lambda k: ["11"], _GW_DEG)):
+            (r1, r2, r3), _s = _lives(
+                _run(down, cycles=9), _run(down, cycles=9), _run(lambda k: False, cycles=6),
+                state=_planted(json.dumps({"gateway": _gw_latch(at=_AGED_AT, **change)})))
+            check(f"8 days on, {name}, {what}: raised again, once ({_gw_of(r1)})",
+                  _gw_of(r1) == [(5, want)])
+            saved = r1[2]["gateway"]
+            check(f"8 days on, {name}, {what}: saved as shown, dated now ({saved})",
+                  saved["announced"] is True and saved["at"] > _START)
+            check(f"8 days on, {name}, {what}: held at the next start, then closed "
+                  f"({_gw_of(r2)}, {_gw_of(r3)})",
+                  _gw_of(r2) == [] and _gw_of(r3) == [(3, _GW_OK)])
+        # Raised again and refused, with nothing to retry it: its earlier card may
+        # still be up, so the recovery after the next restart closes it.
+        (r1, r2), _s = _lives(
+            _run(lambda k: True, cycles=9, notify_ok=False, retry=False),
+            _run(lambda k: False, cycles=6),
+            state=_planted(json.dumps({"gateway": _gw_latch(at=_AGED_AT, **change)})))
+        check(f"8 days on, {name}, refused: may still be up ({r1[2]['gateway']})",
+              r1[2]["gateway"]["announced"] is False
+              and r1[2]["gateway"].get("unconfirmed") is True)
+        check(f"8 days on, {name}, refused: closed, with the note ({r2[1]})",
+              _gw_of(r2) == [(3, _GW_OK)] and r2[1][0][2].endswith(_NOTE))
+
+
+def test_an_aged_device_alert_waits_unwritten_and_its_recovery_is_owed() -> None:
+    """Inside the startup grace nothing is judged, so the latch stays as it was
+    and a second restart restores it again. A recovery refused, or not sent
+    with alerts off, is owed like any other, its 7 days counted from the
+    clear: the next start posts the late close."""
+    rec = _gw_latch(at=_AGED_AT)
+    (r1, r2), _s = _lives(_run(lambda k: False, cycles=2), _run(lambda k: False, cycles=6),
+                          state=_planted(json.dumps({"gateway": rec,
+                                                     "cordless": dh.latch_record({})})))
+    check(f"8 days, stopped in the grace: the latch as it was ({r1[2]})",
+          r1[1] == [] and r1[2]["gateway"] == rec)
+    check(f"8 days, stopped in the grace: closed after the next start ({_gw_of(r2)})",
+          _gw_of(r2) == [(3, _GW_OK)])
+    for name, change, note in (("shown", {}, False),
+                               ("not shown", {"announced": False, "unconfirmed": True}, True)):
+        for why, how in (("refused", {"notify_ok": False, "retry": False}),
+                         ("not sent", {"env": {"DEVICE_HEALTH_ALERTS": "false"}})):
+            (r1, r2, r3), _s = _lives(
+                _run(lambda k: False, cycles=6, **how), _run(lambda k: False, cycles=6),
+                _run(lambda k: False, cycles=6),
+                state=_planted(json.dumps({"gateway": _gw_latch(at=_AGED_AT, **change)})))
+            owed = _owed(r1) or {}
+            check(f"8 days, {name}, recovery {why}: owed, dated by the clear ({owed})",
+                  owed.get("unconfirmed") is note and owed["cleared"] > _START)
+            check(f"8 days, {name}, recovery {why}: the late close, once ({r2[1]}, {r3[1]})",
+                  _gw_of(r2) == [(0, _GW_CLEARED)] and r3[1] == []
+                  and r2[1][0][2].endswith(_NOTE) is note)
+
+
+def _probe_seq(*snaps):
+    """A probe that reads `snaps` in turn, then the last one."""
+    left = list(snaps)
+    return lambda *a, **k: dict(left.pop(0) if len(left) > 1 else left[0])
+
+
+_REFUSED = {"reachable": True, "api_ok": False, "api_error": "refused", "api_error_detail": None}
+_GONE = {"reachable": False, "api_ok": False}
+
+
+def test_a_restored_registration_alert_does_not_silence_a_cordless_that_cannot_be_judged() -> None:
+    """v0.130.10 review. An alert that rests on the registration is held while
+    that is unknown, and nothing else was judged then. Restored where it
+    stays unknown (link health off, no cordless_ext), one held every later
+    alert of the cordless back at each start. One restored to hold nothing
+    back is held against an 'ok' alone: two unhealthy readings in a row raise
+    the cordless again, and a healthy probe closes nothing."""
+    low = {**_HEALTHY_SNAP, "battery_pct": 5, "charging": False}
+    cases = (("8 days old, shown", {"at": _AGED_AT}),
+             ("8 days old, not shown", {"at": _AGED_AT, "announced": False, "unconfirmed": True}),
+             ("10 minutes old, not shown", {"announced": False, "unconfirmed": True}))
+    blind = (("link health off", {"stale": lambda c: True}, "19"), ("no cordless_ext", {}, ""))
+    for name, change in cases:
+        rec = _gw_latch(reasons=[dh.UNREGISTERED_REASON], **change)
+
+        def life(*snaps, cycles=5, **how):
+            env = {"CORDLESS_IP": "192.0.2.1", "CORDLESS_EXT": how.pop("ext")}
+            (r1,), _s = _lives(_run(lambda k: False, cycles=cycles, env=env,
+                                    probe=_probe_seq(*snaps), **how),
+                               state=_planted(json.dumps({"cordless": rec})))  # noqa: B023
+            return r1
+        for why, how, ext in blind:
+            for what, snap in (("unreachable", _GONE), ("battery 5%", low)):
+                r1 = life(snap, ext=ext, **how)
+                check(f"{name}, {why}, {what}: raised on the second reading ({_cl_of(r1)})",
+                      _cl_of(r1) == [(1, _CL_CRIT)] and r1[2]["cordless"]["at"] >= _START
+                      and r1[2]["cordless"]["reasons"] != [dh.UNREGISTERED_REASON])
+            r1 = life(_HEALTHY_SNAP, ext=ext, **how)
+            check(f"{name}, {why}, healthy on the LAN: neither closed nor raised, the latch as "
+                  f"it was ({_cl_of(r1)})", _cl_of(r1) == [] and r1[2]["cordless"] == rec)
+            r1 = life(_GONE, _HEALTHY_SNAP, _GONE, _HEALTHY_SNAP, _GONE, _HEALTHY_SNAP, cycles=6,
+                      ext=ext, **how)
+            check(f"{name}, {why}, one failed probe at a time: nothing ({_cl_of(r1)})",
+                  _cl_of(r1) == [])
+            r1 = life(low, _NO_BATTERY, low, ext=ext, **how)
+            check(f"{name}, {why}, the battery unread between two low readings: raised "
+                  f"({_cl_of(r1)})", _cl_of(r1) == [(2, _CL_CRIT)])
+            weak = {**_HEALTHY_SNAP, "battery_pct": 25, "charging": False}
+            r1 = life(_GONE, weak, _NO_BATTERY, weak, cycles=4, ext=ext, **how)
+            check(f"{name}, {why}, unreachable first, then the same with a weaker battery: the "
+                  f"count rests on the latest reading ({_cl_of(r1)})", _cl_of(r1) == [(3, _CL_DEG)])
+        r1 = life(_HEALTHY_SNAP, ext="19", cycles=3)
+        check(f"{name}, registered: closed ({_cl_of(r1)})", _cl_of(r1) == [(0, _CL_OK)])
+
+
+# An alert restored after a restart, by whether its card was shown and its age:
+# the three that hold nothing back, and the one that does.
+_HOLDS_NOTHING = (("8 days old, shown", {"at": _AGED_AT}),
+                  ("8 days old, not shown", {"at": _AGED_AT, "announced": False,
+                                             "unconfirmed": True}),
+                  ("10 minutes old, not shown", {"announced": False, "unconfirmed": True}))
+_HOLDS = ("10 minutes old, shown", {})
+_ON_LAN = {"CORDLESS_IP": "192.0.2.1", "CORDLESS_EXT": "19"}
+_WEAK = {**_HEALTHY_SNAP, "battery_pct": 25, "charging": False}
+_DYING = {**_HEALTHY_SNAP, "battery_pct": 5, "charging": False}
+
+
+def _cl_life(reasons, change, *snaps, cycles, alerted="critical", env=_ON_LAN, **how):
+    """One life from a saved cordless latch, the handset read as `snaps`: the
+    cards, the sensor's (state, reasons) by cycle, and the life."""
+    rec = _gw_latch(alerted=alerted, reasons=reasons, **change)
+    (r1,), _s = _lives(_run(how.pop("ports", lambda k: False), cycles=cycles, env=env,
+                            probe=_probe_seq(*snaps), **how),
+                       state=_planted(json.dumps({"cordless": rec})))
+    return (_cl_of(r1), [(st, a["reasons"]) for e, st, a in r1[0]
+                         if e == "sensor.switchboard_cordless_health"], r1)
+
+
+def test_a_registration_alert_held_through_a_blind_read_keeps_its_level_on_the_sensor() -> None:
+    """Inside the startup grace a cycle with nothing to probe shows what the
+    alert restored after a restart rests on, so one blind read of a weak
+    battery must not turn the "not registered" critical into a degraded one.
+    The battery stays on beside it until it is read again."""
+    unreg = ("critical", [dh.UNREGISTERED_REASON])
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        cards, sensor, _r = _cl_life(
+            [dh.UNREGISTERED_REASON], change, _WEAK, cycles=7, cordless_in=lambda k: True,
+            stale=lambda c: c == 0, env={"CORDLESS_EXT": "19"},
+            contact_at=lambda c, _clk: "192.0.2.1" if c == 0 else None)
+        check(f"{name}: precondition, the blind read showed the battery alone ({sensor})",
+              sensor[0][0] == "degraded" and len(sensor[0][1]) == 1
+              and sensor[0][1][0].startswith(dh.BATTERY_REASON))
+        check(f"{name}: then the alert's own level and reason, the battery beside it ({sensor})",
+              sensor[1:] == [("critical", unreg[1] + sensor[0][1])] * 4 + [unreg] * 2)
+        check(f"{name}: the cards ({cards})",
+              cards == ([] if (name, change) == _HOLDS else [(5, _CL_CRIT)]))
+
+
+def test_a_cordless_still_unregistered_a_week_on_is_raised_again() -> None:
+    """On the second sample read after the grace, as for one unregistered at the
+    start with no alert saved."""
+    for name, change in _HOLDS_NOTHING:
+        cards, sensor, r1 = _cl_life([dh.UNREGISTERED_REASON], change, _HEALTHY_SNAP, cycles=9,
+                                     cordless_in=lambda k: True, env={"CORDLESS_EXT": "19"})
+        check(f"{name}: saved with its reason once ({r1[2]['cordless']})",
+              r1[2]["cordless"]["reasons"] == [dh.UNREGISTERED_REASON])
+        check(f"{name}: raised once, on its own gate ({cards})", cards == [(5, _CL_CRIT)])
+        check(f"{name}: the sensor says so throughout ({sensor})",
+              sensor == [("critical", [dh.UNREGISTERED_REASON])] * 9)
+
+
+def test_a_registration_alert_is_not_closed_by_a_blind_read_after_another_problem() -> None:
+    """v0.130.10 review. Inside the startup grace an unregistered sample is no
+    reason of its own. A login refused (or a poor call) read beside it replaced
+    the registration on the restored alert, and the next cycle, its rollup
+    missing and the login working, posted "Cordless recovered" (or "alert
+    lapsed") with the cordless unregistered all along."""
+    call = {**_HEALTHY_SNAP, "last_mos": 2.2, "last_mos_age_s": 800,
+            "last_mos_end_ts": _START - 800, "last_mos_ledger_tx": "impaired"}
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        want = [] if (name, change) == _HOLDS else [(5, _CL_CRIT)]
+        for why, first in (("a refused login", _REFUSED), ("a poor call", call),
+                           ("a weak battery", _WEAK)):
+            cards, _sn, r1 = _cl_life([dh.UNREGISTERED_REASON], change, first, _HEALTHY_SNAP,
+                                      cycles=8, cordless_in=lambda k: True,
+                                      stale=lambda c: c == 1)
+            check(f"{name}, {why} first: not closed ({cards})", cards == want)
+            check(f"{name}, {why} first: the latch still rests on the registration",
+                  dh.UNREGISTERED_REASON in r1[2]["cordless"]["reasons"])
+        # A sample that shows it registered is what closes it.
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _REFUSED, _HEALTHY_SNAP,
+                                  cycles=6, cordless_in=lambda k: k == 0,
+                                  stale=lambda c: c == 1)
+        check(f"{name}: closed by the first sample that shows it registered ({cards})",
+              cards == [(3, _CL_OK)])
+
+
+def test_a_reading_missed_while_a_restored_alert_is_held_is_not_a_good_one() -> None:
+    """v0.130.10 review. With the registration unknown, a dying battery was read
+    but kept only for the count. The next cycle, registered and the battery not
+    read, closed the alert as recovered and started the count over."""
+    for name, change in _HOLDS_NOTHING:
+        blind0 = {"stale": lambda c: c == 0}
+        cards, sensor, r1 = _cl_life([dh.UNREGISTERED_REASON], change, _DYING, _NO_BATTERY,
+                                     cycles=2, **blind0)
+        battery = r1[2]["cordless"]["reasons"]
+        check(f"{name}, low then unread: nothing closed, the battery on the sensor ({cards}, "
+              f"{sensor})", cards == [] and sensor[1][0] == "critical"
+              and sensor[1][1][0].startswith(dh.BATTERY_REASON) and len(sensor[1][1]) == 1)
+        check(f"{name}, low then unread: registered again, so the latch rests on the battery "
+              f"({battery})", battery == sensor[1][1])
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _DYING, _NO_BATTERY, _DYING,
+                                  cycles=5, **blind0)
+        check(f"{name}, low, unread, low: raised on the third ({cards})", cards == [(2, _CL_CRIT)])
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _DYING, *[_NO_BATTERY] * 8,
+                                  _DYING, _HEALTHY_SNAP, cycles=12, **blind0)
+        check(f"{name}, low, unread for 8 cycles, low: raised, then closed ({cards})",
+              cards == [(9, _CL_CRIT), (10, _CL_OK)])
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _DYING, _NO_BATTERY,
+                                  _HEALTHY_SNAP, cycles=5, **blind0)
+        check(f"{name}, low, unread, then read well: closed by that reading ({cards})",
+              cards == [(2, _CL_OK)])
+        # Nothing here is consecutive: each problem read well in between.
+        both = {**_WEAK, "wifi_signal": 1}
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, both, _NO_BATTERY, _NO_WIFI,
+                                  _WEAK, _HEALTHY_SNAP, cycles=7, stale=lambda c: True)
+        check(f"{name}, battery and Wi-Fi each read well, then one weak battery: nothing "
+              f"({cards})", cards == [])
+
+
+def test_an_alert_keeps_what_was_read_while_its_registration_was_unknown() -> None:
+    """v0.130.10 review, any "not registered" alert, shown or not, restored or
+    not. While it was held on an unknown registration, what the handset read was
+    not recorded on it, so a battery read at 5% and then not read again let the
+    first sample that showed the cordless registered close it as recovered."""
+    unreg = [dh.UNREGISTERED_REASON]
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        for why, first in (("a refused login", _REFUSED), ("unreachable", _GONE),
+                           ("a weak battery", _WEAK)):
+            how = {"cordless_in": lambda k: k == 0, "stale": lambda c: c == 1}
+            cards, sensor, r1 = _cl_life(unreg, change, first, _DYING, _NO_BATTERY, cycles=6, **how)
+            late = [(t, m) for c, t, m in r1[1] if c >= 2 and t == _CL_OK]
+            check(f"{name}, {why}, then 5% blind, then unread: not closed ({cards})", late == [])
+            check(f"{name}, {why}, then 5% blind, then unread: the 5% stays on the sensor "
+                  f"({sensor})", all(st == "critical" and any(
+                      x.startswith(f"{dh.BATTERY_REASON}5%") for x in rs) and not any(
+                      x.startswith(f"{dh.BATTERY_REASON}25%") for x in rs)
+                      for st, rs in sensor[1:]))
+        # The 5% read blind, a login refused with the cordless back, then unread.
+        cards, _sn, _r = _cl_life(unreg, change, _DYING, _REFUSED, _NO_BATTERY, cycles=6,
+                                  stale=lambda c: c == 0)
+        check(f"{name}, 5% blind, refused, unread: not closed ({cards})",
+              _CL_OK not in [t for _c, t in cards])
+        # Read well while still blind, it holds nothing: registered closes it.
+        cards, sensor, _r = _cl_life(unreg, change, _DYING, _HEALTHY_SNAP, _NO_BATTERY, cycles=4,
+                                     stale=lambda c: c <= 1)
+        check(f"{name}, 5% then 80% blind, then unread: closed when registered ({cards}, "
+              f"{sensor})", cards == [(2, _CL_OK)] and sensor[2] == ("ok", []))
+    # In one process: unregistered from sample 2 (critical at 960 s, cycle 8), the
+    # battery at 5% on a blind cycle 9, registered and the battery unread after it.
+    (r1,), _s = _lives(_run(lambda k: False, cycles=14, env=_ON_LAN,
+                            cordless_in=lambda k: k in (2, 3), stale=lambda c: c == 9,
+                            probe=_probe_seq(*[_HEALTHY_SNAP] * 9, _DYING, _NO_BATTERY,
+                                             _NO_BATTERY, _NO_BATTERY, _HEALTHY_SNAP)))
+    check(f"live: closed only once the battery is read well ({_cl_of(r1)})",
+          _cl_of(r1) == [(8, _CL_CRIT), (13, _CL_OK)])
+
+
+def test_the_sensor_keeps_every_reason_a_restored_alert_rests_on() -> None:
+    """v0.130.10 review. With the alert waiting for a battery not read since the
+    restart and the count for a weak Wi-Fi, the sensor showed the count's alone:
+    degraded, for an alert resting on a battery about to die."""
+    dying = f"{dh.BATTERY_REASON}5% and discharging (below 10% — endpoint will drop)"
+    neither = {k: v for k, v in _HEALTHY_SNAP.items()
+               if k not in ("battery_pct", "charging", "wifi_connected", "wifi_signal")}
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        for why, how in (("probed", {}),
+                         ("nothing to probe", {"env": {"CORDLESS_EXT": "19"},
+                                               "cordless_in": lambda k: True,
+                                               "contact_at": lambda c, _clk: "192.0.2.1"
+                                               if c == 0 else None})):
+            cards, sensor, _r = _cl_life([dying], change, {**_NO_BATTERY, "wifi_signal": 1},
+                                         neither, cycles=4, **how)
+            check(f"{name}, {why}: the battery and the Wi-Fi, critical ({sensor})",
+                  all(st == "critical" and rs[0] == dying and len(rs) == 2
+                      and rs[1].startswith(dh.WIFI_WEAK_REASON) for st, rs in sensor[1:]))
+            check(f"{name}, {why}: no card ({cards})", cards == [])
+
+
+def test_an_alert_raised_over_a_restored_one_is_closed_by_its_own_reasons() -> None:
+    """A second refused login raises that over the "not registered" card, and the
+    login that works again closes it, as with no alert saved: the registration
+    raises its own two samples later. The one shown and recent stays."""
+    for name, change in (*_HOLDS_NOTHING, _HOLDS):
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _REFUSED, _REFUSED,
+                                  _HEALTHY_SNAP, cycles=8, cordless_in=lambda k: True,
+                                  stale=lambda c: c == 2)
+        check(f"{name}: ({cards})", cards == (
+            [] if (name, change) == _HOLDS else [(1, _CL_DEG), (2, _CL_OK), (5, _CL_CRIT)]))
+
+
+def test_a_restored_battery_alert_that_holds_nothing_back_counts_like_a_fresh_one() -> None:
+    for name, change in _HOLDS_NOTHING:
+        for what, snaps, want in (
+                ("weak, unread, weak", (_WEAK, _NO_BATTERY, _WEAK), [(2, _CL_DEG)]),
+                ("refused and unread in turn", (_REFUSED, _NO_BATTERY) * 3, []),
+                ("never read", (_NO_BATTERY,), []),
+                ("read well at once", (_HEALTHY_SNAP,), [(0, _CL_OK)])):
+            cards, sensor, _r = _cl_life([f"{dh.BATTERY_REASON}25%"], change, *snaps, cycles=6,
+                                         alerted="degraded")
+            check(f"{name}, {what}: {want} ({cards})", cards == want)
+            if what == "never read":
+                check(f"{name}, never read: the sensor keeps the battery ({sensor})",
+                      sensor == [("degraded", [f"{dh.BATTERY_REASON}25%"])] * 6)
+        # One failed probe at a time, the cordless known to be unregistered.
+        cards, _sn, _r = _cl_life([dh.UNREGISTERED_REASON], change, _GONE, _HEALTHY_SNAP, _GONE,
+                                  _HEALTHY_SNAP, cycles=4, cordless_in=lambda k: True)
+        check(f"{name}, unregistered, one failed probe at a time: nothing ({cards})", cards == [])
+
+
+def test_a_restored_gateway_alert_does_not_put_off_the_next_one() -> None:
+    """v0.130.10 review. A port not checked yet makes a sample blind while a
+    gateway alert is out, which also reset the count toward the next one: an
+    alert restored to hold nothing back put it off by ten minutes, or for as
+    long as every second sample had such a port. An 'ok' is still none."""
+    for name, change in _HOLDS_NOTHING:
+        for level in ("critical", "degraded"):
+            state = json.dumps({"gateway": _gw_latch(alerted=level, **change)})
+            for what, pending in (("in one sample", lambda k: ["13"] if k == 2 else []),
+                                  ("in every second", lambda k: ["13"] if k % 2 == 0 else [])):
+                (r1,), _s = _lives(_run(lambda k: ["11", "12"], cycles=12, pending=pending),
+                                   state=_planted(state))
+                check(f"{name}, {level}, a port unchecked {what}: raised on the second sample "
+                      f"({_gw_of(r1)})", _gw_of(r1) == [(5, _GW_DEG)])
+            # The dead ports themselves unchecked, the others answering: no recovery.
+            (r1,), _s = _lives(_run(lambda k: [] if k <= 2 else ["11", "12"], cycles=12,
+                                    pending=lambda k: ["11", "12"] if k <= 2 else []),
+                               state=_planted(state))
+            check(f"{name}, {level}, the dead ports unchecked: not closed, then raised "
+                  f"({_gw_of(r1)})", _gw_of(r1) == [(10, _GW_DEG)])
+    # One out and shown is held as before: the sample is blind.
+    (r1,), _s = _lives(_run(lambda k: ["11", "12"], cycles=12,
+                            pending=lambda k: ["13"] if k == 2 else []),
+                       state=_planted(json.dumps({"gateway": _gw_latch(alerted="degraded")})))
+    gw = [st for e, st, _a in r1[0] if e == "sensor.switchboard_gateway_health"]
+    check(f"shown: held, and the sample with an unchecked port reads unknown ({gw})",
+          _gw_of(r1) == [] and gw[5:7] == ["unknown", "unknown"] and gw[8] == "degraded")
+
+
+def test_a_cordless_alert_raised_again_rests_on_what_was_read_then() -> None:
+    """v0.130.10 review. A restored alert raised again over another condition
+    kept the reasons it was restored with. A login refused after a week-old
+    poor call was closed as "alert lapsed ... nothing new was measured" by the
+    login that worked again, and one after a low battery stayed up until the
+    battery was read."""
+    ext = {"env": {"CORDLESS_EXT": "19", "CORDLESS_IP": "192.0.2.1"}}
+    mos = f"{dh.MOS_REASON} (MOS 2.2, 30s ago)"
+    for name, change in (("8 days old, shown", {"at": _AGED_AT}),
+                         ("10 minutes old, not shown", {"announced": False, "unconfirmed": True})):
+        for why, reason, back, how in (
+                ("a poor call", mos, _HEALTHY_SNAP, {}),
+                ("a low battery", f"{dh.BATTERY_REASON}25%", _NO_BATTERY, {})):
+            rec = _gw_latch(alerted="degraded", reasons=[reason],
+                            call_end=_AGED_AT - 100 if reason == mos else None, **change)
+            (r1,), _s = _lives(_run(lambda k: False, cycles=6, **ext, **how,
+                                    probe=_probe_seq(_REFUSED, _REFUSED, _REFUSED, back)),
+                               state=_planted(json.dumps({"cordless": rec})))
+            check(f"{name}, {why}, then a login refused: raised, then recovered ({r1[1]})",
+                  _cl_of(r1) == [(1, _CL_DEG), (3, _CL_OK)]
+                  and "it refused the login" in r1[1][0][2]
+                  and r1[1][1][2] == "Cordless recovered — back to normal.")
+        # A poor call raised over it is remembered by its end, so it still lapses.
+        def call(age):
+            return {**_HEALTHY_SNAP, "last_mos": 2.2, "last_mos_age_s": age,
+                    "last_mos_end_ts": _START - 100, "last_mos_ledger_tx": "impaired"}
+        rec = _gw_latch(reasons=[dh.UNREGISTERED_REASON], **change)
+        (r1,), _s = _lives(_run(lambda k: False, cycles=4, **ext, stale=lambda c: True,
+                                probe=_probe_seq(call(100), call(220), call(5000))),
+                           state=_planted(json.dumps({"cordless": rec})))
+        check(f"{name}, then a poor call that ages out: raised, then lapsed ({r1[1]})",
+              _cl_of(r1) == [(1, _CL_DEG), (2, _CL_LAPSED)])
+        # A poor call with no end of its own does not take over the old one's.
+        cards, _sn, r1 = _cl_life([mos], {**change, "call_end": _AGED_AT - 100},
+                                  {**call(100), "last_mos_end_ts": None}, cycles=3,
+                                  alerted="degraded")
+        check(f"{name}, raised again over a poor call with no end: none is saved "
+              f"({cards}, {r1[2]['cordless']})",
+              cards == [(1, _CL_DEG)] and r1[2]["cordless"]["call_end"] is None)
+
+
+def test_an_aged_device_alert_from_another_or_an_unknown_boot_is_ignored() -> None:
+    """A host reboot empties the drawer, and where the boot cannot be told one may
+    have happened in 8 days: nothing to close, one line. Exactly 7 days old, an
+    alert is still taken for one already out."""
+    for name, saved, boot in (("another boot", _BOOT_B, _BOOT_A), ("a boot not saved", None, _BOOT_A),
+                              ("a boot that cannot be read", _BOOT_A, None),
+                              ("neither boot known", None, None)):
+        for down, want in ((False, []), (True, [(5, _GW_CRIT)])):
+            ((r1,), _s), log = _logged(lambda saved=saved, boot=boot, down=down: _lives(
+                _run(lambda k: down, cycles=6, boot=boot),
+                state=_planted(json.dumps({"gateway": _gw_latch(at=_AGED_AT, boot=saved)}))))
+            check(f"8 days, {name}: ignored, one line ({_gw_of(r1)}, {log!r})",
+                  _gw_of(r1) == want and log.count("ignoring the saved gateway alert") == 1
+                  and "restored the" not in log)
+    now = float(_START)
+    check("dated minus infinity, on this boot: ignored", _logged(lambda: dh.load_alert_latches(
+        _planted(json.dumps({"gateway": _gw_latch(at=float("-inf"))})), now, _BOOT_A))[0] == {})
+    for age, held in ((7 * 86400, True), (7 * 86400 + 1, False), (400 * 86400, False)):
+        rec = _gw_latch(at=_START - age)
+        check(f"{age} s old, on this boot: trusted",
+              dh.load_alert_latches(_planted(json.dumps({"gateway": rec})), now, _BOOT_A)
+              == {"gateway": rec})
+        st: dict = {}
+        dh.restore_latch(st, rec, now)
+        check(f"{age} s old: {'held as already out' if held else 'holds nothing back'} ({st})",
+              st.get("restored_unconfirmed", False) is not held and st["announced"] is True
+              and st["card_out"] is True and st["unconfirmed"] is False)
 
 
 def test_the_header_lists_as_bridged_only_what_the_run_script_exports() -> None:

@@ -119,7 +119,8 @@ an outage, so an outage that follows it gets the gateway wording. The
 device-health poller reads such a phone as no reading too: for the down runs it
 times, and for the gateway's level, where an unchecked port counts as up only in
 steady state (past the poller's 360 s startup grace, with no gateway alert out,
-and beside a port that answers). Any other sample with one reads `unknown`,
+and beside a port that answers; an alert restored to hold nothing back does not
+count as out for an unhealthy sample, since 0.130.10). Any other sample with one reads `unknown`,
 usually the poller's first reading after an add-on restart. The published
 `poll_interval_s` stays at the steady interval throughout. The last fast check
 is always followed by a full-length sleep, and a 15 s figure would make every
@@ -201,16 +202,24 @@ Since v0.119.0:
   settled clear samples of the restarted monitor, never by warm-up ones, and
   the first of those comes one interval after its warm-up. A restart between
   the two clear samples therefore delays the recovery by one to two sample
-  intervals plus the warm-up; it neither loses nor repeats it. One more than 7
-  days old is ignored. Not restored: an outage alert raised before a host
-  reboot. Home Assistant keeps notifications in memory, so the reboot cleared
-  the card. An outage still on is raised again, card and push, once the
+  intervals plus the warm-up; it neither loses nor repeats it. An alert more
+  than 7 days old at a restart holds nothing back: an outage still on is raised
+  again, card and push, even if the alert was shown. Since 0.130.10, one whose
+  outage is over is closed like any other, by the same two samples; an alert
+  that was shown gets its recovery card, and a "phones back" push under the
+  rule above. It was ignored before. Correcting an add-on option that kept the
+  phones off (a room's secret, for example) takes a restart, so the start that
+  found them back could be the one that forgot the alert, and its card stayed
+  up. Where the boot id cannot be
+  read, or was not saved, an alert that old is still ignored. Not restored: an
+  outage alert raised before a host reboot. Home Assistant keeps notifications
+  in memory, so the reboot cleared the card. An outage still on is raised again, card and push, once the
   restarted monitor has two settled outage samples (705 s after its start with
   every phone down, at the default cadence: eight warm-up checks 15 s apart,
   then two samples 300 s apart), and one already over posts no recovery. Where
   the boot id cannot be read, at the restart or when the latch was saved (a
   latch saved before v0.119.1 has none), a host reboot cannot be told from an
-  add-on restart, and a shown alert is restored.
+  add-on restart, and a shown alert up to 7 days old is restored.
 - **The recovery card is kept until it lands** (since 0.130.7). While an
   outage card may be in the drawer and no recovery card has been accepted,
   the close is owed. Before, the latch was cleared when the recovery fired,
@@ -265,13 +274,11 @@ shown is not raised a second time after an add-on restart, one not recorded as
 shown is raised again if the line is still down, and either is closed by the
 first check that finds the line registered, if its card may be up. A close owed
 from before the restart is posted as "outside line alert cleared". An alert from
-before a host reboot is not restored. Two rules differ. The recovery of an
-alert not recorded as shown is saved first too, its close owed if its card may
-be up. And an alert more than 7 days old is not ignored: it is raised again if the line is
-still down, even if it was shown, and closed if the line is registered, because
-correcting the trunk's settings takes a restart, which may be the one that
-brings the line back. (Where the boot id cannot be read, or was not saved, it
-is ignored.) An alert raised by 0.130.8 or earlier is in no latch: if the line
+before a host reboot is not restored, and one more than 7 days old is raised
+again if the line is still down and closed if it is registered (both as above,
+where the boot is known). One rule
+differs: the recovery of an alert not recorded as shown is saved first too, its
+close owed if its card may be up. An alert raised by 0.130.8 or earlier is in no latch: if the line
 registers before the updated monitor raises it again, its card stays until it is
 dismissed. With the trunk switched off or set not to register (`registns:
 false`) there is no registration to check, so its latch waits.
@@ -511,9 +518,9 @@ the registration reason clears on the first sample that shows the handset
 registered. No cordless alert, whatever its reason,
 clears while the newest sample shows the handset unregistered: one that answers
 on the LAN again a sample before it re-registers keeps its alert until a sample
-shows it registered. With nothing to probe, such a cycle publishes the level
-and reasons of the last cycle judged unhealthy rather than an `ok` it did not
-measure, beside its own readings: `sip_registered` `false` and `reachable`
+shows it registered. With nothing to probe, such a cycle publishes the reasons
+the alert still rests on, and the level they make, rather than an `ok` it did
+not measure, beside its own readings: `sip_registered` `false` and `reachable`
 `null`.
 `sip_registered` reads `false` from the first unregistered sample, while the
 state can still be `ok`. No usable rollup, a blank `cordless_ext`, or an
@@ -550,7 +557,10 @@ read, and this cycle found nothing else wrong, the sensor keeps that reason and
 its level, an alert out is not cleared, and the count toward one is not
 restarted. Through v0.130.1 such a cycle read `ok`, so a dying battery could be
 answered with "Cordless recovered — back to normal" and alerted again two polls
-later.
+later. Since 0.130.10 that covers a reading taken while a "not registered" alert
+is held on an unknown registration: it was not kept, so the first sample that
+showed the cordless registered could close the alert with the battery not read
+again.
 
 **Why a login failed** (v0.130.2). When the handset answers but the login fails,
 the reason says which: no usable reply to the login (it may be asleep or busy),
@@ -580,7 +590,8 @@ before a host reboot (Home Assistant keeps notifications in memory, so the
 reboot cleared its card), one of which no card can be in the drawer (raised
 while `device_health_alerts` was off, or refused on every post and lost with
 the restart before its retry or given up on by it, with no earlier alert card
-of the device out), or one raised more than 7 days earlier. The restarted
+of the device out), or, where the boot id cannot be read or was not saved, one
+raised more than 7 days earlier. The restarted
 monitor raises such a condition again if it persists, as for a device down at
 the start, and posts no recovery for a card that is not there. Since 0.130.6,
 an alert whose card was not shown, but which may have a card in the drawer, is
@@ -618,9 +629,21 @@ or a milder one that began before the restarted monitor had seen the device
 well was held as already announced. An alert about to be posted, or posted
 again by its retry, is saved as unconfirmed, and a recovery as cleared, its
 close owed if an alert card may be up.
+Since 0.130.10 any other alert more than 7 days old is restored too. It was
+ignored before. Correcting a wrong `cordless_password` or `cordless_ip` takes a
+restart, so the start that found the device well could be the one that forgot
+the alert, and its card stayed up. A recovery now closes it, and it holds
+nothing back: its condition, or a milder one, is raised again even if the alert
+was shown. An alert raised over a restored one of either kind, not recorded as
+shown or more than 7 days old, rests on the reasons read then, not on the
+restored ones. Nor does such a restored alert hold an unhealthy reading back.
+Where the registration stays unknown (link health off, for example), a restored
+"not registered" alert kept every later cordless alert silent; a healthy reading
+still does not clear it there. A restored gateway alert made a sample with an
+unchecked port read `unknown`, which put the new alert off.
 Where the boot id cannot be read, a host reboot cannot be told from an add-on
-restart, and a shown alert is restored. No count is kept, so an alert raised
-after a restart needs its two cycles or two samples afresh. A Home Assistant
+restart, and a shown alert up to 7 days old is restored. No count is kept, so an
+alert raised after a restart needs its two cycles or two samples afresh. A Home Assistant
 restart on its own clears the cards too, and the monitor does not see it: an
 alert already out then is not raised again.
 

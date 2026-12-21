@@ -1220,7 +1220,9 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
     out, so a recovery closes it (and
     st["closing_unconfirmed"] tells _raise to say the alert may not have been
     shown); but the same level does not count as already announced, so an
-    unhealthy device raises it again, as a fresh one would."""
+    unhealthy device raises it again, as a fresh one would. One more than 7
+    days old is restored the same way (v0.130.10, restore_latch), and if it was
+    shown (st["announced"]) its recovery does not say it may not have been."""
     if level == "ok":
         st["cycles"] = 0
         st["level"] = "ok"
@@ -1228,7 +1230,7 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
             # The level this recovery closes, for a close that is owed (_raise).
             st["cleared_level"] = st["alerted"]
             st["alerted"] = None
-            if st.pop("restored_unconfirmed", False):
+            if st.pop("restored_unconfirmed", False) and not st.get("announced"):
                 st["closing_unconfirmed"] = True
             return "recovered" if fresh_evidence else "stale-clear"
         return ""
@@ -1326,7 +1328,11 @@ def reasons_after(st: dict, reasons: list[str], snap: dict | None = None) -> lis
     call left mos_window made clear_is_fresh read the clear as "recovered",
     though no call had been measured again; through v0.130.1 it replaced the
     other two. On any other cycle a battery or Wi-Fi reason stays
-    until it is read again (unread_reasons)."""
+    until it is read again (unread_reasons), and the registration until a
+    sample shows the cordless registered (v0.130.10). Inside the startup grace
+    an unregistered sample is no reason of its own, so a login refused there
+    replaced it on a restored alert, and one blind read later the alert was
+    closed as recovered with the cordless still off."""
     last = st.get("reasons") or []
     if not st.get("alerted"):
         return list(reasons)
@@ -1334,7 +1340,26 @@ def reasons_after(st: dict, reasons: list[str], snap: dict | None = None) -> lis
     if (len(reasons) == 1 and reasons[0].startswith(API_UNREADABLE)
             and last and all(r.startswith(readings) for r in last)):
         return list(last)
-    return unread_reasons(last, snap or {}) + list(reasons)
+    off = [r for r in last if r == UNREGISTERED_REASON and r not in reasons
+           and snap is not None and snap.get("sip_registered") is not True]
+    return off + unread_reasons(last, snap or {}) + list(reasons)
+
+
+def still_unread(st: dict, level: str, snap: dict, probed: bool) -> bool:
+    """Whether this cycle's 'ok' is no reading for the state `st`, whose last
+    unhealthy cycle rests on a battery or Wi-Fi reading that `snap` lacks
+    (unread_reasons). What the cycle did read is then dropped from
+    st["reasons"], and so it is while the registration stays among them; with
+    nothing `probed` that is the registration alone."""
+    if level != "ok" or st.get("level") not in ALERT_LEVELS:
+        return False
+    missing = unread_reasons(st.get("reasons"), snap)
+    left = [r for r in st.get("reasons") or []
+            if (snap.get("sip_registered") is not True if r == UNREGISTERED_REASON
+                else r in missing or not probed)]
+    if missing or UNREGISTERED_REASON in left:
+        st["reasons"] = left
+    return bool(missing)
 
 
 def login_note(snap: dict, st: dict) -> str | None:
@@ -1593,8 +1618,9 @@ def gateway_unread(attrs: dict, gw_exts: list, down: list,
     """The gateway ports not yet checked by Asterisk when they leave the sample
     blind, else []. Such a port counts as up only in steady state, where it is
     a phone that has just registered again, which is a sign of life: `settled`
-    (this poller past its start-up grace, and no gateway alert out) and beside
-    a port that answers. Otherwise the sample cannot tell what the unchecked
+    (this poller past its start-up grace, and no gateway alert out, except one
+    restored to hold nothing back when the sample is unhealthy) and beside a
+    port that answers. Otherwise the sample cannot tell what the unchecked
     ports are: every port down or unchecked; just after a restart, when the
     contacts are the ones saved before it; or with an alert out, which may rest
     on exactly those ports.
@@ -1994,7 +2020,18 @@ def _notify(device: str, event: str, reasons: list[str],
 # card, not shown and unconfirmed; a recovery, cleared, its close owed if an
 # alert card may be up), then what became of it.
 #
-# ★ NOR IS ONE RAISED BEFORE A HOST REBOOT. Home Assistant Core keeps
+# ★ v0.130.10: NOR IS AN ALERT MORE THAN 7 DAYS OLD FORGOTTEN. It was, so that
+# it held no new alert back. Correcting what kept the device unhealthy (a wrong
+# cordless_password or address in the options) takes a restart, so the first
+# start after the 7 days can be the one that finds it healthy: nothing closed
+# the card, and it could stay until it was dismissed or Home Assistant
+# restarted. Raised on this very boot, such an alert is now restored as an
+# unconfirmed one is (restore_latch): a recovery closes it, and a device still
+# unhealthy raises it again, at any level. From another boot, or where either
+# boot id is unknown, it is ignored as before: the drawer may have been emptied
+# since.
+#
+# ★ ONE RAISED BEFORE A HOST REBOOT IS NOT RESTORED. Home Assistant Core keeps
 # persistent notifications in memory, and it restarted with the host, so the
 # card is gone. Restored, the latch took a device still down for an alert
 # already out and no card came for as long as it stayed down; one already
@@ -2010,13 +2047,13 @@ def _notify(device: str, event: str, reasons: list[str],
 # and run()'s start raised OverflowError saving it back as an integer: devhealth
 # died at every start, and s6 restarted it into the same file. A time too large
 # for a float and a file nested too deep to parse stopped it too. So a time is
-# trusted only as a finite number, and a date only between 7 days ago and now
-# (an alert is dated when it is raised, never later); anything else is a latch
-# ignored, and the first cycle writes over it. The save never writes through a
-# name planted in the directory (see save_alert_latches), and the read never
-# reads through one: a link, a FIFO or a file past ALERT_STATE_MAX_BYTES is a
-# file that cannot be read (see read_alert_latches), as at devhealth's other
-# reads from /data/state.
+# trusted only as a finite number, and a date only between 7 days ago (any time
+# ago on this very boot) and now (an alert is dated when it is raised, never
+# later); anything else is a latch ignored, and the first cycle writes over it.
+# The save never writes through a name planted in the directory (see
+# save_alert_latches), and the read never reads through one: a link, a FIFO or
+# a file past ALERT_STATE_MAX_BYTES is a file that cannot be read (see
+# read_alert_latches), as at devhealth's other reads from /data/state.
 ALERT_STATE_MAX_AGE_S = 7 * 86400
 # A close owed past its window is given up on at a start, with a dated line,
 # only when it cleared within this long: within a year, a day and month name
@@ -2089,16 +2126,19 @@ def latch_record(st: dict, boot: str | None = None) -> dict:
     return rec
 
 
-def _latch_trusted(rec: dict, now: float) -> bool:
+def _latch_trusted(rec: dict, now: float, boot: str | None = None) -> bool:
     """Shown, or not shown while a card of it may be in the drawer (v0.130.6:
     restored unconfirmed, see restore_latch and _raise); either way well
-    formed and dated within the bound. Any other is not trusted: no card of
-    it can be in the drawer, and the alert is raised afresh if it is still
-    out."""
+    formed and dated within the bound, or raised on this very host boot
+    `boot`, however long ago (v0.130.10). Any other is not trusted: no card
+    of it is known to be in the drawer, and the alert is raised afresh if it is
+    still out."""
     reasons, at, end = rec.get("reasons"), rec.get("at"), rec.get("call_end")
     shown = rec.get("announced") is True or rec.get("unconfirmed") is True
     return (rec.get("alerted") in ALERT_LEVELS and shown
-            and _finite(at) and 0 <= now - at <= ALERT_STATE_MAX_AGE_S
+            and _finite(at) and 0 <= now - at
+            and (now - at <= ALERT_STATE_MAX_AGE_S
+                 or (boot is not None and rec.get("boot") == boot))
             and isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)
             and (end is None or _finite(end))
             and (rec.get("boot") is None or isinstance(rec.get("boot"), str)))
@@ -2159,11 +2199,12 @@ def load_alert_latches(path: str | None = None, now: float | None = None,
     not shown while a card of it may be in the drawer (see restore_latch),
     raised between ALERT_STATE_MAX_AGE_S ago and `now`, and not on a host
     boot other than `boot` (the current one; None, or none saved: not
-    compared). Never raises. A missing file, or a device with no alert out,
-    is no latch, silently; a corrupt file or an untrusted latch is none
-    either, with one stderr line and no values. A device with no alert out
-    and a close owed (v0.130.7) is {"alerted": None, "owed": owed_trusted},
-    judged the same way; an alert out wins over one."""
+    compared), or longer ago and on that very boot (v0.130.10). Never raises.
+    A missing file, or a device with no alert out, is no latch, silently; a
+    corrupt file or an untrusted latch is none either, with one stderr line
+    and no values. A device with no alert out and a close owed (v0.130.7) is
+    {"alerted": None, "owed": owed_trusted}, judged by the same boots and by
+    the time it cleared; an alert out wins over one."""
     data = read_alert_latches(path)
     if data is None:
         sys.stderr.write("[switchboard-devhealth] the saved alert state is unreadable; "
@@ -2194,7 +2235,7 @@ def load_alert_latches(path: str | None = None, now: float | None = None,
             else:
                 out[device] = {"alerted": None, "owed": owed}
             continue
-        if not (isinstance(rec, dict) and _latch_trusted(rec, now)):
+        if not (isinstance(rec, dict) and _latch_trusted(rec, now, boot)):
             sys.stderr.write(f"[switchboard-devhealth] ignoring the saved {device} alert: "
                              "not shown, undated, dated after now, malformed or more "
                              "than 7 days old\n")
@@ -2235,7 +2276,7 @@ def save_alert_latches(latches: dict, path: str | None = None) -> bool:
         return False
 
 
-def restore_latch(st: dict, rec: dict) -> None:
+def restore_latch(st: dict, rec: dict, now: float) -> None:
     """Put a trusted saved latch back on a fresh device alert state: alerted,
     and level, at the saved level, its reasons, when it was raised, whether it
     was shown, and card_out (a card of it is in the drawer, or may be). No
@@ -2247,13 +2288,15 @@ def restore_latch(st: dict, rec: dict) -> None:
     recovery must close it, yet it may never have landed, so an unhealthy
     device raises it again (health_transition). Not restored, a CRITICAL card
     that had landed stayed in the drawer after the device recovered across a
-    restart."""
+    restart. One raised more than ALERT_STATE_MAX_AGE_S before `now` is marked
+    too, shown or not (v0.130.10): it holds no new alert back."""
     unconfirmed = rec.get("announced") is not True
+    aged = now - rec["at"] > ALERT_STATE_MAX_AGE_S
     st.update({"alerted": rec["alerted"], "level": rec["alerted"],
                "reasons": list(rec["reasons"]), "at": rec["at"],
                "announced": not unconfirmed, "unconfirmed": unconfirmed,
                "card_out": True})
-    if unconfirmed:
+    if unconfirmed or aged:
         st["restored_unconfirmed"] = True
     if rec.get("call_end") is not None:
         st["mos_call_end"] = float(rec["call_end"])
@@ -2481,14 +2524,15 @@ def run() -> None:
     # An alert a previous process left out on this host boot, its card shown,
     # is restored (see load_alert_latches): its recovery still closes the
     # card, and the same condition, or a milder one, is not raised again. One
-    # not shown while a card of it may be in the drawer is restored too, and
-    # raised again if it is still out (restore_latch).
+    # not shown while a card of it may be in the drawer, or more than 7 days
+    # old, is restored too, and raised again if it is still out (restore_latch).
     boot = read_boot_id()
     if boot is None:
         # Said once, so a host on which the reboot check cannot work shows it.
-        print("[devhealth] the host's boot id cannot be read; a saved alert is restored "
-              "whether or not the host rebooted", flush=True)
-    restored = load_alert_latches(now=time.time(), boot=boot)
+        print("[devhealth] the host's boot id cannot be read; a saved alert up to 7 days "
+              "old is restored whether or not the host rebooted", flush=True)
+    now = time.time()
+    restored = load_alert_latches(now=now, boot=boot)
     # A close owed (see _raise) is posted in the first cycle, in the past
     # tense; the device's state starts fresh beside it.
     owed_due = []
@@ -2506,10 +2550,11 @@ def run() -> None:
                   f"{_dated(owed['cleared'])} with no card saying so recorded as shown: "
                   f"{then}", flush=True)
         elif device in restored:
-            restore_latch(st, restored[device])
+            restore_latch(st, restored[device], now)
             if st.get("restored_unconfirmed"):
+                why = "more than 7 days ago" if st["announced"] else "not recorded as shown"
                 print(f"[devhealth] restored the {device} {st['alerted']} alert raised before "
-                      "the restart, not recorded as shown: with device health alerts on, "
+                      f"the restart, {why}: with device health alerts on, "
                       "it is raised again if a check finds it still out and closed if one "
                       "finds it over", flush=True)
             else:
@@ -2598,35 +2643,37 @@ def run() -> None:
                 # a battery or Wi-Fi reading this cycle could not take, alert out
                 # or not: it neither clears the alert nor restarts the count
                 # toward one (unread_reasons).
-                unread = (level == "ok" and cst.get("level") in ALERT_LEVELS
-                          and bool(unread_reasons(cst.get("reasons"), snap)))
-                if unread:
-                    # What this cycle did read is no longer a reason. With
-                    # nothing probed that is the registration alone.
-                    missing = unread_reasons(cst["reasons"], snap)
-                    cst["reasons"] = [
-                        r for r in cst["reasons"]
-                        if (registered is not True if r == UNREGISTERED_REASON
-                            else r in missing or not probe_ip)]
-                held = unread or (bool(cst.get("alerted")) and (
+                #
+                # ★ An alert restored to hold nothing back (restored_unconfirmed)
+                # is out only for the recovery that closes it (v0.130.10).
+                # Whether the cordless is raised again is counted apart, on
+                # `count`, a state with no alert out: kept on one state, a
+                # registration alert restored where the registration stays
+                # unknown (link health off, no cordless_ext) held every later
+                # alert of the cordless back, at each start until the host
+                # rebooted.
+                restored_out = bool(cst.get("restored_unconfirmed"))
+                count = cst.setdefault("count", {}) if restored_out else cst
+                count_unread = restored_out and still_unread(count, level, snap, bool(probe_ip))
+                unread = still_unread(cst, level, snap, bool(probe_ip))
+                unsure = bool(cst.get("alerted")) and (
                     (registered is None and UNREGISTERED_REASON in (cst.get("reasons") or []))
-                    or (level == "ok" and registered is False)))
+                    or (level == "ok" and registered is False))
+                held = unread or unsure
                 # With nothing probed such a cycle measured only the
                 # registration, so its 'ok' is not published over the alert
-                # either. The last judged level and kept reasons stay on the sensor
-                # (cst, unhealthy while an alert is out), beside what this
-                # cycle did read, sip_registered false and reachable null, with
-                # a fresh stamp. Publishing nothing left the previous cycle's
-                # sip_registered true, and reachable false from a probe of an
-                # address the unregistered handset no longer had. For a missing
-                # reading, its own reason and level are what stays.
-                if unread:
-                    _publish_cordless(reasons_level(cst["reasons"]), list(cst["reasons"]),
-                                      snap, th)
-                elif probe_ip or not held:
-                    _publish_cordless(level, reasons, snap, th)
+                # either. The alert's reasons, and the level they make, stay on
+                # the sensor, beside what this cycle did read, sip_registered
+                # false and reachable null, with a fresh stamp. Publishing
+                # nothing left the previous cycle's sip_registered true, and
+                # reachable false from a probe of an address the unregistered
+                # handset no longer had. For a missing reading, its own reason
+                # and level are what stays.
+                shown = list(cst["reasons"]) if unread or (unsure and not probe_ip) else []
+                if shown:
+                    _publish_cordless(reasons_level(shown), shown, snap, th)
                 else:
-                    _publish_cordless(cst["level"], list(cst.get("reasons") or []), snap, th)
+                    _publish_cordless(level, reasons, snap, th)
                 # Every low handset score goes on the record, judged or skipped.
                 # Its own guard: a capture failure must never cost the alert
                 # state machine below its cycle.
@@ -2652,17 +2699,35 @@ def run() -> None:
                 # Judged on the reasons of the last unhealthy cycle: only a poor
                 # call can lapse without a new measurement (clear_is_fresh).
                 fresh = clear_is_fresh(cst.get("reasons"), call_end, prev_end)
-                if level != "ok" and not held:
-                    cst["reasons"] = reasons_after(cst, reasons, snap)
-                    if call_end is not None:
-                        cst["mos_call_end"] = call_end
+                if level != "ok":
+                    # On the alert even while it is held (v0.130.10): a battery
+                    # read as dying with the registration unknown was dropped,
+                    # and the first sample that showed the cordless registered
+                    # closed the alert with the battery not read again.
+                    for st in (cst, count) if restored_out else (cst,):
+                        st["reasons"] = reasons_after(st, reasons, snap)
+                        if call_end is not None:
+                            st["mos_call_end"] = call_end
                 # A registration loss has already passed its own gate, two
                 # distinct rollup samples, so it is not made to wait for a
                 # second cycle here as well: that cycle usually re-reads the
                 # same sample, which adds no evidence.
-                ev = "" if held else health_transition(
-                    level, cst, min_cycles=1 if UNREGISTERED_REASON in reasons else 2,
-                    fresh_evidence=fresh)
+                need = 1 if UNREGISTERED_REASON in reasons else 2
+                ev = ""
+                if restored_out:
+                    if not count_unread:
+                        ev = health_transition(level, count, min_cycles=need)
+                    if ev:
+                        # Raised afresh: it rests on what was counted, not on
+                        # what the restored alert rested on.
+                        for key in ("restored_unconfirmed", "count", "mos_call_end"):
+                            cst.pop(key, None)
+                        cst.update(count)
+                    elif level == "ok" and not held:
+                        ev = health_transition("ok", cst, fresh_evidence=fresh)
+                        cst.pop("count", None)
+                elif not held:
+                    ev = health_transition(level, cst, min_cycles=need, fresh_evidence=fresh)
                 if ev:
                     if ev == "stale-clear":
                         cst.pop("mos_call_end", None)
@@ -2708,9 +2773,14 @@ def run() -> None:
                 # recovery, and went critical again; after an add-on restart,
                 # inside the grace, it was published "8 of 8 up" with no alert
                 # either way. Such a port counts as up only in steady state
-                # (gateway_unread); otherwise the sample is a blind one.
+                # (gateway_unread); otherwise the sample is a blind one. An
+                # alert restored to hold nothing back is no alert out for an
+                # unhealthy sample (v0.130.10): blind, it put off the new alert,
+                # or kept it silent while a port was unchecked in every second
+                # sample.
                 settled = (uptime >= GATEWAY_STARTUP_GRACE_S
-                           and gst.get("alerted") not in ALERT_LEVELS)
+                           and (gst.get("alerted") not in ALERT_LEVELS
+                                or (level != "ok" and bool(gst.get("restored_unconfirmed")))))
                 pending_ports = gateway_unread(rollup, gw_exts, down, settled)
                 if pending_ports:
                     unread = (f"gateway port(s) {', '.join(pending_ports)} not yet "

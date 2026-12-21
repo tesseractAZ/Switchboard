@@ -1,7 +1,41 @@
 # Changelog
 
-Recent releases. Releases up to 0.124.0 are in the
+Recent releases. Releases up to 0.125.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.10
+
+**A phone-outage or device-health alert more than 7 days old is no longer
+forgotten at an add-on restart: it is closed if it is over, and raised again if
+it is not.**
+
+- **What was wrong.** After 7 days a saved alert no longer holds back a new one.
+  It was ignored altogether, though, so nothing closed its card. Correcting an
+  option (a room's secret, `cordless_password`) takes a restart, so the start
+  that found the device back could be the one that forgot the alert: "phones
+  unreachable" or "GXW gateway CRITICAL" could then stay up until it was
+  dismissed or Home Assistant restarted.
+- **Now.** An alert that old is restored, still without holding a new one back:
+  a recovery closes it, and a condition still there raises it again over its
+  card. The closing card says the alert may not have been shown only when it is
+  not recorded as shown. 0.130.9 did the same for the outside line.
+- **"Phones back"** is pushed for a week-old outage as for any other: only when
+  its "phones down" push may have arrived.
+- **Still ignored:** an alert raised before a host reboot, which clears the
+  cards, and one more than 7 days old when the host's boot cannot be told.
+- **New alerts over a restored one** (not recorded as shown, or more than 7 days
+  old). A "not registered" cordless alert held every later one back while the
+  registration could not be read (link health off, for example), and a gateway
+  alert put the next one off while Asterisk had not checked a port. Neither does
+  now, and the new cordless alert is closed by its own reasons.
+- **A false "recovered".** A restored "not registered" alert could be closed with
+  the cordless still unregistered, after a refused login just after the start and
+  a missing link-health reading. Unless a new alert is raised over it, it now
+  waits for one that shows it registered. A weak battery or Wi-Fi read while the
+  registration is unknown now also keeps a "not registered" alert up.
+- An alert that an earlier version ignored at a restart and cleared from its
+  latch is not closed: its card can stay until it is dismissed or Home Assistant
+  restarts.
 
 ## 0.130.9
 
@@ -480,36 +514,3 @@ documentation pass are corrected.**
   setting cannot be read, the reply is left out. The wake-up readout's own note
   that it skipped the weather or a calendar entry still names what it skipped.
 - Calls sound the same; only the log line of a failed reply differs.
-
-## 0.125.0
-
-**Fixes found by a documentation review.**
-
-- **Lights menu (`43`): rooms and lights that could not be chosen by name now
-  can be.** Lights with no area are read out as "Unassigned", but saying it
-  ended the call, because that area's internal name was also the menu's signal
-  for "cancel". A room or light whose name holds or sounds like a command word
-  ("Top Floor" is close to "stop"; "Exit Sign", "All Lights") could not be
-  chosen either, because the command words were checked first. Saying a whole
-  name now chooses it; a command word on its own still cancels or lists, unless
-  something is named exactly that word. An area actually named "Unassigned" now
-  takes the lights with no area (except one named like a light already in it),
-  instead of standing beside a second "Unassigned" that could not be told apart. The
-  goodbyes also say what happened: a cancel at the light step was answered as
-  a mishearing, and two mishearings at the on/off step as a cancel.
-- **The standalone web terminal (`:8100`) starts only with a login.** With
-  `console_users` empty it used to run on `127.0.0.1:8100` with no login. Under
-  host networking that address is the host's own, so every program on the host
-  and every other host-network add-on could drive the operator console through
-  it. It now stays off until `console_users` has a valid entry, and the start-up
-  log says why. The operator console in the add-on's panel in Home Assistant is
-  not affected; it is signed in by Home Assistant.
-- **`tools/wp826.mjs` checks the handset's certificate on every connection.**
-  With `WP826_CERT_SHA256` set, it compared the pin once on a separate
-  connection, then sent the login, password included, on new connections it
-  did not check. Each request now runs on a connection whose certificate was
-  checked first, and a mismatch stops the command before that request is sent,
-  naming it. Its `fingerprint` command, the documented way to get the pin, no
-  longer needs a password file, and `WP826_PORT` sets a port other than 443 (a
-  value that is not a port number is refused). The tool is not part of the
-  add-on image.

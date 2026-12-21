@@ -3301,7 +3301,7 @@ _BACK_UNSURE = (" The latest outage alert is not recorded as shown, so it may no
 _BACK_AGAIN = [(_S_UP, [])] * 3                                     # 'up' on cycle 2
 
 
-def _lives_msgs(*runs):
+def _lives_msgs(*runs, state=None):
     """_lives, plus each run's card messages."""
     import types as _t
     msgs: list = []
@@ -3313,7 +3313,7 @@ def _lives_msgs(*runs):
         return notes
     _drive_samples.__globals__["_drive_samples"] = _spy
     try:
-        out, state = _lives(*runs)
+        out, state = _lives(*runs, state=state)
     finally:
         _drive_samples.__globals__["_drive_samples"] = real
     return out, state, msgs
@@ -3531,8 +3531,9 @@ def test_an_unconfirmed_down_from_another_boot_is_not_closed() -> None:
 
 def test_load_outage_latch_judges_the_unconfirmed_channels() -> None:
     """The unconfirmed list must be a non-empty list of known channels, on a
-    latch not shown, within the age and on this boot; anything else is no
-    latch, as an unshown one always was. A shown latch ignores the key."""
+    latch not shown and not from another boot, and one more than 7 days old
+    must be known to be from this one; anything else is no latch, as an
+    unshown one always was. A shown latch ignores the key."""
     import tempfile as _tf
     now = 1_800_000_000.0
     p = os.path.join(_tf.mkdtemp(prefix="sb-outage-"), "link-outage.json")
@@ -3550,9 +3551,12 @@ def test_load_outage_latch_judges_the_unconfirmed_channels() -> None:
         check(f"latch: {bad!r} is no latch", _load({**base, "unconfirmed": bad}) == (False, []))
     check("latch: shown ignores the key",
           _load({**base, "announced": True, "unconfirmed": ["card"]}) == (True, []))
-    check("latch: too old is no latch",
+    check("latch: too old, on a boot that cannot be told, is no latch",
           _load({**base, "down_at": int(now - 8 * 86400), "unconfirmed": ["card"]})
           == (False, []))
+    check("latch: too old, on this very boot, keeps its channels",
+          _load({**base, "down_at": int(now - 8 * 86400), "unconfirmed": ["card"]}, boot=_BOOT_A)
+          == (False, ["card"]))
     check("latch: another boot is no latch",
           _load({**base, "unconfirmed": ["card"]}, boot=_BOOT_B) == (False, []))
     check("latch: load_outage_alerted still says False for it",
@@ -4664,7 +4668,8 @@ def test_a_latch_not_restored_is_written_over_so_it_is_logged_once() -> None:
     for why, latch, boot in (
             ("an alert with no 'down' time", {**shown, "down_at": None}, _BOOT_A),
             ("an alert dated after now", {**shown, "down_at": now + 3600}, _BOOT_A),
-            ("an alert more than 7 days old", {**shown, "down_at": now - 8 * 86400}, _BOOT_A),
+            ("an alert more than 7 days old, its boot not saved",
+             {**shown, "down_at": now - 8 * 86400, "boot": None}, _BOOT_A),
             ("an alert with a malformed boot id", {**shown, "boot": 7}, _BOOT_A),
             ("an alert from before a host reboot", shown, _BOOT_B),
             ("a malformed close owed", {**_CLEARED_LATCH, "owed": "x"}, _BOOT_A),
@@ -4685,6 +4690,171 @@ def test_a_latch_not_restored_is_written_over_so_it_is_logged_once() -> None:
               and l2[3] == _CLEARED_LATCH)
         check(f"{why}: nothing posted ({l1[:2]}, {l2[:2]})",
               l1[0] == [] and l1[1] == [] and l2[0] == [] and l2[1] == [])
+
+
+def _aged_latch(**kw):
+    """The phones' latch of an alert raised 8 days ago on _BOOT_A, shown on both
+    channels unless `kw` says otherwise."""
+    state = _outage_file()
+    with open(state, "w", encoding="utf-8") as fh:
+        json.dump({"alerted": True, "down_at": int(time.time()) - 8 * 86400,
+                   "announced": True, "boot": _BOOT_A, **kw}, fh)
+    return state
+
+
+_AGED = ("restored the fleet-outage alert raised before the restart, more than 7 days ago: "
+         "with link health alerts on")
+_LATE_CARD = "Switchboard: phone outage cleared"
+# (name, the latch's fields, what its recovery posts: (cards, pushes), its note)
+_AGED_LATCHES = (
+    ("shown on both", {}, [_BACK_CARD], [_BACK_PUSH], False),
+    ("shown by its card alone", {"out": ["card"]}, [_BACK_CARD], [], False),
+    ("shown by its push alone", {"out": ["push"]}, [_BACK_CARD], [_BACK_PUSH], False),
+    ("not shown, perhaps on both", {"announced": False, "unconfirmed": ["card", "push"]},
+     [_BACK_CARD], [_BACK_PUSH], True),
+    ("not shown, perhaps on its card", {"announced": False, "unconfirmed": ["card"]},
+     [_BACK_CARD], [], True),
+    ("not shown, perhaps on its push", {"announced": False, "unconfirmed": ["push"]},
+     [], [_BACK_PUSH], None))
+
+
+def test_a_phone_outage_of_over_a_week_is_closed_after_the_restart_that_ended_it() -> None:
+    """v0.130.10. Every phone kept off for 8 days by wrong room secrets in the
+    options; correcting them takes a restart, and the phones are back in the new
+    process. The saved alert was ignored for its age, and its card stayed up
+    for good. Raised on this very host boot, it is closed by two settled
+    clear samples: one that was shown as any shown alert is (its card always,
+    its push if the 'down' push may be out, no note), one that was not on the
+    channels it may be out on. The next start posts nothing."""
+    for name, rec, cards, pushes, note in _AGED_LATCHES:
+        (r1, r2), _s, msgs = _lives_msgs({"samples": _BACK_AGAIN}, {"samples": _BACK_AGAIN},
+                                         state=_aged_latch(**rec))
+        check(f"8 days, {name}: closed on its channels ({r1[0]}, {r1[1]})",
+              r1[0] == cards and r1[1] == pushes)
+        check(f"8 days, {name}: the note only on the card of one not shown ({msgs[0]})",
+              [m.endswith(_BACK_UNSURE) for m in msgs[0]] == [note] * len(cards))
+        check(f"8 days, {name}: cleared, and nothing at the next start ({r1[3]}, {r2[:2]})",
+              r1[3] == _CLEARED_LATCH and r2[0] == [] and r2[1] == []
+              and "fleet-outage" not in r2[4])
+        want = _AGED if rec.get("announced", True) else (
+            "raised before the restart, not recorded as shown on its "
+            + " and ".join("phone push" if c == "push" else c for c in rec["unconfirmed"])
+            + ": with link health alerts on")
+        check(f"8 days, {name}: the start says which it is, in one line ({r1[4]!r})",
+              want in r1[4] and r1[4].count("fleet-outage") == 1)
+
+
+def test_a_phone_outage_of_over_a_week_still_on_after_a_restart_is_raised_again() -> None:
+    """The other half of the 7 days: an alert that old holds nothing back, shown
+    or not. The outage is raised again over its card, once, on both channels,
+    from the second settled sample, and dated then, so the next restart takes
+    it for one already out and its recovery closes it."""
+    for name, rec, _c, _p, _n in _AGED_LATCHES:
+        (r1, r2), _s, msgs = _lives_msgs({"samples": [(_S_ALL_DOWN, [])] * 5},
+                                         {"samples": _STILL_DOWN_THEN_BACK},
+                                         state=_aged_latch(**rec))
+        check(f"8 days on, {name}: raised again, once, card and push ({r1[0]}, {r1[1]})",
+              r1[0] == [_OUT_CARD] and r1[1] == [_OUT_PUSH])
+        check(f"8 days on, {name}: saved as shown, dated now ({r1[3]})",
+              r1[3].get("announced") is True and time.time() - r1[3]["down_at"] < 3600
+              and "out" not in r1[3] and "unconfirmed" not in r1[3])
+        check(f"8 days on, {name}: not raised a third time, and closed ({r2[0]}, {r2[1]})",
+              r2[0] == [_BACK_CARD] and r2[1] == [_BACK_PUSH]
+              and not msgs[1][0].endswith(_BACK_UNSURE))
+    # Raised again and refused on both channels: what may be out stays listed.
+    for name, rec, listed in (("shown on both", {}, ["card", "push"]),
+                              ("shown by its card alone", {"out": ["card"]}, ["card"]),
+                              ("shown by its push alone", {"out": ["push"]}, ["push"])):
+        (r1, r2), _s, msgs = _lives_msgs(
+            {"samples": [(_S_ALL_DOWN, [])] * 3, "notify_ok": False, "push_ok": False},
+            {"samples": _BACK_AGAIN}, state=_aged_latch(**rec))
+        check(f"8 days on, {name}, refused: still listed ({r1[3]})",
+              r1[3]["announced"] is False and r1[3].get("unconfirmed") == listed)
+        check(f"8 days on, {name}, refused: closed on those alone ({r2[0]}, {r2[1]}, {msgs[1]})",
+              r2[0] == [_BACK_CARD] * ("card" in listed)
+              and r2[1] == [_BACK_PUSH] * ("push" in listed)
+              and all(m.endswith(_BACK_UNSURE) for m in msgs[1]))
+
+
+def test_an_aged_phone_outage_waits_unwritten_until_it_is_closed_or_raised_again() -> None:
+    """Between the two levels (four of nine phones down, fewer than raise it and
+    more than clear it) neither happens: nothing is posted, and the file stays
+    as it was, so the next start restores it again. A drop between samples is
+    not held for it."""
+    state = _aged_latch()
+    with open(state, encoding="utf-8") as fh:
+        before = fh.read()
+    (r1, r2), _s = _lives({"samples": [(_down_of(*_FOUR), [])] * 5}, {"samples": _BACK_AGAIN},
+                          state=state)
+    check(f"8 days, four down: nothing posted ({r1[0]}, {r1[1]})", r1[0] == [] and r1[1] == [])
+    check(f"8 days, four down: the latch as it was ({r1[3]})", r1[3] == json.loads(before))
+    check(f"8 days, four down: closed after the next start ({r2[0]}, {r2[1]})",
+          r2[0] == [_BACK_CARD] and r2[1] == [_BACK_PUSH] and _AGED in r2[4])
+    healed = [{"ext": e, "state": s} for e in _ALL9 for s in ("Unreachable", "Reachable")]
+    (r1,), _s = _lives({"samples": [(_S_UP, []), (_S_UP, healed)]}, state=_aged_latch())
+    check(f"8 days, a drop between samples: its card is not held ({r1[0]})",
+          len(r1[0]) == 1 and r1[0][0] not in (_OUT_CARD, _BACK_CARD))
+
+
+def test_the_recovery_of_an_aged_phone_outage_is_owed_until_it_lands() -> None:
+    """Refused, not sent with alerts off, or stopped while it was posted, the
+    recovery of an alert more than 7 days old is owed like any other: the next
+    start posts the late close, card only. Its window runs from the clear, not
+    from the 'down' 8 days before."""
+    def _stop(_k):
+        raise _Killed
+    for name, rec, _c, _p, note in _AGED_LATCHES[:2] + _AGED_LATCHES[4:5]:
+        for why, how in (("refused", {"notify_ok": False}), ("unanswered", {"notify_ok": None}),
+                         ("not sent", {"alerts": False})):
+            (r1, r2, r3), _s, msgs = _lives_msgs({"samples": _BACK_AGAIN, **how},
+                                                 {"samples": _BACK_AGAIN},
+                                                 {"samples": _BACK_AGAIN}, state=_aged_latch(**rec))
+            owed = r1[3].get("owed") or {}
+            check(f"8 days, {name}, recovery {why}: owed, dated by the clear ({r1[3]})",
+                  owed.get("unconfirmed") is note and time.time() - owed["cleared"] < 3600)
+            check(f"8 days, {name}, recovery {why}: the late close, once, card only "
+                  f"({r2[0]}, {r2[1]}, {r3[0]})",
+                  r2[0] == [_LATE_CARD] and r2[1] == [] and r3[0] == [] and r3[1] == []
+                  and msgs[1][0].endswith(_BACK_UNSURE) is note)
+    (r1, r2), _s = _lives({"samples": _BACK_AGAIN, "notify_ok": _stop}, {"samples": _BACK_AGAIN},
+                          state=_aged_latch())
+    check(f"8 days, stopped in its recovery: saved as cleared, its close owed ({r1[3]})",
+          r1[3]["alerted"] is False and r1[3].get("owed", {}).get("unconfirmed") is False)
+    check(f"8 days, stopped in its recovery: the late close, no late push ({r2[0]}, {r2[1]})",
+          r2[0] == [_LATE_CARD] and r2[1] == [])
+
+
+def test_an_aged_phone_outage_from_another_or_an_unknown_boot_is_ignored() -> None:
+    """A host reboot empties the drawer, and where the boot cannot be told one may
+    have happened in 8 days: nothing to close, one line, and an outage still on
+    is raised as a new one. Exactly 7 days old, one raised on this boot is still
+    taken for one already out."""
+    for name, saved, boot in (("another boot", _BOOT_B, _BOOT_A), ("a boot not saved", None, _BOOT_A),
+                              ("a boot that cannot be read", _BOOT_A, None),
+                              ("neither boot known", None, None)):
+        (r1,), _s = _lives({"samples": _BACK_AGAIN, "boot": boot}, state=_aged_latch(boot=saved))
+        check(f"8 days, {name}: ignored, one line ({r1[0]}, {r1[1]}, {r1[4]!r})",
+              r1[0] == [] and r1[1] == [] and "restored the" not in r1[4]
+              and r1[4].count("ignoring a saved fleet-outage alert") == 1)
+        (r1,), _s = _lives({"samples": [(_S_ALL_DOWN, [])] * 4, "boot": boot},
+                           state=_aged_latch(boot=saved))
+        check(f"8 days, {name}, still down: raised ({r1[0]}, {r1[1]})",
+              r1[0] == [_OUT_CARD] and r1[1] == [_OUT_PUSH])
+    now = 1_800_000_000.0
+    for age, alerted, channels in ((7 * 86400, True, []), (7 * 86400 + 1, False, ["card", "push"]),
+                                   (400 * 86400, False, ["card", "push"])):
+        rec = pm.load_outage_record(_aged_latch(down_at=int(now) - age), now, _BOOT_A)
+        check(f"{age} s old, on this boot: {'held' if alerted else 'holds nothing back'} ({rec})",
+              rec["alerted"] is alerted and rec["unconfirmed"] == channels
+              and rec["shown"] is True and rec["ignored"] is False)
+    # Older than any date: a time that is not a finite number is none.
+    rec = pm.load_outage_record(_aged_latch(down_at=float("-inf")), now, _BOOT_A)
+    check(f"dated minus infinity, on this boot: ignored ({rec})",
+          rec["ignored"] is True and rec["unconfirmed"] == [] and rec["alerted"] is False)
+    # A malformed channel list never costs it its recovery.
+    (r1,), _s = _lives({"samples": _BACK_AGAIN}, state=_aged_latch(out="card"))
+    check(f"8 days, channels malformed: counted as both, one line ({r1[0]}, {r1[1]}, {r1[4]!r})",
+          r1[0] == [_BACK_CARD] and r1[1] == [_BACK_PUSH] and r1[4].count("malformed") == 1)
 
 
 def test_a_late_close_names_the_phones_still_down_in_full_or_not_at_all() -> None:
@@ -5619,9 +5789,6 @@ def test_an_outside_line_down_for_over_a_week_is_closed_after_the_restart_that_f
     with open(path, encoding="utf-8") as fh:
         check(f"line down 8 days, unwatched: waits ({notes})",
               notes == [] and json.load(fh) == shown)
-    # The phones' alert keeps its limit: the same latch in their file is ignored.
-    check("the phones' alert: still ignored past 7 days",
-          pm.load_outage_record(aged(shown), None, _BOOT_A)["ignored"] is True)
 
 
 def test_the_outside_line_card_says_a_re_register_was_sent_only_when_one_was() -> None:
