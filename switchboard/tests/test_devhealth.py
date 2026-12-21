@@ -326,6 +326,12 @@ def _drive_gateway(rollup_at, cycles, interval=30, clock=None):
     return gw, notes
 
 
+class _Killed(BaseException):
+    """The add-on stopped here (v0.130.9): raised from a fake Home Assistant's
+    answer. Not an Exception, so no handler in the poller sees it: nothing
+    after it in that process runs, as in a real stop."""
+
+
 def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None,
                 contact_at=None, timeline=None, mod=None, state_path=None, notify_ok=True,
                 retry=None, boot=_BOOT_A, gateway_ports=_GW):
@@ -352,7 +358,8 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
     otherwise would. `boot` is the host's boot id the run reads (the content
     of its boot id file; None: no such file). The default is one boot for
     every run, so a restart is an add-on restart unless a run says
-    otherwise."""
+    otherwise. A `notify_ok` that raises _Killed stops the process there, its
+    post recorded."""
     import datetime as _dt
     import tempfile
     import types
@@ -428,7 +435,7 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
         dh.time, dh.datetime = fake_time, fake_datetime
         try:
             dh.run()
-        except _Stop:
+        except (_Stop, _Killed):
             pass
     finally:
         dh.time, dh.datetime = real_time, real_datetime
@@ -3141,8 +3148,8 @@ def test_an_unconfirmed_alert_is_closed_after_a_restart_when_the_device_is_back(
               _gw_of(r2) == [(3, _GW_OK)])
         msgs = [m for _c, t, m in r2[1] if t == _GW_OK]
         check(f"unconfirmed: the recovery says the alert may not have been shown ({msgs})",
-              msgs == ["GXW gateway recovered — back to normal. The latest alert was not "
-                       "confirmed as shown, so it may not have been."])
+              msgs == ["GXW gateway recovered — back to normal. The latest alert is not "
+                       "recorded as shown, so it may not have been."])
         check("unconfirmed: the latch on disk is cleared",
               _saved(state)["gateway"]["alerted"] is None)
     finally:
@@ -3161,7 +3168,7 @@ def test_an_unconfirmed_alert_still_out_after_a_restart_is_raised_again() -> Non
         check(f"unconfirmed down: raised again after the restart ({_gw_of(r2)})",
               _gw_of(r2) == [(5, _GW_CRIT)])
         check("unconfirmed down: its card is the alert's own",
-              all("not confirmed as shown" not in m for _c, _t, m in r2[1]))
+              all("not recorded as shown" not in m for _c, _t, m in r2[1]))
         gw = _saved(state)["gateway"]
         check(f"unconfirmed down: now shown on disk, no unconfirmed key ({gw})",
               gw.get("alerted") == "critical" and gw.get("announced") is True
@@ -3265,7 +3272,7 @@ def test_a_refused_escalation_over_an_accepted_card_is_closed_after_a_restart() 
         msgs = [m for _c, t, m in r2[1] if t == _GW_OK]
         check(f"escalation over accepted: the note claims no unanswered post ({msgs})",
               len(msgs) == 1 and msgs[0].endswith(
-                  " The latest alert was not confirmed as shown, so it may not have been."))
+                  " The latest alert is not recorded as shown, so it may not have been."))
     finally:
         nr.clear()
 
@@ -3687,10 +3694,15 @@ def test_the_latch_file_is_written_on_each_change_and_only_then() -> None:
                 timeline=tl, mod=mod, state_path=state)
     check("writes: precondition — one CRITICAL and its recovery",
           [(c, t) for c, t, _m in tl] == [(8, _GW_CRIT), (10, _GW_OK)])
-    check(f"writes: two writes in twelve cycles, the alert and its clearing ({len(writes)})",
-          [w["gateway"]["alerted"] for w in writes] == ["critical", None])
+    # Each written before its card is posted, and again with what became of it
+    # (v0.130.9).
+    check(f"writes: four writes in twelve cycles, the alert's two and its clearing's ({writes})",
+          [(w["gateway"]["alerted"], w["gateway"]["announced"], w["gateway"].get("unconfirmed"),
+            "owed" in w["gateway"]) for w in writes]
+          == [("critical", False, True, False), ("critical", True, None, False),
+              (None, False, None, True), (None, False, None, False)])
     # A restart that restores the alert takes it as already saved: nothing is
-    # written while the gateway stays down, then one write for its recovery.
+    # written while the gateway stays down, then its recovery's two writes.
     clk = _Clock()
     _drive_loop(_gw_sampled(lambda k: k >= 2), 9, interval=120, clock=clk,
                 env={"CORDLESS_EXT": "19"}, mod=_process(), state_path=state)
@@ -3702,8 +3714,9 @@ def test_the_latch_file_is_written_on_each_change_and_only_then() -> None:
                 state_path=state)
     check("writes: precondition — restored while still down, then one recovery",
           [(c, t) for c, t, _m in tl] == [(8, _GW_OK)])
-    check(f"writes: after the restart, one write, the clearing ({writes})",
-          [w["gateway"]["alerted"] for w in writes] == [None])
+    check(f"writes: after the restart, the clearing's two alone ({writes})",
+          [(w["gateway"]["alerted"], "owed" in w["gateway"]) for w in writes]
+          == [(None, True), (None, False)])
 
 
 def test_a_restored_alert_closes_at_the_first_reading_that_can_clear_it_at_every_phase() -> None:
@@ -5586,8 +5599,8 @@ def test_a_recovery_refused_and_lost_to_a_restart_is_closed_after_it() -> None:
     msg = [m for _c, t, m in r2[1] if t == _GW_CLEARED][0]
     check(f"owed: past tense, dated, no claim about now ({msg!r})",
           re.fullmatch(r"The GXW gateway critical alert cleared at " + _DATED_RE
-                       + r": the gateway read healthy again\. No card saying so was "
-                       r"confirmed as shown\.", msg) is not None)
+                       + r": the gateway read healthy again\. No card saying so is "
+                       r"recorded as shown\.", msg) is not None)
     check(f"owed: once accepted, nothing is owed ({r2[2]})",
           _owed(r2) is None and (r2[2] or {}).get("gateway", {}).get("alerted") is None)
 
@@ -5626,7 +5639,7 @@ def test_a_recovery_sent_while_alerts_are_off_is_closed_once_they_are_on() -> No
     check(f"muted: alerts on -> the close is posted, and nothing is owed ({_gw_of(r4)})",
           _gw_of(r4) == [(0, _GW_CLEARED)] and _owed(r4) is None)
     check("muted: ...and the log says so",
-          "with no card saying so confirmed as shown: its close is posted now" in log)
+          "with no card saying so recorded as shown: its close is posted now" in log)
 
 
 def test_an_alert_not_confirmed_as_shown_says_so_in_its_late_close() -> None:
@@ -5641,7 +5654,7 @@ def test_an_alert_not_confirmed_as_shown_says_so_in_its_late_close() -> None:
           (_owed(r1) or {}).get("unconfirmed") is True)
     msg = [m for _c, t, m in r2[1] if t == _GW_CLEARED]
     check(f"unconfirmed: the close carries the note ({msg})",
-          len(msg) == 1 and msg[0].endswith("No card saying so was confirmed as shown."
+          len(msg) == 1 and msg[0].endswith("No card saying so is recorded as shown."
                                             + dh.UNCONFIRMED_NOTE))
 
 
@@ -5665,13 +5678,13 @@ def test_the_late_close_texts_are_true_for_each_way_an_alert_clears() -> None:
                 ("gateway", {"level": "critical", "cleared": cleared, "event": "recovered",
                              "unconfirmed": False}, _GW_CLEARED,
                  r"The GXW gateway critical alert cleared at " + _DATED_RE
-                 + r": the gateway read healthy again\. No card saying so was confirmed "
+                 + r": the gateway read healthy again\. No card saying so is recorded "
                  r"as shown\."),
                 ("cordless", {"level": "degraded", "cleared": cleared, "event": "stale-clear",
                               "unconfirmed": True}, _CL_LAPSED,
                  r"The cordless degraded alert lapsed at " + _DATED_RE
                  + r": its evidence aged out, and nothing new was measured\. No card saying "
-                 r"so was confirmed as shown\. The latest alert was not confirmed as shown, "
+                 r"so is recorded as shown\. The latest alert is not recorded as shown, "
                  r"so it may not have been\.")):
             posts.clear()
             shown = dh._notify(device, "closed", [], owed=owed)
@@ -5853,7 +5866,7 @@ def test_no_saved_close_owed_can_stop_the_loop() -> None:
     check(f"cleared 8 days ago: given up on, with the line saying the card may still be "
           f"up ({err.getvalue()!r})",
           _gw_of(r1) == [] and err.getvalue().count("\n") == 1
-          and f"close owed since {dh._dated(_START - 8 * 86400)} was not confirmed" in err.getvalue()
+          and f"close owed since {dh._dated(_START - 8 * 86400)} is not recorded" in err.getvalue()
           and "its alert card may still be in Home Assistant's notifications" in err.getvalue()
           and r1[2]["gateway"] == cleared)
     for ts in (-1e300, -1e17, float("nan")):
@@ -6042,7 +6055,7 @@ def test_a_poor_call_alert_that_lapsed_before_a_restart_is_closed_as_lapsed() ->
           and "healthy" not in msg)
     check("lapse owed: the log says it lapsed, dated",
           f"[devhealth] the cordless degraded alert lapsed at {dated} with no card saying so "
-          "confirmed as shown: its close is posted now" in log)
+          "recorded as shown: its close is posted now" in log)
 
 
 def test_a_late_close_is_kept_for_what_is_left_of_its_window() -> None:
@@ -6236,6 +6249,229 @@ def test_a_late_close_at_the_end_of_its_window_is_kept_a_second() -> None:
                   and kept["gateway"] == "closed" and "owed" in st)
     finally:
         dh._notify, dh._card_status = real
+
+
+# --------------------------------------------------------------------------- #
+# v0.130.9: a stop between a post and the save that records it. The latches
+# were saved at the end of a cycle, after its cards and its probes.
+# --------------------------------------------------------------------------- #
+def _stop_at(n, ok=True):
+    """A `notify_ok`: the process stops at post `n` (from 1), which has landed
+    (the harness records each post before it is answered). The posts before it
+    are answered `ok`."""
+    seen = {"n": 0}
+
+    def answer(_cycle, _title):
+        seen["n"] += 1
+        if seen["n"] == n:
+            raise _Killed
+        return ok
+    return answer
+
+
+def test_an_alert_whose_card_landed_as_the_add_on_stopped_is_closed_after_the_restart() -> None:
+    """The gateway's CRITICAL card lands and the add-on stops before the cycle
+    ends. Nothing had been saved, so the restarted process knew of no alert,
+    and with the gateway back the card stayed for good. The latch is now saved
+    first, not confirmed as shown: back, it is closed with the note; still
+    down, it is raised again. The cordless is the same."""
+    both = lambda k: k >= 2  # noqa: E731
+    for device, cards, crit, ok, kw in (
+            ("gateway", _gw_of, _GW_CRIT, _GW_OK, {}),
+            ("cordless", _cl_of, _CL_CRIT, _CL_OK, {"cordless_in": both})):
+        ports = (lambda k: False) if device == "cordless" else both
+        first = lambda: _run(ports, cycles=12, notify_ok=_stop_at(1), **kw)  # noqa: E731
+        (r1, r2), _s = _lives(first(), _run(lambda k: False, cycles=8))
+        check(f"{device} stopped: precondition — the CRITICAL card landed ({r1[1]})",
+              [t for _c, t in cards(r1)] == [crit] and len(r1[1]) == 1)
+        rec = (r1[2] or {}).get(device) or {}
+        check(f"{device} stopped: saved before the post, not confirmed as shown ({rec})",
+              rec.get("alerted") == "critical" and rec.get("announced") is False
+              and rec.get("unconfirmed") is True and rec.get("reasons"))
+        check(f"{device} stopped: closed after the restart ({cards(r2)})",
+              [t for _c, t in cards(r2)] == [ok])
+        msg = [m for _c, t, m in r2[1] if t == ok]
+        check(f"{device} stopped: with the note ({msg})", msg[0].endswith(dh.UNCONFIRMED_NOTE))
+        still = {"cordless_in": lambda k: True} if device == "cordless" else {}
+        (_r1, r2), _s = _lives(first(), _run(lambda k: device == "gateway", cycles=8, **still))
+        check(f"{device} stopped: still down, raised again ({cards(r2)}, {r2[2]})",
+              [t for _c, t in cards(r2)] == [crit]
+              and r2[2][device].get("announced") is True)
+
+
+def test_a_recovery_whose_card_landed_as_the_add_on_stopped_does_not_silence_the_next() -> None:
+    """The recovery card lands and the add-on stops. The latch still said
+    CRITICAL and shown, so a gateway down again after the restart was held as
+    one already announced, behind a card saying it was OK. The latch is now
+    cleared first, its close owed."""
+    first = lambda: _run(lambda k: 2 <= k <= 3, cycles=12, notify_ok=_stop_at(2))  # noqa: E731
+    (r1, r2), _s = _lives(first(), _run(lambda k: True, cycles=8))
+    check(f"recovery stopped: precondition ({_gw_of(r1)})",
+          [t for _c, t in _gw_of(r1)] == [_GW_CRIT, _GW_OK])
+    check(f"recovery stopped: cleared before the post, its close owed ({r1[2]})",
+          r1[2]["gateway"].get("alerted") is None and (_owed(r1) or {}).get("level") == "critical"
+          and _owed(r1).get("unconfirmed") is False)
+    check(f"recovery stopped: the next CRITICAL is raised ({_gw_of(r2)})",
+          [t for _c, t in _gw_of(r2)] == [_GW_CLEARED, _GW_CRIT])
+    (_r1, r2), _s = _lives(first(), _run(lambda k: False, cycles=8))
+    check(f"recovery stopped: still healthy, the dated close alone ({_gw_of(r2)}, {_owed(r2)})",
+          _gw_of(r2) == [(0, _GW_CLEARED)] and _owed(r2) is None)
+
+
+def test_a_refused_alert_whose_retry_landed_as_the_add_on_stopped_is_closed() -> None:
+    """notify_retry posts a refused alert card again at the top of the next
+    cycle. The latch says before that post that the card may be out, and says
+    again that it is not once it is refused again."""
+    nr = _nr_copy("notify_retry_devhealth_stopped")
+    (r1, r2), _s = _lives(_run(lambda k: k >= 2, cycles=12, retry=nr,
+                               notify_ok=_stop_at(2, ok=False)),
+                          _run(lambda k: False, cycles=8, retry=nr))
+    check(f"retry stopped: precondition — refused at 8, its retry landed at 9 ({_gw_of(r1)})",
+          _gw_of(r1) == [(8, _GW_CRIT), (9, _GW_CRIT)])
+    check(f"retry stopped: the latch says the card may be out ({r1[2]['gateway']})",
+          r1[2]["gateway"].get("alerted") == "critical"
+          and r1[2]["gateway"].get("unconfirmed") is True)
+    check(f"retry stopped: closed after the restart ({_gw_of(r2)})",
+          [t for _c, t in _gw_of(r2)] == [_GW_OK])
+    (r1,), _s = _lives(_run(lambda k: k >= 2, cycles=12, retry=nr, notify_ok=False))
+    check(f"refused again: the latch does not go on saying so ({r1[2]['gateway']})",
+          len(_gw_of(r1)) > 2 and "unconfirmed" not in r1[2]["gateway"])
+
+
+def test_a_stop_around_a_late_close_or_a_recoverys_retry_leaves_no_card_up() -> None:
+    """The gateway's recovery is refused. Stopped at its retry, or as the late
+    close is posted after the restart, it is still owed and the next process
+    posts it. Stopped once the late close has been accepted, as the same cycle
+    reads its first rollup, it is not posted again."""
+    nr = _nr_copy("notify_retry_devhealth_owed_stops")
+    seen = {"n": 0}
+
+    def alert_only(_cycle, title):
+        return title == _GW_CRIT
+
+    def stop_at_the_retry(_cycle, title):
+        seen["n"] += title == _GW_OK
+        if seen["n"] == 2:
+            raise _Killed
+        return title == _GW_CRIT
+    healthy = lambda **kw: _run(lambda k: False, cycles=2, **kw)  # noqa: E731
+    down_then_ok = lambda ok: _run(lambda k: 2 <= k <= 3, cycles=12, retry=nr,  # noqa: E731
+                                   notify_ok=ok)
+    (r1, r2), _s = _lives(down_then_ok(stop_at_the_retry), healthy(retry=nr))
+    check(f"retry of the recovery: precondition ({_gw_of(r1)})",
+          [t for _c, t in _gw_of(r1)] == [_GW_CRIT, _GW_OK, _GW_OK])
+    check(f"retry of the recovery stopped: still owed, and closed ({_owed(r1)}, {_gw_of(r2)})",
+          (_owed(r1) or {}).get("level") == "critical" and _gw_of(r2) == [(0, _GW_CLEARED)])
+
+    def stopped(cycle, clk):                    # the first cycle's rollup read
+        raise _Killed
+    (_r1, r2, r3, r4), _s = _lives(
+        down_then_ok(alert_only), healthy(retry=nr, notify_ok=_stop_at(1)),
+        {**healthy(retry=nr), "rollup": stopped}, healthy(retry=nr))
+    check(f"late close stopped: still owed ({_gw_of(r2)}, {_owed(r2)})",
+          _gw_of(r2) == [(0, _GW_CLEARED)] and _owed(r2) is not None)
+    check(f"late close accepted, then stopped: saved, not posted again "
+          f"({_gw_of(r3)}, {_owed(r3)}, {_gw_of(r4)})",
+          _gw_of(r3) == [(0, _GW_CLEARED)] and _owed(r3) is None and _gw_of(r4) == [])
+
+
+def _raise_saves(ev, st, shown, alerts=True):
+    """dh._raise of the gateway's `ev` on alert state `st`: what the latch
+    would say at each save, and "post" where the card is posted (its answer is
+    `shown`; with alerts off, _notify posts nothing and says False)."""
+    real, seen = (dh._notify, dh._card_status, dh._alerts_on), []
+    try:
+        dh._notify = lambda *a, **k: (seen.append("post"), shown)[1]
+        dh._card_status, dh._alerts_on = (lambda _d: ""), (lambda: alerts)
+        dh._raise("gateway", ev, [], st, {}, lambda: seen.append(dh.latch_record(st, "b")))
+    finally:
+        dh._notify, dh._card_status, dh._alerts_on = real
+    return [x if x == "post" else (x["alerted"], x["announced"], x.get("unconfirmed"),
+                                   "owed" in x) for x in seen]
+
+
+def test_each_post_is_saved_before_it_and_what_became_of_it_right_after() -> None:
+    """Whatever the card's answer, and whatever the alert before it left behind
+    (`announced` stays true after a recovery), the save before a post never
+    says shown, and the save after it says what became of it."""
+    fresh = lambda **kw: {"alerted": "critical", "reasons": ["r"], **kw}  # noqa: E731
+    before = ("critical", False, True, False)
+    for name, st, shown, after in (
+            ("accepted", fresh(), True, ("critical", True, None, False)),
+            ("not answered", fresh(), None, ("critical", False, True, False)),
+            ("refused", fresh(), False, ("critical", False, None, False)),
+            ("refused, an earlier one shown", fresh(announced=True, card_out=False), False,
+             ("critical", False, None, False)),
+            ("refused over a card that is up", fresh(announced=True, card_out=True), False,
+             ("critical", False, True, False))):
+        got = _raise_saves("critical", st, shown)
+        check(f"alert {name}: {got}", got == [before, "post", after])
+    cleared = lambda: {"alerted": None, "announced": True, "card_out": True,  # noqa: E731
+                       "cleared_level": "critical"}
+    for name, shown, owed in (("accepted", True, False), ("not answered", None, True),
+                              ("refused", False, True)):
+        got = _raise_saves("recovered", cleared(), shown)
+        check(f"recovery {name}: {got}", got == [(None, False, None, True), "post",
+                                                 (None, False, None, owed)])
+    # Alerts off: nothing is posted, so nothing is saved as perhaps posted.
+    got = _raise_saves("critical", fresh(), False, alerts=False)
+    check(f"alerts off: {got}", got == ["post", ("critical", False, None, False)])
+
+
+def test_only_a_card_about_to_be_retried_is_saved_as_perhaps_posted() -> None:
+    """Both devices' alerts were refused, and only the gateway's card is still
+    kept: at the retry, the latch says that one alone may be out."""
+    real, seen = (dh._flush_notifications, dh._note_posted), []
+    try:
+        cst, gst = ({"alerted": "critical", "reasons": ["r"], "announced": False}
+                    for _ in range(2))
+        save = lambda: seen.append([dh.latch_record(s, "b").get("unconfirmed")  # noqa: E731
+                                    for s in (cst, gst)])
+        dh._flush_notifications = lambda: seen.append("flush")
+        dh._note_posted = lambda device, st, kept: None
+        dh._retry_kept({"cordless": cst, "gateway": gst},
+                       {"cordless": False, "gateway": "critical"}, save)
+    finally:
+        dh._flush_notifications, dh._note_posted = real
+    check(f"retry: {seen}", seen == [[None, True], "flush", [None, None]])
+
+
+def test_the_start_line_of_a_restored_unconfirmed_alert_is_true_with_alerts_off() -> None:
+    """It said "raised again if it is still out, closed if not", and with
+    device_health_alerts off neither is posted."""
+    import contextlib
+    import io
+    for env, cards in (({}, [_GW_OK]), ({"DEVICE_HEALTH_ALERTS": "false"}, [])):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            (_r1, r2), _s = _lives(_run(lambda k: k >= 2, cycles=12, notify_ok=_stop_at(1)),
+                                   _run(lambda k: False, cycles=8, env=env))
+        check(f"start line, {env or 'alerts on'}: {_gw_of(r2)}",
+              [t for _c, t in _gw_of(r2)] == cards)
+        check(f"start line, {env or 'alerts on'}: conditional on them ({out.getvalue()[-900:]!r})",
+              "restored the gateway critical alert raised before the restart, not recorded as "
+              "shown: with device health alerts on, it is raised again if a check finds it "
+              "still out and closed if one finds it over" in out.getvalue())
+
+
+def test_the_latch_is_saved_with_what_became_of_a_card_before_the_next_probe() -> None:
+    """An accepted card is saved as shown as soon as Home Assistant has taken
+    it, not at the end of the cycle: an add-on stopped later in the same cycle
+    restarts knowing it was shown, and does not raise it again. Here the
+    cordless and the gateway go CRITICAL in one cycle, and the add-on stops at
+    the second card."""
+    both = lambda k: k >= 2  # noqa: E731
+    (r1, r2), _s = _lives(_run(both, cycles=12, cordless_in=both, notify_ok=_stop_at(2)),
+                          _run(lambda k: True, cycles=8, cordless_in=lambda k: True))
+    titles = [t for _c, t, _m in r1[1]]
+    check(f"two cards: precondition — both in one cycle ({r1[1]})",
+          sorted(titles) == sorted([_CL_CRIT, _GW_CRIT]) and len({c for c, _t, _m in r1[1]}) == 1)
+    shown = "cordless" if titles[0] == _CL_CRIT else "gateway"
+    other = "gateway" if shown == "cordless" else "cordless"
+    check(f"two cards: the first is saved as shown, the second as not confirmed ({r1[2]})",
+          r1[2][shown].get("announced") is True and r1[2][other].get("announced") is False
+          and r1[2][other].get("unconfirmed") is True)
+    check(f"two cards: only the second is raised again ({[t for _c, t, _m in r2[1]]})",
+          [t for _c, t, _m in r2[1]] == [titles[1]])
 
 
 if __name__ == "__main__":

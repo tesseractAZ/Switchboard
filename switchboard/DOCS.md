@@ -308,10 +308,10 @@ stops the cordless's registration check and IP auto-follow (its battery and
 Wi-Fi checks then use `cordless_ip` or the last published address, and stop
 with neither). Leave it on unless you mean all of that. A link-health,
 device-health or undelivered-wake-up alert raised while Home Assistant is not
-answering is kept and posted once it answers (up to an hour, at most 20, not
-across a restart; a recovery for a device or outage card that may be up: 7
-days, across restarts). A phone outage and its recovery are also pushed to
-`wakeup_push_target`, never retried.
+answering is kept until it answers (up to an hour, at most 20, not across a
+restart; the recovery of a device, outage or outside-line card that may be up:
+7 days, across restarts). A phone outage and its recovery are also pushed,
+once, to `wakeup_push_target`.
 
 Full details: [Health monitoring & sensors](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/docs/reference/health-monitoring.md).
 

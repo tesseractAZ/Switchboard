@@ -23,8 +23,9 @@ Each writer is driven the way its program drives it, with a link planted at the
 name it used to follow, pointing at a file OUTSIDE the directory. That file must
 come out byte-identical, mode unchanged. A positive control first proves every
 writer really writes a regular file with the mode its readers need, so a writer
-that silently wrote nothing could not pass the rest. The two v0.119.1 writers
-(link-outage.json, devhealth-alerts.json) are covered next to their own tests.
+that silently wrote nothing could not pass the rest. The alert latches
+(link-outage.json and trunk-alert.json, one writer and one reader in rtpmon;
+devhealth-alerts.json) are covered next to their own tests; their reads, below.
 """
 from __future__ import annotations
 
@@ -517,13 +518,21 @@ def test_outage_latch_read_refuses_a_link_a_fifo_and_an_oversized_file(tmp_path)
     target.write_text(_fresh_latch_json(now))
     link = d / "link.json"
     link.symlink_to(target)
+
+    def line(path):                             # as the outside line's is read
+        return pm.load_outage_record(str(path), now, None, what="outside-line",
+                                     channels=("card",), keep_aged=True)["alerted"]
+    assert line(target) is True, "positive control"
     assert pm.load_outage_alerted(str(link), now=now) is False, "read through a link"
+    assert line(link) is False, "the outside line's, read through a link"
     fifo = d / "fifo.json"
     os.mkfifo(fifo)
     assert _returns_quickly(lambda: pm.load_outage_alerted(str(fifo), now=now)) is False
+    assert _returns_quickly(lambda: line(fifo)) is False
     big = d / "big.json"
     big.write_text(" " * pm.STATE_JSON_MAX_BYTES + _fresh_latch_json(now))
     assert pm.load_outage_alerted(str(big), now=now) is False, "read past the bound"
+    assert line(big) is False, "the outside line's, read past the bound"
 
 
 def test_alert_latch_read_refuses_a_link_a_fifo_and_an_oversized_file(tmp_path):
