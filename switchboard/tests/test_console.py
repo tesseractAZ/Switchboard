@@ -928,7 +928,7 @@ def test_a_console_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path):
             sched._ringing.clear()
             started = _time.time() - 30
             sched._ringing["11"] = {"target_epoch": int(started), "hhmm": "06:10",
-                                    "started": started, "retried": True}
+                                    "started": started, "since": started, "retried": True}
             change()
             sched._reconcile_rings(started + sched.RETRY_AFTER + 1)
             return list(pushed)

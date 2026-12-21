@@ -397,6 +397,14 @@ def _reconciler(tmp_path):
     return sched, delivery
 
 
+def _judge_at(sched, now):
+    """_reconcile_rings(now) with the scheduler's own clock reading `now` too: a
+    second ring is timed from when it was placed (v0.130.8), read from it."""
+    import types
+    sched.time = types.SimpleNamespace(time=lambda: now)
+    sched._reconcile_rings(now)
+
+
 def test_ringout_is_detected_and_rung_again(tmp_path):
     sched, delivery = _reconciler(tmp_path)
     rings, pushes = [], []
@@ -423,7 +431,7 @@ def test_ringout_is_detected_and_rung_again(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
 
     # Too early to judge — the phone may still be ringing.
     sched._reconcile_rings(t0 + sched.RETRY_AFTER - 1)
@@ -472,7 +480,7 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
     # [wakeup-deliver] ran to the point where the greeting and the time have
     # both played — the sleeper demonstrably heard it.
     delivery.record("19", "wakeup", "answered")
@@ -531,14 +539,11 @@ def test_a_wakeup_answered_in_silence_escalates(tmp_path):
     t0 = 1_000_000.0
     sched._ringing.clear()
     sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
-                            "started": t0, "retried": False}
+                            "started": t0, "since": t0, "retried": False}
     delivery.record("19", "wakeup", "answered")     # picked up...
     # ...and nothing else. No `spoken`: the greeting never played.
 
-    try:
-        sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
-    finally:
-        pass
+    _judge_at(sched, t0 + sched.RETRY_AFTER + 1)
     check("silent-answer: the phone is rung a SECOND time", rings == ["19"])
     import json as _j
     recs = [_j.loads(l) for l in
@@ -546,7 +551,7 @@ def test_a_wakeup_answered_in_silence_escalates(tmp_path):
     check("silent-answer: recorded as answered-silent, not as a delivery",
           any(o["outcome"] == "answered-silent" for o in recs))
 
-    sched._reconcile_rings(t0 + 2 * sched.RETRY_AFTER + 2)
+    _judge_at(sched, t0 + 2 * sched.RETRY_AFTER + 2)
     check("silent-answer: the second failure escalates audibly", len(pushes) == 1)
     check("silent-answer: and the push says WHICH failure it was",
           "picked up" in pushes[0] and "played no audio" in pushes[0])
@@ -573,7 +578,7 @@ def test_two_unanswered_rings_escalate_audibly(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": True}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": True}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
 
     check("escalate: a second unanswered ring pushes to the phone", len(pushes) == 1)
@@ -602,7 +607,7 @@ def test_push_failure_falls_back_to_the_drawer_card(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": True}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": True}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
     check("escalate: a failed push falls back to the notification card", len(cards) == 1)
 
@@ -669,7 +674,7 @@ def test_an_unwritable_ledger_is_not_read_as_nobody_answered(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
 
     check("an unwritable ledger does not trigger a second ring", rings == [])
@@ -679,7 +684,7 @@ def test_an_unwritable_ledger_is_not_read_as_nobody_answered(tmp_path):
     # And the control: with a writable ledger the same setup DOES escalate, so
     # the guard cannot be a blanket "never escalate".
     delivery.is_writable = lambda: True
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
     check("a WRITABLE ledger still detects the ring-out", rings == ["19"])
 
@@ -780,7 +785,7 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
     t0 = 1_000_000.0
     sched._ringing.clear()
     sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
-                            "started": t0, "retried": False}
+                            "started": t0, "since": t0, "retried": False}
 
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)     # first judgement
     import json as _j
@@ -837,15 +842,15 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
             lambda: [{"name": "19", "state": "Not in use"}])})
     sched._ringing.clear()
     sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
-                            "started": t0, "retried": False}
+                            "started": t0, "since": t0, "retried": False}
     # Pass 1: the handset is available, so the re-ring goes out and the code —
     # not the fixture — records that it did.
-    sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
+    _judge_at(sched, t0 + sched.RETRY_AFTER + 1)
     check("re-ring: an available handset IS rung a second time", rings == ["19"])
     check("re-ring: and the code itself records that it rang",
           sched._ringing.get("19", {}).get("rang_again") is True)
     # Pass 2: that second ring also goes unanswered -> escalate.
-    sched._reconcile_rings(t0 + 2 * sched.RETRY_AFTER + 2)
+    _judge_at(sched, t0 + 2 * sched.RETRY_AFTER + 2)
     check("re-ring: a real second ring IS reported as one",
           pushes and "rung twice" in pushes[0])
     check("re-ring: and it does NOT claim the attempt was skipped",
@@ -933,12 +938,15 @@ def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
         check("missed: the outage message names the outage, not a busy phone",
               any("19" in nid and "was not running" in msg for nid, msg in calls)
               and not any("19" in nid and "busy or offline" in msg for nid, msg in calls))
-        check("missed: a notify Home Assistant refused stays pending",
-              len(sched._pending_missed) == 1)
+        check("missed: a notify Home Assistant refused stays pending, and the one "
+              "behind it waits for the next tick",
+              set(sched._pending_missed) == {"19", "14"} and len(calls) == 1)
 
         sched.tick()
-        check("missed: the next tick retries it and clears it once accepted",
-              not sched._pending_missed and len(calls) == 3)
+        check("missed: the next tick starts with the one that waited, posts both and "
+              "clears them once accepted",
+              not sched._pending_missed
+              and [nid[-2:] for nid, _ in calls] == ["19", "14", "19"])
     finally:
         for k, v in saved.items():
             if v is not None:

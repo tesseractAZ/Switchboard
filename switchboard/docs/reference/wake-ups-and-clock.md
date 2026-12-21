@@ -124,7 +124,20 @@ wake-up is dropped as missed with a Home Assistant persistent notification (see
 above), not the critical push. Since 0.108.2 its ledger history closes with a
 `missed` row (`reason: grace-expired`) after the last `deferred` or
 `originate-error` row, and the notification is retried on every scheduler pass
-until Home Assistant accepts it, for up to an hour.
+until Home Assistant accepts it, for up to an hour. When several are waiting, a
+pass stops at the first one Home Assistant does not accept, and the next pass
+starts with the one after it (0.130.8).
+
+**Rings go before notifications** (v0.130.8). On each pass the scheduler places
+every call that is due, second rings included, and only then posts to Home
+Assistant: the undelivered-wake-up alerts, the missed-wake-up notifications and
+the cards it kept from earlier passes. Through v0.130.7 most of those went out
+first. A Home Assistant that takes a request and does not answer can hold each
+one for 5 seconds, so a due wake-up rang up to 5 seconds late for each post ahead
+of it. That wait also came out of `wakeup_retry_seconds`, so with enough of them the
+ring was judged while the phone was still ringing: no second ring, and an alert
+that the handset was not available. The time is now counted from when the phone
+system accepts each ring.
 
 The second ring comes first on purpose: the phone is the loudest thing in the
 room and it is the device that was supposed to wake you. The push is the fallback
@@ -257,6 +270,13 @@ what happened to a wake-up without needing the call log.
   with every light coming on was logged as not fired.
 - **Weather** (`wakeup_weather`, on by default) — speaks a short local forecast.
 - **Calendar** (`wakeup_calendar`) — reads your next event in the coming 18 hours.
+  With none that has a title, the log says `calendar <entity>: no event to read
+  out, skipping`. When the calendar could not be read (Home Assistant did not
+  answer, refused the request, or has no calendar of that name), it says `calendar
+  <entity> SKIPPED: its events could not be read from Home Assistant`. Through
+  v0.130.7 both were logged as `nothing due`. A value that is not a `calendar.`
+  entity id is ignored: the start log shows `calendar=none`, and the call logs
+  nothing about it.
 
 You can also set wake-ups from the **dashboard** with the **Wake** time box and
 **Set** on each room card. A room with a pending wake-up shows a **Cancel**

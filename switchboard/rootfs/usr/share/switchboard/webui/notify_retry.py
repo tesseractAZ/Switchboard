@@ -16,8 +16,9 @@ own retry for MISSED wake-ups (wakeup/scheduler.py, `_pending_missed`); its
 undelivered-wake-up card, the pollers' alerts and anything later use this one.
 
 HOW. `send()` posts at once and, if Home Assistant refuses, keeps the
-notification keyed by its `notification_id`. `flush()`, called at the top of
-each cycle, posts what is kept, oldest first.
+notification keyed by its `notification_id`. `flush()`, called once a cycle,
+posts what is kept, oldest first (the pollers call it first; the wake-up
+scheduler after it has placed its calls).
 
 - Keying by id copies Home Assistant's own rule that a notification REPLACES an
   earlier one with the same id, so a "recovered" sent while a "critical" is

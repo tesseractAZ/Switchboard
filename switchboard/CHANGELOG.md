@@ -1,7 +1,28 @@
 # Changelog
 
-Recent releases. Releases up to 0.122.0 are in the
+Recent releases. Releases up to 0.123.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.130.8
+
+**A due wake-up rings before anything is posted to Home Assistant, and a
+wake-up calendar that could not be read is no longer logged as empty.**
+
+- **Rings first.** The scheduler posted waiting cards and undelivered-wake-up
+  alerts ahead of calls due on the same pass. A Home Assistant that takes a
+  request and does not answer can hold each post for 5 seconds, so the wake-up
+  rang up to that much late per post. A pass now places every call, then posts.
+- **The verdict is timed from the ring.** `wakeup_retry_seconds` was counted from
+  the start of the pass, so after enough posts a ring was judged while its
+  phone still rang: no second ring, and a critical alert. It is now counted
+  from when the phone system accepts the ring.
+- **One call per room and pass.** A room rung a second time was also rung for a
+  later wake-up due on that pass if its phone did not yet read as ringing. The
+  later one now waits.
+- **Missed-wake-up notifications.** A pass stops at the first one not accepted,
+  and the next pass starts with the one after it.
+- **The calendar.** One not read is logged as `SKIPPED`, not `nothing due`; one
+  read, with nothing to speak, as `no event to read out`.
 
 ## 0.130.7
 
@@ -10,30 +31,24 @@ add-on restarts. A "phones back" push follows only a "phones down" push that
 may have arrived.**
 
 - **The close is owed until it lands.** The device-health and phone-outage
-  alert latches were cleared the moment a recovery fired, whatever became of
-  its card. A recovery card refused or unanswered and lost with a restart,
-  given up on after its hour of retries, or not sent while alerts were off
-  left the alert card in the drawer for good. While an alert card may be in
-  the drawer and no recovery card has been accepted, the close is now owed:
-  the recovery card is retried each cycle for an hour, then hourly, as one
-  card, until 7 days after the clear, and the cleared latch keeps it across a
-  restart.
+  latches were cleared the moment a recovery fired. A recovery card refused or
+  unanswered and lost with a restart, given up on after its hour, or not sent
+  while alerts were off left the alert card in the drawer for good. While one
+  may be there, the recovery card is now retried each cycle for an hour, then
+  hourly, until 7 days after the clear, and the latch keeps it across a restart.
 - **What a restart does with it.** With alerts on, the restarted monitor posts
   the close at once, in the past tense: when the alert cleared (or lapsed),
   for the phone outage any phones the recovery found still down (a list over
-  190 characters: that enough came back), and that no
-  card saying so was confirmed as shown. It makes no claim about now; a condition still there
-  raises a new alert, which replaces it. With alerts off, the log says nothing
+  190 characters: that enough came back), and that no card saying so was
+  confirmed as shown. A condition still there raises a new alert over it. With alerts off, the log says nothing
   is posted until they are on. A close from before a host reboot is not
   posted. One not accepted within 7 days is given up on, then or at the next
   start, with a log line saying the alert card may still be there (more
   than a year on, it is ignored as malformed).
-- **The outage alert's channels.** A latch saved as shown now lists the
-  channels the alert may be out on when that is fewer than both, so after a
-  restart a "phones unreachable" card that never landed is not taken for one
-  in the drawer, and "phones back" is pushed only after a "phones down" push
-  that was delivered or got no answer. A "down" card that got no answer
-  counts as possibly in the drawer even when its push was delivered.
+- **The outage alert's channels.** The latch now lists the channels the alert
+  may be out on, so a "phones unreachable" card that never landed is not taken
+  for one in the drawer, and "phones back" is pushed only after a "phones down"
+  push that was delivered or got no answer.
 - **Not covered.** A recovery refused or unanswered under 0.130.6 just before
   the update was already cleared from its latch. An outage alert saved as
   shown by 0.130.6 lists no channels, so its "phones back" is pushed. The outside
@@ -498,19 +513,3 @@ documentation pass are corrected.**
   then.
 - Configurations that use none of these numbers produce the same dialplan as
   before.
-
-## 0.123.0
-
-**A spoken reply no longer stays behind in the add-on after a hang-up.**
-
-- Every reply a voice feature speaks on a call (the directory, home
-  automation, dial-a-status, the phone-to-speaker announce, the wake-up
-  readout and the voice assistant) is rendered to a WAV in the add-on's
-  `/tmp` and deleted once it has played. A call that hung up while a reply
-  was being rendered or played skipped that deletion, and the WAV stayed until
-  the add-on next restarted: about 16 KB per second of speech, and a reply
-  can repeat what the caller said: the announce line's read-back always does,
-  and an assistant reply can. The web UI's once-a-minute housekeeping now
-  removes such a file 10 to 11 minutes after it was written.
-  It takes only regular files with the names the voice scripts give them,
-  never a link or a directory, and leaves every other file in `/tmp` alone.

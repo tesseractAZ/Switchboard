@@ -167,7 +167,8 @@ def weather_report() -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Calendar (smart wake-up: next event) — optional; '' when no calendar / none due
+# Calendar (smart wake-up: next event) — optional; '' when there is no event to
+# speak, None when the calendar could not be read
 # --------------------------------------------------------------------------- #
 def format_calendar(events: list) -> str:
     """Pure: 'Your next event is <summary> at <h:mm AM/PM>.' from HA calendar
@@ -193,8 +194,10 @@ def format_calendar(events: list) -> str:
     return ""
 
 
-def calendar_report(entity_id: str) -> str:
+def calendar_report(entity_id: str) -> str | None:
+    """The spoken next event of the coming 18 hours, '' when there is none to
+    speak, None when the calendar could not be read (v0.130.8)."""
     now = datetime.datetime.now().astimezone()
     end = now + datetime.timedelta(hours=18)
     events = ha_client.get_calendar_events(entity_id, now.isoformat(), end.isoformat())
-    return format_calendar(events)
+    return None if events is None else format_calendar(events)

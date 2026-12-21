@@ -2,6 +2,7 @@
 power/house spoken read-outs, the dial-a-status matcher, and ha_client's generic
 guards. All pure (no HA / no network) — run with plain python3.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -257,6 +258,45 @@ def test_power_entities_have_no_built_in_defaults() -> None:
     # A blank entity id must be dropped rather than queried.
     check("power_report: blank ids are dropped, not queried",
           ha_reports.power_report({"grid": "", "battery": ""}) == msg)
+
+
+def test_a_calendar_that_could_not_be_read_is_not_an_empty_one() -> None:
+    """get_calendar_events() returned [] for a failed read, exactly as for a
+    calendar with nothing in it, so no caller could tell them apart (v0.130.8)."""
+    event = [{"summary": "Dentist", "start": {"date": "2026-07-01"}}]
+    cases = [
+        ("no address reached, or backing off", (None, None), None, None),
+        ("sent and not answered", (None, ha_client.NO_REPLY), None, None),
+        ("no such calendar", (400, "bad request"), None, None),
+        ("a failure that still carries a list", (500, "[]"), None, None),
+        ("not JSON", (200, "<html>"), None, None),
+        ("an empty body", (200, ""), None, None),
+        ("JSON, not a list", (200, '{"message": "x"}'), None, None),
+        ("nothing in it", (200, "[]"), [], ""),
+        ("an event", (200, json.dumps(event)), event, "Your next event is Dentist."),
+    ]
+    real, real_log, lines = ha_client._request, ha_client._log, []
+    try:
+        ha_client._log = lines.append
+        for name, reply, events, spoken in cases:
+            asked = []
+            ha_client._request = lambda m, p, body=None, _r=reply: asked.append(p) or _r
+            lines.clear()
+            check(f"calendar, {name}: events",
+                  ha_client.get_calendar_events("calendar.home", "a", "b") == events)
+            answered_badly = events is None and reply[0] is not None
+            check(f"calendar, {name}: a bad answer is logged ({lines})",
+                  len(lines) == answered_badly and (not lines or "calendar read failed" in lines[0]))
+            check(f"calendar, {name}: report", ha_reports.calendar_report("calendar.home") == spoken)
+            check(f"calendar, {name}: it was asked for", len(asked) == 2)
+        asked.clear()
+        lines.clear()
+        check("calendar: a name that is not an entity id is not read either",
+              ha_reports.calendar_report("my calendar") is None and asked == [])
+        check(f"calendar: and the log does not repeat the name ({lines})",
+              len(lines) == 1 and "not an entity id" in lines[0] and "my calendar" not in lines[0])
+    finally:
+        ha_client._request, ha_client._log = real, real_log
 
 
 def test_weather_line_is_truth_valued_not_prose() -> None:

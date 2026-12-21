@@ -132,8 +132,9 @@ def test_a_service_call_waits_longer_than_a_read() -> None:
         check(f"{domain}: service limit", hc.timeout_for("POST", f"/services/{domain}/x") == hc.SERVICE_TIMEOUT)
     check("converse: service limit, query ignored",
           hc.timeout_for("POST", "/services/conversation/process?return_response=true") == hc.SERVICE_TIMEOUT)
-    # ★ The wake-up scheduler posts its cards before it rings due wake-ups:
-    # a card or a push waits on no device, and keeps the short limit.
+    # ★ The wake-up scheduler posts its cards between one pass of ringing due
+    # wake-ups and the next: a card or a push waits on no device, and keeps the
+    # short limit.
     check("persistent notification: read limit",
           hc.timeout_for("POST", "/services/persistent_notification/create") == hc.TIMEOUT)
     check("push: read limit", hc.timeout_for("POST", "/services/notify/mobile_app_x") == hc.TIMEOUT)
