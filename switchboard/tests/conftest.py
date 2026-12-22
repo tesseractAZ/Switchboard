@@ -21,6 +21,12 @@ the values set here.
 import os
 import tempfile
 
+import _tempdirs
+
+# First: from here on tempfile makes its folders, this state dir included, in
+# a folder of the run's own, removed when the run ends (_tempdirs.py).
+_tempdirs.private_root()
+
 _STATE_DIR = tempfile.mkdtemp(prefix="switchboard-test-state-")
 os.environ.setdefault("SWITCHBOARD_WAKEUPS", os.path.join(_STATE_DIR, "wakeups.json"))
 os.environ.setdefault("SWITCHBOARD_MWI", os.path.join(_STATE_DIR, "mwi.json"))

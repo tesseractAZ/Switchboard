@@ -308,11 +308,8 @@ def test_env_int_tolerates_empty_port() -> None:
 
 def _sock_dir() -> str:
     """A temp dir short enough for a Unix socket path (macOS caps it at 104)."""
-    import tempfile
-    d = tempfile.mkdtemp(prefix="sbcw-")
-    if len(d) > 80:
-        d = tempfile.mkdtemp(prefix="sbcw-", dir="/tmp")
-    return d
+    import _tempdirs
+    return _tempdirs.socket_dir("sbcw-")
 
 
 def _recv_until(sock, marker: bytes, limit: float = 5.0) -> bytes:

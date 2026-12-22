@@ -12,6 +12,12 @@ from pathlib import Path
 WK = Path(__file__).resolve().parents[1] / "rootfs" / "usr" / "share" / "switchboard" / "wakeup"
 timeparse = SourceFileLoader("sw_timeparse", str(WK / "timeparse.py")).load_module()
 
+import _tempdirs  # noqa: E402
+
+# Run on its own, this file makes a folder as it is imported, before its runner
+# starts: it goes in the run's folder too (_tempdirs.py).
+_tempdirs.private_root()
+
 # Point the store at a throwaway file BEFORE loading it (PATH is read at import).
 os.environ["SWITCHBOARD_WAKEUPS"] = os.path.join(tempfile.mkdtemp(), "wakeups.json")
 store = SourceFileLoader("sw_store", str(WK / "store.py")).load_module()

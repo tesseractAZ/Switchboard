@@ -15,11 +15,12 @@ import os
 import re
 import socket
 import sys
-import tempfile
 import threading
 import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+
+import _tempdirs
 
 ADDON = Path(__file__).resolve().parents[1]
 WEBUI = ADDON / "rootfs" / "usr" / "share" / "switchboard" / "webui"
@@ -196,7 +197,7 @@ def _restore(env, old):
 
 
 def test_a_process_without_the_token_goes_through_the_broker():
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbhb-"))
     seen = []
     fwd = lambda m, p, b: seen.append((m, p)) or (200, json.dumps({"entity_id": "light.kitchen", "state": "on", "attributes": {}}))
     server, path = _serve(tmp, fwd)
@@ -222,7 +223,7 @@ def test_a_process_without_the_token_goes_through_the_broker():
 def test_a_refusal_first_does_not_make_the_client_back_off():
     # On a fresh client a refusal, read wrongly as "unreachable", would start the
     # 20 s back-off and silence the next, allowed call.
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbhb-"))
     seen = []
     server, path = _serve(tmp, lambda m, p, b: seen.append(p) or (200, json.dumps({"entity_id": "light.kitchen", "state": "on"})))
     env, old = _client(path)
@@ -237,7 +238,7 @@ def test_a_refusal_first_does_not_make_the_client_back_off():
 
 
 def test_a_peer_outside_root_and_asterisk_gets_nothing():
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbhb-"))
     seen = []
     server, path = _serve(tmp, lambda m, p, b: seen.append(p) or (200, "{}"), allowed_uids=set())
     env, old = _client(path)
@@ -507,7 +508,7 @@ def test_each_outcome_is_counted_and_summarised_once():
 
 def test_a_refused_peer_is_counted_as_well_as_logged():
     _fresh_traffic()
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbhb-"))
     server, path = _serve(tmp, lambda m, p, b: (200, "{}"), allowed_uids=set())
     env, old = _client(path)
     try:
@@ -585,7 +586,7 @@ def test_sigterm_writes_the_partial_interval_before_the_broker_exits():
     request is counted and must appear in the line written at SIGTERM."""
     import signal
     import subprocess
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbhb-"))
     sock_path = str(tmp / "ha.sock")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1",
            "SWITCHBOARD_HA_BROKER": sock_path, "HA_BASE_URL": "http://127.0.0.1:9"}

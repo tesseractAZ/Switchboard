@@ -19,11 +19,12 @@ import re
 import struct
 import socket
 import sys
-import tempfile
 import threading
 import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+
+import _tempdirs
 
 ADDON = Path(__file__).resolve().parents[1]
 WEBUI = ADDON / "rootfs" / "usr" / "share" / "switchboard" / "webui"
@@ -291,7 +292,7 @@ def _through_broker(path, call):
 
 def test_a_process_without_the_token_hears_no_reply_from_the_broker() -> None:
     """The broker's forward timed out (its reply comes after the limit)."""
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbnr-"))
     path = _unix_server(tmp, {"status": None, "text": "", "no_reply": True}, delay=0.08)
     result, lines = _through_broker(path, lambda: hc.call_service("scene", "turn_on", {"entity_id": "scene.x"}))
     check("through the broker: call_service is None", result is None)
@@ -303,7 +304,7 @@ def test_a_process_without_the_token_hears_no_reply_from_the_broker() -> None:
 def test_a_broker_forward_that_ended_early_says_so() -> None:
     """The broker's connection to Home Assistant closed with no answer, well
     before the limit: the line gives the time, not the limit."""
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbnr-"))
     path = _unix_server(tmp, {"status": None, "text": "", "no_reply": True})
     result, lines = _through_broker(path, lambda: hc.call_service("scene", "turn_on", {"entity_id": "scene.x"}))
     check("ended early: call_service is None", result is None)
@@ -314,7 +315,7 @@ def test_a_broker_forward_that_ended_early_says_so() -> None:
 
 def test_a_broker_that_does_not_answer_in_time_is_no_reply() -> None:
     """The broker took the request; it may have forwarded it. Waits 2 x limit + 3 s."""
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbnr-"))
     path = _unix_server(tmp, None)
     t0 = time.monotonic()
     result, lines = _through_broker(path, lambda: hc._request("POST", "/services/scene/turn_on", {}))
@@ -403,13 +404,13 @@ def _counting_broker(tmp: Path, reply):
 def test_through_the_broker_four_unanswered_reads_are_one_forward() -> None:
     """The status menu's power report: four get_state() reads from a phone
     process with no token, Home Assistant not answering. One goes out."""
-    tmp = Path(tempfile.mkdtemp())
+    tmp = Path(_tempdirs.socket_dir("sbnr-"))
     path, hits = _counting_broker(tmp, {"status": None, "text": "", "no_reply": True})
     results, lines = _through_broker(path, lambda: [hc.get_state(f"sensor.s{i}") for i in range(4)])
     check("four reads, no answer: one forward", len(hits) == 1)
     check("four reads, no answer: each is no data", all(r is None for r in results))
     check("four reads, no answer: one line", len(lines) == 1 and "(through the broker)" in lines[0])
-    path, hits = _counting_broker(Path(tempfile.mkdtemp()), {"status": None, "text": "", "no_reply": True})
+    path, hits = _counting_broker(Path(_tempdirs.socket_dir("sbnr-")), {"status": None, "text": "", "no_reply": True})
     _, lines = _through_broker(path, lambda: [hc.call_service("scene", "turn_on", {"entity_id": "scene.x"}),
                                               hc.get_state("sensor.s")])
     check("a slow scene keeps the broker for the next request", len(hits) == 2)
