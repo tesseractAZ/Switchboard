@@ -9,8 +9,12 @@ are listed as skipped, so the gap stays visible. pytest remains the full gate.
 """
 import inspect
 
+import _tempdirs
+
 
 def run(namespace: dict) -> int:
+    # The tests' temporary folders go in one removed at exit (_tempdirs.py).
+    _tempdirs.private_root()
     ran, skipped = 0, []
     for name, fn in list(namespace.items()):
         if not (name.startswith("test_") and inspect.isfunction(fn)):

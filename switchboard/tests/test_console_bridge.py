@@ -192,11 +192,8 @@ def test_the_carry_buffer_is_threaded_back():
 # --------------------------------------------------------------------------- #
 def _sock_dir():
     """A temp dir short enough for a Unix socket path (macOS caps it at 104)."""
-    import tempfile
-    d = tempfile.mkdtemp(prefix="sbcb-")
-    if len(d) > 80:
-        d = tempfile.mkdtemp(prefix="sbcb-", dir="/tmp")
-    return d
+    import _tempdirs
+    return _tempdirs.socket_dir("sbcb-")
 
 
 def test_the_console_is_reached_on_its_unix_socket():

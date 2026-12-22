@@ -16,6 +16,12 @@ import tempfile
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
+import _tempdirs
+
+# Run on its own, this file makes folders as it is imported, before its runner
+# starts: they go in the run's folder too (_tempdirs.py).
+_tempdirs.private_root()
+
 # Point the wake-up + MWI stores at throwaway paths before the console imports them.
 os.environ.setdefault("SWITCHBOARD_WAKEUPS", os.path.join(tempfile.mkdtemp(), "wakeups.json"))
 os.environ.setdefault("SWITCHBOARD_MWI", os.path.join(tempfile.mkdtemp(), "mwi.json"))
@@ -1112,10 +1118,8 @@ PREAMBLE = bytes([255, 251, 1, 255, 251, 3, 255, 253, 3, 255, 253, 31])
 
 def _sock_dir() -> str:
     """A temp dir short enough for a Unix socket path (macOS caps it at 104)."""
-    d = tempfile.mkdtemp(prefix="sbc-")
-    if len(d) > 80:
-        d = tempfile.mkdtemp(prefix="sbc-", dir="/tmp")
-    return d
+    import _tempdirs
+    return _tempdirs.socket_dir("sbc-")
 
 @contextlib.contextmanager
 def _running_board(path, max_sessions=None):

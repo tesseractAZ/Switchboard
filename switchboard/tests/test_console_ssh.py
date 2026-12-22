@@ -123,8 +123,8 @@ def _run(fn):
 
 def _short_tmpdir() -> str:
     # A Unix socket path is limited to ~104 bytes on macOS; keep it short.
-    base = "/tmp" if os.path.isdir("/tmp") else None
-    return tempfile.mkdtemp(prefix="sbssh-", dir=base)
+    import _tempdirs
+    return _tempdirs.socket_dir("sbssh-")
 
 
 # What console.py sends first (serve_session): WILL ECHO, WILL SGA, DO SGA,
