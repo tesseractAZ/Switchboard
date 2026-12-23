@@ -497,14 +497,15 @@ def test_what_the_caller_asked_to_page_is_a_room_unless_it_is_every_phone():
             ("Page the house.", "Pool House"), ("Page the whole house.", "Pool House"),
             ("Page the entire home.", "Home Theater"), ("Page all.", "Page Hall"),
             ("Page the house for dinner.", "Pool House"), ("Page umm the house.", "Pool House"),
-            ("Make a page to the whole house.", "Pool House"),
             ("Page the whole house for dinner.", "Pool House"),
             ("Page the entire house now.", "Pool House"),
             ("Ring the whole house on the intercom.", "Pool House"),
             ("Buzz the house on the intercom.", "Pool House"),
             ("Give the whole house a page.", "Pool House"), ("Send the house a page.", "Pool House"),
             ("Page the phone.", "Phone Booth"), ("Get everybody on the intercom.", "Eve"),
+            ("Make a page to the whole house.", "Pool House"),
             # The words that ask for it say nothing of whom to page.
+            ("Send out a page.", "Outside"), ("Put a page out.", "Outside"),
             ("Can you page the phones?", "Candace"), ("Will you page us?", "Willow"),
             ("Can you do a page?", "Candace"), ("Can you page the candle?", "Candace"),
             ("Get everyone on the intercom.", "Eve"),
@@ -551,6 +552,139 @@ def test_a_request_to_page_a_room_is_never_turned_into_every_phone():
                     lost.append((text, name, got))
     check(f"page: {len(lost)} of {len(names) * len(before) * len(after)} lost ({lost[:4]})",
           not lost)
+
+
+def _in_a_home(text, *names, synonyms=None):
+    """What "0" does with ``text`` in a home with rooms of these names: the name of
+    the room it rings, or its other answer."""
+    got = stt.resolve_rooms_text(
+        text, [{"ext": str(71 + i), "name": n} for i, n in enumerate(names)], synonyms)
+    return names[int(got) - 71] if got.isdigit() else got
+
+
+def test_a_name_that_holds_another_rooms_name_is_reached():
+    """REGRESSION: with a Kitchen and an Outdoor Kitchen, "the outdoor kitchen" says
+    both names whole. That tied, so the operator asked again each time, and "page
+    the outdoor kitchen" rang every phone."""
+    for text, names, want in (
+            ("The outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("The outdoor kitchen.", ("Outdoor Kitchen", "Kitchen"), "Outdoor Kitchen"),
+            ("Outdoor kitchen. Outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("Page the outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("Page the home office.", ("Office", "Home Office"), "Home Office"),
+            ("The guest house, please.", ("Guest Room", "Guest House"), "Guest House"),
+            ("Is the power off in the home office?", ("Office", "Home Office"), "Home Office"),
+            ("The upstairs guest bath.", ("Bath", "Guest Bath", "Upstairs Guest Bath"),
+             "Upstairs Guest Bath"),
+            # As it is written, small words and stops included.
+            ("The bath in the hall.", ("Bath", "Bath in the Hall"), "Bath in the Hall"),
+            ("Mr. Smith's office.", ("Office", "Mr. Smith's Office"), "Mr. Smith's Office"),
+            ("Mr Smith's office.", ("Office", "Mr. Smith's Office"), "Mr. Smith's Office"),
+            ("John Jr please.", ("John", "John Jr."), "John Jr."),
+            ("The guest room bath.", ("Bath", "Guest Bath"), "Guest Bath"),
+            ("The outdoor uh kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("The outdoor umm kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("Outdoor kitchen outdoor kitchen outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"),
+             "Outdoor Kitchen"),
+            # A number that ends it.
+            ("Bedroom two.", ("Bedroom", "Bedroom Two"), "Bedroom Two"),
+            ("bedroom two", ("Bedroom", "Bedroom Two"), "Bedroom Two"),
+            ("Page bedroom two, please.", ("Bedroom", "Bedroom Two"), "Bedroom Two"),
+            ("Bedroom two on the intercom.", ("Bedroom", "Bedroom Two"), "Bedroom Two"),
+            ("Bedroom 2 now.", ("Bedroom", "Bedroom 2"), "Bedroom 2"),
+            ("Suite twenty one.", ("Suite Twenty", "Suite Twenty One"), "Suite Twenty One"),
+            # A number that ends some other name, or that counts something.
+            ("The guest bath two.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("Page the guest bath two.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("The guest bath 2.", ("Bath", "Guest Bath", "Guest Bath Two"), ""),
+            ("The guest bath, two.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("The guest bath number two.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("The second guest bath.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("Page the 2nd guest bath.", ("Bath", "Guest Bath", "Guest Bath 2"), ""),
+            ("Oh, the guest bath, please.", ("Bath", "Guest Bath", "Den"), "Guest Bath"),
+            ("Just a second. Outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"), "Outdoor Kitchen"),
+            ("The second floor bath.", ("Bath", "Second Floor Bath"), "Second Floor Bath"),
+            ("Suite twenty two.", ("Suite", "Suite Twenty"), ""),
+            ("Try the garage one more, please.", ("Garage", "Garage One"), ""),
+            ("Call the garage one moment.", ("Garage", "Garage One"), ""),
+            ("Give me one moment.", ("Room 1", "Bedroom 1", "Kitchen"), ""),
+            ("The kitchen, one moment.", ("Room 1", "Kitchen"), "Kitchen"),
+            ("Guest bedroom two.", ("Guest Bedroom One", "Guest Bedroom Two"), "Guest Bedroom Two"),
+            # The shorter one is still reached, by its own name.
+            ("The kitchen.", ("Kitchen", "Outdoor Kitchen"), "Kitchen"),
+            ("Page the office.", ("Office", "Home Office"), "Office"),
+            # Both were named, or the longer one was not said as one: ask again.
+            ("The kitchen, or the outdoor kitchen.", ("Kitchen", "Outdoor Kitchen"), ""),
+            ("The pool, by the house.", ("Pool", "Pool House"), ""),
+            ("The pool in the house.", ("Pool", "Pool House"), ""),
+            ("I'm home. Get me the office.", ("Office", "Home Office"), ""),
+            ("Is anyone home? The office, please.", ("Office", "Home Office"), ""),
+            ("I'm home. Office, please.", ("Office", "Home Office"), ""),
+            ("The upstairs bath, by the stairs.", ("Bath", "Stairs Bath"), ""),
+            ("Mr J Smith's office.", ("Office", "Mr. Smith's Office"), ""),
+            ("Not the garage, the workshop.", ("Garage", "Workshop", "Garage Workshop"), ""),
+            ("From the garage to the workshop.", ("Garage", "Workshop", "Garage Workshop"), ""),
+            ("Call the bedroom in two minutes.", ("Bedroom", "Bedroom Two"), ""),
+            ("The bedroom. One moment, please.", ("Bedroom", "Bedroom One"), ""),
+            ("The kitchen and the office.", ("Kitchen", "Office"), ""),
+            ("The home office and the gym.", ("Office", "Home Office", "Gym"), ""),
+            ("The home office.", ("Home Office", "Home Office"), ""),
+            # Almost the same name, which holds nothing of the other.
+            ("The kitchen.", ("Kitchen", "Kitchens"), "")):
+        got = _in_a_home(text, *names)
+        check(f"names {text!r}, {names}: {want!r} ({got!r})", got == want)
+    # A room with no extension is no room to choose.
+    got = stt.resolve_rooms_text("The home office.", [
+        {"ext": "71", "name": "Office"}, {"ext": "72", "name": "Home Office"}, {"name": "Home"}])
+    check(f"names: a room with no extension changes nothing ({got!r})", got == "72")
+    # A synonym is a name too, and one heard elsewhere is another room named.
+    kitchens = ("Kitchen", "Outdoor Kitchen")
+    for text, want in (("The outdoor kitchen.", "Outdoor Kitchen"),
+                       ("The outdoor kitchen, the den.", "")):
+        got = _in_a_home(text, *kitchens, synonyms={"71": ["den"]})
+        check(f"names {text!r}, Kitchen also Den: {want!r} ({got!r})", got == want)
+
+
+def test_a_request_to_page_one_of_two_rooms_is_asked_again():
+    """Every phone is the answer only when no room was named."""
+    for text, names, want in (
+            ("Page the back.", ("Back Porch", "Backyard"), ""),
+            ("Page the pull house.", ("Pool House", "Guest House"), ""),
+            ("Page Will and Tom.", ("William", "Tom's Room"), ""),
+            # The words that ask are no name, so there is one room.
+            ("Will you page Tom?", ("Tom's Room", "Will's Room"), "Tom's Room"),
+            ("Will you page the home office?", ("Will", "Office", "Home Office"), "Home Office"),
+            # No room was named.
+            ("Can you do a page?", ("Candace", "Candle Room"), "page"),
+            ("Can you page the candle?", ("Candace", "Canning Room"), "page"),
+            ("Will you page us?", ("Willow", "William"), "page"),
+            ("Page all.", ("Allison", "Allie"), "page"),
+            ("Page the house.", ("Pool House", "Guest House"), "page"),
+            ("Page the whole house.", ("Pool House", "Guest House"), "page"),
+            ("Make a page to the whole house.", ("Pool House", "Guest House"), "page"),
+            ("Page all the phones.", ("Phone Booth", "Phone Room"), "page"),
+            ("Send a page out.", ("Outside", "Outhouse"), "page"),
+            ("Get a page out to everyone.", ("Outdoor Kitchen", "Outdoor Shower"), "page"),
+            ("Page every phone.", ("Kitchen Phone", "Office Phone"), "page"),
+            ("Page every room.", ("Eve's Room", "Eve's Bath"), "page"),
+            ("Intercom to every room.", ("Eve's Room", "Eve's Bath"), "page"),
+            ("Page every room, dinner is out back.", ("Back Porch", "Backyard"), "page"),
+            ("Ring every phone on the intercom.", ("Kitchen Phone", "Office Phone"), "page"),
+            ("Can you do an all call to every phone?", ("Candace", "Kitchen Phone"), "page"),
+            ("Do a whole house page.", ("Pool House", "Guest House"), "page"),
+            ("Get the entire house on the intercom for dinner.", ("Pool House", "Guest House"), "page"),
+            # It was ruled out, or "all" says something else.
+            ("Don't page the whole house, page the pull house.", ("Pool House", "Guest House"), ""),
+            ("The intercom, but don't whole house it, the back.", ("Back Porch", "Backyard"), ""),
+            ("All right, page the back.", ("Back Porch", "Backyard"), ""),
+            ("Page the back, that's all.", ("Back Porch", "Backyard"), ""),
+            # Another feature's request is answered, whatever two rooms it sounds like.
+            ("Is the power back on?", ("Back Porch", "Backyard"), "status")):
+        got = _in_a_home(text, *names)
+        check(f"page {text!r}, {names}: {want!r} ({got!r})", got == want)
+    got = _in_a_home("Page the back.", "Porch", "Garage",
+                     synonyms={"71": ["back porch"], "72": ["back lot"]})
+    check(f"page: two rooms by their synonyms are asked again too ({got!r})", got == "")
 
 
 def test_said_whole_name():

@@ -332,7 +332,7 @@ def test_a_room_clearly_named_wins_over_a_number_across_a_pause() -> None:
     # A name that only resembles what was said does not (a low threshold stands
     # in for a name that happens to come close).
     form = "I think it's seventy... six."
-    weak = matcher._match_words(matcher.normalize(form), ROOMS_7X, None, 0.2, 0.0)
+    weak = matcher._match_words(matcher.normalize(form), ROOMS_7X, None, 0.2, 0.0, form)
     check(f"{form!r} matches a name weakly ({weak})", weak[2] == "name" and weak[1] < 0.9)
     got = matcher.match(form, ROOMS_7X, None, 0.2, 0.0)
     check(f"{form!r} -> 76 over a weak name (got {got})", got == ("76", 0.85, "number"))

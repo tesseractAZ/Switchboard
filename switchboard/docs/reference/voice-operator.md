@@ -94,6 +94,12 @@ house" and "page everyone" stay so whatever else is said, unless a room's whole 
 
 A request with no feature word is matched as before: "Off." rings the Office.
 
+Two rooms that match almost equally well are asked again rather than guessed at. Since
+v0.131.1 one such tie is settled: a name said as one that holds the other's name, such
+as "the outdoor kitchen" where there is a Kitchen too ("I'm home. Get me the office." is
+no Home Office). A request to page that fits two rooms ("Page the back." with a Back
+Porch and a Backyard) is asked again as well; before, it rang every phone.
+
 The two exceptions sit *ahead* of room matching entirely: "wake me up" and
 "lights"/"automation" are tested first, so a room you literally name "Lights"
 would be shadowed by the automation flow.

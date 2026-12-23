@@ -497,7 +497,10 @@ def resolve_rooms_text(text: str, rooms: list, synonyms: dict | None = None,
     One confident match gives way to a feature word: part of a name, in a request
     that did not ask for the room (matcher.named_in_passing). "Is the power off?"
     rang the Office, whose name "off" begins, and "What time is it?" a handset
-    called Tim."""
+    called Tim.
+
+    A request to page that fits two rooms is asked again, not sent to every phone
+    (matcher.page_which)."""
     if matcher.is_wakeup_request(text):
         return "wakeup"
     if lights_match is not None and lights_match.is_automation_request(text):
@@ -507,6 +510,8 @@ def resolve_rooms_text(text: str, rooms: list, synonyms: dict | None = None,
     if ext and score >= ROOM_CONFIDENT and not (
             reason == "name" and matcher.named_in_passing(text, ext, rooms, synonyms)):
         return ext                 # exact/synonym/full-word/clipped-prefix room
+    if feat == "page" and reason == "ambiguous":
+        return matcher.page_which(text, rooms, synonyms, threshold)
     if feat:
         return feat                # clock | status | directory | announce | page
     if ext:

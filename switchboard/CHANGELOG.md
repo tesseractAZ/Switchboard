@@ -36,6 +36,11 @@ operator no longer rings the Office.**
   short or not, is all that was said ("Solar." for a Solarium), and when the request is
   to page it ("Page the kitch"). "Page everyone", "all" and "the house" are every
   phone, also with a Pool House. Requests with no feature word are matched as before.
+- **A room whose name holds another's could not be reached by voice.** With a Kitchen
+  and an Outdoor Kitchen, "the outdoor kitchen" says both names, so the operator asked
+  again each time, and "page the outdoor kitchen" rang every phone. The longer name now
+  wins when it was said as one. A request to page that still fits two rooms is asked
+  again, not sent to every phone.
 
 ## 0.131.0
 
