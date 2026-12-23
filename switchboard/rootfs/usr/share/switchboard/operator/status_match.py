@@ -37,20 +37,22 @@ _NAMES["house"] |= {"indoor", "indoors"}
 # power alone, and "the house temperature last night" with the present one.)
 _FILLER = set("""
     a about am an and any are around at can check could current currently d do does doing few
-    for from get give good have hear hello hey hi how hows i in is it its know let like look
-    looking me my need now of oh ok okay on or our please quick read reading readings report
+    for from get give good have hear hello hey hi how hows i in is it its just know let like look
+    looking me my need now of oh ok okay on operator or our please quick read reading readings report
     right s say see so some status tell thank thanks that the there this to today uh um update us
     want we what whats would yeah yes you
 """.split())
-# Words that go with one topic: what its report covers and, for the weather, when.
+# Words that go with one topic, and for the weather those that say when. "Usage" is
+# not one: the power report has no figure for it.
 _ALSO = {
     "power": set("""
-        back charged charging down full last left level long low making much off out panels percent
-        producing production still tonight up usage using will working
+        back charged charging connected down full last left level life long low making much off out
+        panels percent percentage producing production remaining running still tonight up will
+        working
         """.split()),
     "weather": set("""
-        afternoon be conditions evening going gonna later morning night raining rainy snow snowing
-        sunny tomorrow tonight week weekend will wind windy
+        afternoon be conditions evening going gonna later local morning night raining rainy snow
+        snowing sunny tomorrow tonight week weekend will wind windy
         """.split()),
     "house": set(),
 }
@@ -102,17 +104,20 @@ def topic_named(text: str) -> str:
     Stricter than match(), which reads a reply to "say power, weather, or house":
     nobody has asked this caller for a topic. The menu costs them one more
     question, and a wrong reading costs the answer, so a doubt goes to the menu:
-    a word not known here, two topics, or a temperature that could be either's."""
+    a word not known here, two topics, or a temperature that could be either's and
+    no request for the weather, whose report has one."""
     text = _POLITE.sub("", (text or "").lower())
     named, unsettled = set(), False
     for part in _BREAK.split(text):
         words = set(normalize(part))
-        if words == {"in"}:                            # "outside and in"
-            return ""
         topics = {cat for cat, names in _NAMES.items() if words & names}
         if not topics and words & _PLACES and (
                 not words & _TEMPERATURE or _HOUSE_TEMPERATURE.search(" ".join(normalize(part)))):
             topics = {"house"}
+        # "Status and the weather", "in and outside", "the temperature at home, and
+        # the weather": a part that names no topic and is still a question.
+        if not topics and words & (_PLACES | {"status", "in"}):
+            return ""
         if words & _TEMPERATURE and "house" not in topics:
             unsettled = True
         named |= topics

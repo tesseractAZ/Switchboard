@@ -128,7 +128,7 @@ def test_the_topic_named_to_the_operator() -> None:
             ("the house also the weather", ""), ("the house then the power", ""),
             ("the house or the weather", ""), ("house status plus the forecast", ""),
             ("the house and the battery", ""),
-            ("Hi, what's the weather at home?", "weather"), ("Status, weather.", "weather"),
+            ("Hi, what's the weather at home?", "weather"), ("Status, weather.", ""),
             ("solar, grid and battery", "power"), ("Does the house have power?", "power"),
             ("Is the house on battery?", "power"), ("what's the house's battery at", "power"),
             # A temperature goes with the weather or the house, never with power.
@@ -159,6 +159,11 @@ def test_the_topic_named_to_the_operator() -> None:
             ("I'm home. What's the temperature?", ""), ("I'm home. Status, please.", ""),
             ("What's the temperature, at home?", ""), ("At home, what's the temperature?", ""),
             ("How's the house, and what's the temperature?", ""),
+            # A part that names no topic can still be a question.
+            ("Can I get the status and the weather?", ""), ("Power and status.", ""),
+            ("What's the temperature in and outside the house?", ""),
+            ("What's the temperature outside and in right now?", ""),
+            ("What's the weather, and what's the temperature at the house?", ""),
             # Plain requests, with what a caller puts round them.
             ("Yeah, I'd like the weather.", "weather"), ("Okay, so what's the weather?", "weather"),
             ("Good morning, what's the weather?", "weather"),
@@ -170,9 +175,10 @@ def test_the_topic_named_to_the_operator() -> None:
             ("what's the indoor temperature", "house"), ("the house's temperature", "house"),
             ("the house\u2019s temperature", "house"), ("how warm is it inside", "house"),
             ("how long will the battery last tonight", "power"), ("battery level", "power"),
+            ("What's the battery percentage?", "power"), ("Operator, just the weather.", "weather"),
             ("how much solar are we making", "power"), ("is the power still out", "power"),
             ("is the power back on", "power"), ("is the grid down", "power"),
-            ("how much energy are we using", "power"), ("is the battery charging", "power"),
+            ("how much energy are we using", ""), ("is the battery charging", "power"),
             ("uh, how much battery is left", "power"), ("are the lights on in the house", "house"),
             ("status of the house", "house"), ("status at home", "house"),
             # Whole words only: the menu's fuzzy reading is for a reply to it.
