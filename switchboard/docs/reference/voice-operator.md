@@ -66,13 +66,34 @@ Say what you want:
 - **"Page everyone"** / **"intercom"** / **"all call"** — jumps to page-all ([Page all](paging-and-announcements.md#page-all--dial-34)).
 
 A **confident** room match wins over a feature word — an exact name, a configured
-synonym, a full-word hit, or a recognizer-clipped prefix (all score ≥ 0.9) — so a
+synonym, a full-word hit, or a recognizer-clipped prefix (all score ≥ 0.9, with the
+exception below) — so a
 handset named "Office", "Garage", even "Weather", still connects normally. A
 weaker, merely-fuzzy room match does *not* win: the feature word takes it. That
 ordering exists because neither pure precedence is right — a spoken "page" scores
 0.60 against a room named "Garage", exactly the 0.6 room threshold, which it
 clears, so room-first would send the caller to the Garage phone instead of the
 intercom.
+
+Since v0.131.1 part of a name is not enough beside a feature word. Any word of a
+request can be the start of a room's name, or begin with one, so "Is the power
+**off**?" rang the **Off**ice, "Is the power **back** on?" the **Back**yard, and "What
+**time** is it?" a handset called **Tim**. When a request holds a feature word, a room
+now wins only when
+
+- its whole name was heard ("Is the power off in the office?", or "in the back yard?"
+  for a Backyard);
+- the name, cut short or not, is all that was said ("Solar." where there is a
+  Solarium); or
+- the request is to page and any part of the name was heard ("Page the kitch.",
+  "Page, uh, Will." for William, "The kitch on the intercom.").
+
+The words for every phone are no part of a name in a request to page: "Page the
+house." with a Pool House, or "Page everyone." with an Eve, is every phone. "Page the
+house" and "page everyone" stay so whatever else is said, unless a room's whole name is.
+
+A request with no feature word is matched as before: "Off." rings the Office.
+
 The two exceptions sit *ahead* of room matching entirely: "wake me up" and
 "lights"/"automation" are tested first, so a room you literally name "Lights"
 would be shadowed by the automation flow.

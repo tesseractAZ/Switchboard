@@ -35,7 +35,7 @@ AMI_PORT = 5038
 #
 #   call    originate,call  Originate, Getvar, Hangup, Redirect
 #   status  system          the PJSIP lists, CoreShowChannels, PJSIPRegister,
-#                           PJSIPNotify
+#                           PJSIPNotify, Reload
 #
 # A single account used to hold both "originate" and "system", and with "system"
 # Asterisk lets an Originate run System/Exec/AGI, which made its secret a shell.
@@ -49,11 +49,13 @@ _ACTION_ACCOUNT = {
     "hangup": CALL,
     "redirect": CALL,
     "pjsipshowendpoints": STATUS,
+    "pjsipshowendpoint": STATUS,
     "pjsipshowcontacts": STATUS,
     "coreshowchannels": STATUS,
     "pjsipshowregistrationsoutbound": STATUS,
     "pjsipregister": STATUS,
     "pjsipnotify": STATUS,
+    "reload": STATUS,
 }
 # Each account's credentials file, written every boot by switchboard-config. The
 # call file is root-only; the status file is also readable by group asterisk,
@@ -1252,7 +1254,8 @@ def send_register(reg_name: str = "trunk-reg") -> bool:
     Asterisk ever retries it (a 75-min WAN blip left the trunk dead 24h that way,
     2026-08-09). AMI reports that state as "Rejected", and a failed attempt whose
     retry is already scheduled as "Rejected" too: this action cancels that retry,
-    so a caller that knows of one leaves it alone (rtpmon's _trunk_check).
+    so a caller that knows of one leaves it alone (rtpmon's _trunk_check). It is
+    also what gets a line out of "Unregistered" when no attempt is scheduled.
     True = Asterisk accepted the
     action; the REGISTER itself completes asynchronously, so the caller re-reads
     status next cycle rather than trusting this return.
@@ -1278,6 +1281,60 @@ def send_register(reg_name: str = "trunk-reg") -> bool:
         return False
     # OUR reply, by ActionID. The login's own untagged "Response: Success" is in
     # the same buffer, and counting it reported a refused kick as a sent one.
+    return any(b.get("actionid") == action_id
+               and (b.get("response") or "").lower() == "success" for b in blocks)
+
+
+# Asterisk's module that matches a call to an endpoint by the address it comes from.
+IDENTIFY_MODULE = "res_pjsip_endpoint_identifier_ip.so"
+
+
+def calls_matched(endpoint: str = "trunk") -> bool | None:
+    """Whether Asterisk can match a call to ``endpoint`` by the address it comes
+    from: an ``identify`` section for it is loaded. Asterisk looks up the host
+    name in that section when it loads it, and drops the section when the lookup
+    fails: every call from the provider is then refused as a stranger's, whatever
+    the registration says.
+
+    ``None`` when that could not be read, which is not "no": AMI did not answer,
+    it answered with an error (as for an endpoint that is not loaded), or the
+    list did not reach its end."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", endpoint or ""):
+        return None  # our own section ids only
+    try:
+        blocks = _ami_actions(
+            [["Action: PJSIPShowEndpoint", f"Endpoint: {endpoint}"]], timeout=4.0)
+    except (OSError, AMIError):
+        return None
+    if any(b.get("actionid") and (b.get("response") or "").lower() == "error"
+           for b in blocks):
+        return None
+    events = {(b.get("event") or "").lower() for b in blocks}
+    if "identifydetail" in events:
+        return True
+    return False if "endpointdetailcomplete" in events else None
+
+
+def reload_identifies() -> bool:
+    """Have Asterisk load its ``identify`` sections again, which looks their host
+    names up again. No call, phone or registration is touched, and a section
+    already loaded is kept when its lookup fails. True = Asterisk has done it;
+    the caller reads the result with :func:`calls_matched`. False = refused, or
+    no answer in time: while lookups fail, one can outlast the wait here, and
+    Asterisk goes on with it.
+
+    ★ NOT WHILE ASTERISK IS STARTING. It then answers True and puts the reload
+    off to the end of its start, and it ignores every phone until its start is
+    complete: a lookup that hangs would keep the phones out for as long.
+
+    ``Reload`` is authorised against ``config`` or ``system``, and the status
+    account holds ``system``, so this widens no AMI privilege."""
+    action_id = _next_action_id()
+    try:
+        blocks = _ami_command(["Action: Reload", f"Module: {IDENTIFY_MODULE}"],
+                              single_response=True, action_id=action_id)
+    except (OSError, AMIError):
+        return False
     return any(b.get("actionid") == action_id
                and (b.get("response") or "").lower() == "success" for b in blocks)
 

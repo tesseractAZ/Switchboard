@@ -422,8 +422,9 @@ def is_wakeup_request(transcript: str) -> bool:
 # caller (resolve_rooms_text) checks these AFTER a *confident* room match but
 # BEFORE a low-confidence fuzzy one — so a handset named after a feature keyword
 # ("Weather") still connects by name, yet a bare feature word ("page") isn't
-# swallowed by an unrelated room it merely rhymes with ("Garage"). Order below =
-# precedence among the feature words themselves.
+# swallowed by an unrelated room it merely rhymes with ("Garage"). They also come
+# before a confident match on part of a name that was not asked for (named_in_passing).
+# Order below = precedence among the feature words themselves.
 # Phrases are stored in NORMALIZED form (see feature_intent): apostrophes are
 # dropped so contractions join — "who's" -> "whos", "what's" -> "whats" — because
 # the transcript is normalized the same way before matching. Writing "who's here"
@@ -463,6 +464,96 @@ def feature_intent(transcript: str) -> str | None:
         if any(f" {p} " in low for p in phrases):
             return token
     return None
+
+
+# In a request to page, these are every phone and not a room,
+_EVERY_PHONE = frozenset(("all", "everybody", "everyone"))
+# and so are these with no other word beside them. With one they may be half of a
+# name, the other half misheard: "the pull house".
+_THE_HOUSE = frozenset(("entire", "home", "house", "phone", "phones", "whole"))
+# Every phone, whatever else is said, unless it is ruled out ("Don't page
+# everyone, page Will."). The filler words are gone: "page the whole house".
+_PAGE_ALL = re.compile(r"(?<!\bdont )\bpage (?:all|everybody|everyone"
+                       r"|(?:entire |whole )?house)\b")
+# The words that ask for it, which say nothing of whom to page. "Can you page" is
+# no sign of a Candace, nor "will you" of a Willow; "Page Will, I need him" is.
+_PAGING = frozenset(("page", "intercom", "ring", "buzz", "give", "send"))
+_ASKING = re.compile(r"(?<!\bpage )\b(?:can|could|will|would) (?:you|we|i|someone|somebody)\b")
+
+
+def _words(text: str) -> list[str]:
+    """Every word, filler too. "Don't" is one word, so not the whole name Don; the
+    "s" of "Tom's" stands apart, and leaves Tom."""
+    text = re.sub(r"n['’]t\b", "nt", (text or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", text).split()
+
+
+def _paged(transcript: str) -> list[str] | None:
+    """The words of a request to page that may say whom to page, or none when it
+    is for every phone. None when it is no such request.
+
+      "All right, page Will."  -> ["right", "will"]
+      "Page the whole house."  -> []
+      "What time is it?"       -> None"""
+    heard = _words(transcript)
+    if "page" not in heard and feature_intent(transcript) != "page":
+        return None
+    said = [w for w in _ASKING.sub(" ", " ".join(heard)).split()
+            if w not in FILLER and w not in _HESITATIONS]
+    if _PAGE_ALL.search(" ".join(said)):
+        return []
+    said = [w for w in said if w not in _PAGING and w not in _EVERY_PHONE]
+    return [] if set(said) <= _THE_HOUSE else said
+
+
+def named_in_passing(transcript: str, ext: str, rooms: list[dict],
+                     synonyms: dict | None = None) -> bool:
+    """Whether a request for a feature holds the name of room ``ext`` only by
+    accident. match() takes a word that begins a room's word, or is begun by one,
+    for the name with its end cut off or misheard, and any word of a request can
+    be that. Beside a feature word it is a sign of the room only when
+
+    - the whole name was heard, as it is written or split or run together,
+    - the name, cut short or not, is all that was said, or
+    - the request is to page, and it was not the words for every phone, or those
+      that ask, that made the match. A wrong answer here rings one phone; to page
+      instead would ring them all.
+
+      "Is the power off?"                 Office    -> True
+      "Is the power off in the office?"   Office    -> False
+      "Is the grid up in the back yard?"  Backyard  -> False
+      "Solar."                            Solarium  -> False
+      "The time, please."                 Tim       -> True
+      "Page the kitch."                   Kitchen   -> False
+    """
+    heard = _words(transcript)
+    spelled = [NUM_WORDS.get(w, w) for w in heard]
+    runs = {"".join(spelled[i:i + n]) for i in range(len(spelled)) for n in (1, 2, 3, 4)}
+    # "Is the power on?" says more than the start of "Power Room".
+    said = [w for w in heard if w not in _HESITATIONS and (w not in FILLER or w in ("is", "on"))]
+    paged = _paged(transcript)
+    names = [str(r.get("name", ext)) for r in rooms if str(r.get("ext", "")).strip() == ext]
+    for name in names + list((synonyms or {}).get(ext, [])):
+        ptoks = normalize(name)
+        if not ptoks:
+            continue
+        # "room" is no sign of which room, and it is part of the name all the same.
+        words = [w for w in _words(name) if w == "room" or w not in FILLER]
+        whole = {NUM_WORDS.get(w, w) for w in words}
+        if whole <= runs or "".join(NUM_WORDS.get(w, w) for w in _words(name)) in runs:
+            return False
+        if (all(any(w.startswith(h) for w in words) for h in said)
+                and not set(said) <= _EVERY_PHONE):          # "All call." is no Allison
+            return False
+        if paged is None:
+            # All that was said, and misheard by a letter: "Power room." for the
+            # Powder Room.
+            told = " ".join(w for w in heard if w == "room" or w not in FILLER)
+            if difflib.SequenceMatcher(None, told, " ".join(words)).ratio() >= _NAME_CONFIDENT:
+                return False
+        elif _score(paged, " ".join(paged), ptoks) >= _NAME_CONFIDENT:
+            return False
+    return True
 
 
 def match(transcript: str, rooms: list[dict], synonyms: dict | None = None,

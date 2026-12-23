@@ -1,7 +1,41 @@
 # Changelog
 
-Recent releases. Releases up to 0.128.0 are in the
+Recent releases. Releases up to 0.129.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.131.1
+
+**Incoming calls work again by themselves after a start with no network. An outside
+line left "Unregistered" is registered again. "Is the power off?" said to the
+operator no longer rings the Office.**
+
+- **Incoming calls could be refused while the line read "Registered".** Asterisk
+  accepts the provider's calls only from the address it looked up at start. When the
+  add-on started before the network was up, as after a power cut, that lookup failed,
+  the line registered by itself later, and every incoming call was refused, with no
+  alert, until a restart. The watchdog now checks for this, and has Asterisk look the
+  address up again from the second check in a row that finds it missing. No call or
+  phone is interrupted.
+- **`sensor.switchboard_trunk_health` has a new attribute, `inbound_matched`**: whether
+  Asterisk has an address to recognise the provider's calls by. Its states are
+  unchanged. A line without one counts as down for the outside-line alert, also for a
+  trunk set not to register (`registns: false`).
+- **An outside line could stay "Unregistered".** A re-register un-registers the
+  line first. A provider slow to answer that made Asterisk drop the new
+  registration and schedule no other, and the watchdog passed over the state:
+  inbound calls stayed dead until a restart. It now sends a re-register from the
+  second check in a row that reads `Unregistered`, at most one per check. The alert
+  card says so when one was sent.
+- **The operator took words of a request for room names.** A word that begins any word
+  of a room's name, or begins with one, counts as that name cut short or misheard
+  ("Base" for Basement), and a room beat a feature word. So "Is the power
+  off?" rang the Office, "Is the power back on?" a Backyard, "House status" a
+  Pool House, and "What time is it?" a handset called Tim.
+- **Now part of a name is not enough beside a feature word.** The room is still rung
+  when its whole name is heard ("Is the power off in the office?"), when the name, cut
+  short or not, is all that was said ("Solar." for a Solarium), and when the request is
+  to page it ("Page the kitch"). "Page everyone", "all" and "the house" are every
+  phone, also with a Pool House. Requests with no feature word are matched as before.
 
 ## 0.131.0
 
@@ -455,39 +489,3 @@ number that begins a longer one.**
   numbers wait and gives the reference-home and prefix-mode plans. It no longer calls the gateway's SSH shell
   authoritative: a `set` + `commit` there has been seen not to take effect, so
   settings are written in the web UI or the HTTP API and read back after a reboot.
-
-## 0.129.0
-
-**A wake-up can be cancelled when the phone line turns "cancel" into a
-sound-alike, and a call that understood nothing says the wake-up is still set.**
-
-- **A "cancel" that comes back as another word now cancels.** Telephone audio
-  loses most of an "s", and the recogniser wrote "cancel" as "Campbell." and
-  "Campful." on 2026-08-21 and as "Okay, I'm full." and "Campful." on
-  2026-11-23, the second time with the prompt hint added after the first in
-  place. Both times nothing matched and the wake-up being called off rang. When
-  a wake-up is set, a reply shaped like "cancel" (the whole reply, at most two
-  words besides fillers such as "okay") now cancels it, as the word does. With
-  no wake-up set it counts as not understood. Times are read first, as before.
-  Checked against 1,288 recordings of 28 synthetic voices sent through the same
-  8 kHz channel and recogniser: 535 of 560 spoken cancels now cancel (516
-  before), and none of the 728 spoken times and other replies becomes one.
-- **A "don't" stops a cancel.** "I don't want to cancel" and "never mind, keep
-  it" used to cancel. A "don't", "not", "keep" or "leave" anywhere in the reply
-  now cancels nothing; the reply counts as not understood. An echo of the recogniser's own
-  prompt, which read as a cancel or as 6:53 PM, now does nothing.
-- **A call that understood nothing ends with the wake-up that is still set.**
-  It used to end "No wake-up call was set", which was false whenever one was. It
-  now plays the recording that opens the call, "You already have a wake-up
-  call…", and the time.
-- **Two kinds of reply no longer replace a wake-up with the wrong time.** A
-  zero with no other number after it ("Oh.", or whisper's "Oh, oh, oh." on
-  noise) was read as the hour 0 and set midnight. A length of time ("ten more
-  minutes", "one second") was read as that hour. Both now count as not
-  understood. "Oh seven hundred", "seven oh five", "zero zero thirty" and
-  "ten past seven" read as before.
-- **A recording with no speech in it is not transcribed.** When nothing rose
-  above the silence threshold, whisper still answered something, and any
-  answer could act on the wake-up. The attempt now counts as a miss.
-- **Each wake-up recording leaves a line in the log** with its length and why
-  it ended, never the words, as the operator's recordings already do.

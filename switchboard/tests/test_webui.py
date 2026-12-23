@@ -983,11 +983,13 @@ _ACTION_CLASSES = {
     "hangup": {"system", "call"},
     "redirect": {"call"},
     "pjsipshowendpoints": {"system"},
+    "pjsipshowendpoint": {"system"},
     "pjsipshowcontacts": {"system"},
     "pjsipnotify": {"system"},
     "coreshowchannels": {"system", "reporting"},
     "pjsipshowregistrationsoutbound": {"system", "reporting"},
     "pjsipregister": {"system"},
+    "reload": {"config", "system"},
 }
 
 
@@ -1455,6 +1457,94 @@ def test_an_ami_that_cannot_answer_about_the_trunk_is_not_no_trunk() -> None:
         f"EventList: Complete\r\nListItems: 0\r\nRegistered: 0\r\nNotRegistered: 0\r\n\r\n"])
     check("trunk: a real empty list is {} (no trunk configured)",
           _with_socket(fake, ami.get_registrations_or_none) == {})
+
+
+def _endpoint_detail(*events, end=True):
+    """The script of a PJSIPShowEndpoint answer: `events` as (name, fields) after
+    the EndpointDetail, and the Complete unless `end` is false."""
+    def script(ids):
+        tag = f"ActionID: {ids[0]}\r\n"
+        return [f"Response: Success\r\n{tag}EventList: start\r\nMessage: Following are Events "
+                "for each object associated with the Endpoint\r\n\r\n",
+                f"Event: EndpointDetail\r\n{tag}ObjectType: endpoint\r\nObjectName: trunk\r\n\r\n",
+                *(f"Event: {name}\r\n{tag}{fields}\r\n\r\n" for name, fields in events),
+                *([f"Event: EndpointDetailComplete\r\n{tag}EventList: Complete\r\n"
+                   f"ListItems: {len(events) + 1}\r\n\r\n"] if end else [])]
+    return script
+
+
+def test_a_call_is_matched_only_while_its_identify_is_loaded() -> None:
+    """Asterisk drops an identify whose host name it cannot look up, and lists the
+    endpoint without it: a whole answer with none is "no", and anything less than
+    a whole answer is not."""
+    auth = ("AuthDetail", "ObjectType: auth\r\nObjectName: trunk-auth")
+    aor = ("AorDetail", "ObjectType: aor\r\nObjectName: trunk-aor")
+    ident = ("IdentifyDetail", "ObjectType: identify\r\nObjectName: trunk-identify\r\n"
+                               "Match: 198.51.100.7/255.255.255.255\r\nEndpoint: trunk\r\n"
+                               "EndpointName: trunk")
+    for name, script, want in (
+            ("loaded", _endpoint_detail(auth, aor, ident), True),
+            ("dropped", _endpoint_detail(auth, aor), False),
+            ("cut short", _endpoint_detail(auth, aor, end=False), None),
+            ("cut short after it", _endpoint_detail(auth, ident, end=False), True),
+            ("no answer at all", lambda ids: [], None),
+            ("no such endpoint", lambda ids: [
+                f"Response: Error\r\nActionID: {ids[0]}\r\nMessage: Unable to retrieve "
+                "endpoint trunk\r\n\r\n"], None),
+            # Sent after the list has begun, and the list is ended all the same.
+            ("an error within a whole list", lambda ids: [
+                *_endpoint_detail(auth, end=False)(ids),
+                f"Response: Error\r\nActionID: {ids[0]}\r\nMessage: Unable to format "
+                "endpoint trunk\r\n\r\n", _endpoint_detail()(ids)[-1]], None),
+            ("refused", lambda ids: [
+                f"Response: Error\r\nActionID: {ids[0]}\r\nMessage: Permission denied\r\n\r\n"],
+             None)):
+        fake = _ScriptedAMISocket(script)
+        got = _with_socket(fake, ami.calls_matched)
+        check(f"calls matched, {name}: {want} ({got})", got is want)
+        check(f"calls matched, {name}: asks for the outside line's endpoint, as status",
+              b"Action: PJSIPShowEndpoint\r\nEndpoint: trunk\r\n" in fake.sent)
+    def _down():
+        raise ConnectionRefusedError
+    real = ami._ami_actions
+    try:
+        ami._ami_actions = lambda *a, **k: _down()
+        check("calls matched, AMI down: not read", ami.calls_matched() is None)
+        asked = []
+        ami._ami_actions = lambda actions, timeout=2.5: asked.append(timeout) or []
+        for bad in ("trunk\r\nAction: Originate", "a b", "", None):
+            check(f"calls matched: {bad!r} is not asked", ami.calls_matched(bad) is None)
+        check("calls matched: nothing was sent for those", asked == [])
+        ami.calls_matched()
+        check("calls matched: the watchdog's 4 s, not the status poll's", asked == [4.0])
+    finally:
+        ami._ami_actions = real
+
+
+def test_the_reload_is_of_the_one_module_and_true_only_when_done() -> None:
+    for name, answer, want in (
+            ("done", "Response: Success\r\n{}Message: Module Reloaded\r\n\r\n", True),
+            ("another one is running", "Response: Error\r\n{}Message: A reload is in progress"
+             "\r\n\r\n", False),
+            ("no such module", "Response: Error\r\n{}Message: No such module\r\n\r\n", False),
+            ("another action's success", "Response: Success\r\nActionID: x\r\n\r\n", False),
+            ("no answer in time", "", False)):
+        fake = _ScriptedAMISocket(
+            lambda ids, a=answer: [a.format(f"ActionID: {ids[0]}\r\n")] if a else [])
+        got = _with_socket(fake, ami.reload_identifies)
+        sent = fake.sent
+        check(f"reload, {name}: {want} ({got})", got is want)
+        check(f"reload, {name}: the one module, never all of them",
+              sent.count(b"Action: Reload\r\n") == 1
+              and b"Action: Reload\r\nModule: res_pjsip_endpoint_identifier_ip.so\r\n" in sent)
+    real = ami._ami_command
+    def _refused(*a, **k):
+        raise ami.AMIError("authentication failed")
+    ami._ami_command = _refused
+    try:
+        check("reload, AMI down: not done", ami.reload_identifies() is False)
+    finally:
+        ami._ami_command = real
 
 
 def test_the_single_list_reads_keep_their_own_timeout() -> None:
