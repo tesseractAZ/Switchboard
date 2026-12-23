@@ -59,6 +59,12 @@ def agi(command: str) -> str:
     return sys.stdin.readline().strip()
 
 
+def get_var(name: str) -> str:
+    """A channel variable's value, or '' when it is not set."""
+    m = re.fullmatch(r"200 result=1 \((.*)\)", agi(f"GET VARIABLE {name}"))
+    return m.group(1) if m else ""
+
+
 def stream(soundfile: str) -> None:
     agi(f'STREAM FILE {soundfile} ""')
 
@@ -111,7 +117,7 @@ def transcripts_allowed() -> bool:
     The same policy as switchboard-stt's transcripts_allowed() and the assistant
     AGI's _journal_words: the `assistant_transcripts` option, and FAILS CLOSED —
     only a policy that was read and says true lets the words through, because
-    the journal is served to anyone with log access and kept about two days."""
+    the journal is served to anyone with log access and kept a few days."""
     section = load_features().get("assistant")
     return isinstance(section, dict) and section.get("transcripts") is True
 

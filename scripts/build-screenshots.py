@@ -82,7 +82,7 @@ CALLS = [
 WAKEUPS = [{"ext": "105", "label": "Bedroom", "hhmm": "06:30", "target_epoch": 9999999999}]
 # The shape /api/status serves: no provider host since v0.119.4
 # (tests/test_app.py, test_the_screenshot_fixture_pictures_the_trunk_the_api_serves).
-TRUNK = {"enabled": True, "registration": "Registered"}
+TRUNK = {"enabled": True, "registration": "Registered", "detail": ""}
 NOW = 1784596400  # fixed clock so re-runs are byte-stable
 
 CHROME_CANDIDATES = [

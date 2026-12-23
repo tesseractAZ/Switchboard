@@ -70,7 +70,7 @@ CONTACTS = (
 ).encode()
 
 # A PJSIPShowRegistrationsOutbound capture. This add-on's outbound registration
-# section is [trunk-reg]; Status is Registered/Unregistered/Rejected/Stopped. The
+# section is [trunk-reg]; Status is Registered/Unregistered/Rejected. The
 # terminator (OutboundRegistrationDetailComplete) must NOT be read as a
 # registration even though it shares the OutboundRegistration* prefix.
 REGISTRATIONS = (

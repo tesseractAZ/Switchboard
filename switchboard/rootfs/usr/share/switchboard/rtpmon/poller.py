@@ -1064,16 +1064,31 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
 # Trunk registration watchdog.
 #
 # Found live 2026-08-09: a 75-minute WAN outage exhausted Asterisk's default
-# max_retries and the trunk registration entered its TERMINAL "Rejected" state —
+# max_retries and Asterisk gave the trunk registration up —
 # inbound calling was dead for 24 hours and NOTHING alerted, because this poller
 # deliberately tracks only the digit-named phone endpoints and no other component
 # watches registrations at all. Two defenses now exist: switchboard-config sets
-# max_retries=10000 (so the terminal state ~never arises), and this watchdog
-# publishes the status as a sensor, auto-kicks a Rejected registration
-# (`pjsip send register`), and notifies if it stays down.
+# max_retries=10000 (so that state ~never arises), and this watchdog
+# publishes the status as a sensor, sends a re-register (PJSIPRegister) for a
+# "Rejected" registration unless Asterisk is known to be about to retry, and
+# notifies if it stays down.
+#
+# ★ "Rejected" IS NOT "GIVEN UP", NOR "REFUSED" (v0.131.0). This block and
+# _trunk_check called it a terminal state. Asterisk reports it after ANY failed
+# attempt, with the next one scheduled or not, and whether the provider refused
+# the registration or never answered: on 2026-12-20 a provider silent for about
+# three minutes was published as "Rejected", and sent a re-register while
+# Asterisk was retrying every 60 s. webui/trunk_reason.py reads which it was from
+# Asterisk's own log line. The state published is still AMI's word, which
+# automations may match; `detail` and `retrying` say what it stands for.
 # --------------------------------------------------------------------------- #
 TRUNK_REG_NAME = "trunk-reg"
 TRUNK_MIN_CYCLES = 2       # consecutive bad settled cycles before notifying
+# How far off Asterisk's next attempt may be and still be left to it: the longest
+# wait switchboard-config sets (forbidden_retry_interval). A provider can ask for
+# any wait in a Retry-After, which Asterisk obeys before its own settings: an hour
+# would hold the line down for that hour, however soon the provider is back.
+TRUNK_RETRY_MAX_S = 300
 
 
 def _positive_int(v):
@@ -1103,8 +1118,8 @@ def trunk_enabled(opts: dict) -> bool:
 
 def trunk_transition(status: str, st: dict, settled: bool = True) -> str:
     """Pure state machine for the trunk-registration alert. `status` is the
-    OutboundRegistrationDetail status (Registered / Unregistered / Rejected /
-    Stopped) or '' when AMI had no registration to report. Only 'Registered'
+    OutboundRegistrationDetail status (Registered / Unregistered / Rejected)
+    or '' when AMI had no registration to report. Only 'Registered'
     counts as healthy; '' is treated as bad (a trunk configured to register that
     reports NO registration object is exactly the silent-death shape). Mirrors
     outage_transition's discipline: warm-up cycles never count toward the alert,
@@ -1224,10 +1239,41 @@ def _trunk_send(message: str, title: str, **kw) -> bool | None:
         return False
 
 
+def _trunk_left_to_asterisk(reason) -> bool:
+    """Asterisk is known to have its next attempt scheduled, and soon."""
+    return bool(reason and reason.retrying and reason.left_s <= TRUNK_RETRY_MAX_S)
+
+
+def _trunk_down_text(status: str, reason=None, kicked: bool = False) -> str:
+    """The 'down' card. `reason` (trunk_reason.Reason) is why the registration
+    fails, or None when Asterisk's log does not say: then the card gives AMI's
+    status and claims no cause. `kicked`: a re-register was sent on this check."""
+    if reason is None:
+        what = f"The outside line's SIP registration is {status or 'missing'}"
+    else:
+        what = "The outside line is not registered" + {
+            "no answer": ": the provider has not answered",
+            "refused": f": the provider refused the registration (SIP {reason.code})",
+            "provider error": f": the provider answered with an error (SIP {reason.code})",
+        }.get(reason.what, "")
+        if not reason.retrying:
+            what += ", and Asterisk has stopped trying"
+    if kicked:
+        then = "An automatic re-register has been sent; if"
+    elif _trunk_left_to_asterisk(reason):
+        then = "Asterisk keeps trying by itself; if"
+    else:
+        then = "If"
+    check = ("the trunk's username and password"
+             if reason is not None and reason.what == "refused" else "the WAN link")
+    return (f"{what} — inbound calls will fail until it recovers. {then} this alert does "
+            f"not clear within a few minutes, check {check} and the VoIP.ms portal.")
+
+
 def _trunk_event(event: str, status: str, st: dict, alerts_on: bool,
-                 kicked: bool = False) -> None:
+                 kicked: bool = False, reason=None) -> None:
     """Post the 'down' or 'up' of trunk_transition and note what became of it.
-    `kicked`: a re-register was sent on this check, which the 'down' then says.
+    `kicked` and `reason` are for the 'down' card's words (_trunk_down_text).
 
     The latch is written BEFORE the post (see the note on write order above
     OUTAGE_STATE_PATH): a 'down' as not shown and unconfirmed, an 'up' as
@@ -1239,13 +1285,8 @@ def _trunk_event(event: str, status: str, st: dict, alerts_on: bool,
         st.update(at=time.time(), announced=False, owed=None)
         if alerts_on:
             _trunk_save(st, posting=True)
-            result = _trunk_send(
-                f"The outside line's SIP registration is {status or 'missing'} — "
-                "inbound calls will fail until it recovers. "
-                f"{'An automatic re-register has been sent; if' if kicked else 'If'}"
-                " this alert does not clear within "
-                "a few minutes, check the WAN link and the VoIP.ms portal.",
-                "Switchboard: outside line down")
+            result = _trunk_send(_trunk_down_text(status, reason, kicked),
+                                 "Switchboard: outside line down")
         st["announced"] = bool(result)
         st["card_out"] = bool(st.get("card_out")) or result is not False
     else:
@@ -1326,7 +1367,8 @@ def _trunk_owed(st: dict, alerts_on: bool) -> None:
 
 
 def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
-    """One watchdog cycle: read status, auto-kick if Rejected, publish, notify.
+    """One watchdog cycle: read status, re-register if Asterisk may have given
+    up, publish, notify.
     Every step best-effort — the link-health loop must never die on trunk work.
 
     Returns the registration status string (or None when AMI could not answer),
@@ -1345,10 +1387,22 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
         return None
     reg = regs.get(TRUNK_REG_NAME) or {}
     status = (reg.get("status") or "").strip()
+    # Read before any re-register, whose own failure would be the newest line.
+    try:
+        import trunk_reason
+        reason = trunk_reason.explain(status)
+    except Exception:  # noqa: BLE001 — a cause nobody could read is an unknown one
+        reason = None
     kicked = False
-    if status.lower() in ("rejected", "stopped"):
-        # Terminal states: Asterisk will never retry on its own. Kick first,
+    if status.lower() in ("rejected", "stopped") and not _trunk_left_to_asterisk(reason):
+        # Asterisk has given up, or will wait long, or its log does not say. Kick,
         # then let next cycle's status read tell us whether it worked.
+        #
+        # Never while it is retrying. PJSIPRegister cancels the retry already
+        # scheduled, un-registers, and registers 1 to 10 s later. If the provider
+        # has not answered the un-register by then, pjproject drops the
+        # REGISTER (PJSIP_EBUSY) and schedules nothing, and an answer that
+        # arrives after that leaves the line "Unregistered" with no attempt to come.
         try:
             import ami
             kicked = bool(ami.send_register(TRUNK_REG_NAME))
@@ -1363,10 +1417,15 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
             {"friendly_name": "Switchboard trunk registration",
              "icon": "mdi:phone-voip" if status.lower() == "registered"
                      else "mdi:phone-alert",
-             # AMI reports NextReg as seconds-until-refresh, and it reads "0"
-             # whenever the registration is not currently counting down — which
-             # is most of the time we look at it. Publish it only when it is a
-             # real countdown, so the attribute never implies "refresh overdue".
+             # Why it is failing, in words, and whether Asterisk has another
+             # attempt scheduled: None when registered, or when its log does
+             # not say (see trunk_reason).
+             "detail": reason.detail if reason else None,
+             "retrying": reason.retrying if reason else None,
+             # AMI's NextReg, when it is a real countdown. Asterisk 20 registers
+             # with pjproject's automatic refresh off, for which pjproject always
+             # reports 0, so this has been None on every version so far. Kept
+             # because consumers may read the key.
              "next_reg_s": _positive_int(reg.get("next_reg")),
              "auto_reregister_attempts": st.get("kicks", 0),
              "last_kick_sent": kicked or None,
@@ -1386,7 +1445,7 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
         pass
     event = trunk_transition(status, st, settled)
     if event:
-        _trunk_event(event, status, st, alerts_on, kicked)
+        _trunk_event(event, status, st, alerts_on, kicked, reason)
     return status or "unknown"
 
 

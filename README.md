@@ -9,7 +9,7 @@ and handset announcement, which it tracks until a ledger records whether it
 arrived.
 
 > **Scale:** ten supervised services and about 28,000 lines of service code.
-> **Verification:** 2,309 tests, mutation testing on selected releases, and CodeQL
+> **Verification:** 2,335 tests, mutation testing on selected releases, and CodeQL
 > `security-extended` full scans on every pull request.
 > **Runtime:** a narrowed AppArmor profile; G.711 µ-law is the only codec on the
 > wire, so calls are never converted between codecs; speech recognition and
@@ -124,9 +124,10 @@ in [Health monitoring & sensors](switchboard/docs/reference/health-monitoring.md
   re-qualified within 4 s of start-up, so phones are callable at once instead of
   waiting out their re-register interval.
 - **Trunk self-recovery.** The registration retries for about seven days rather
-  than Asterisk's default ten attempts. A watchdog sends a native `PJSIPRegister`
-  whenever the registration reads Rejected or Stopped, and publishes
-  `sensor.switchboard_trunk_health`.
+  than Asterisk's default ten attempts. A watchdog publishes
+  `sensor.switchboard_trunk_health`, with the reason a registration failed (no
+  answer, or refused), and sends a native `PJSIPRegister` for a rejected
+  registration that Asterisk is not known to be retrying soon.
 
 ### Per-call media quality
 
@@ -287,7 +288,7 @@ reporting process are in [SECURITY.md](switchboard/SECURITY.md).
 
 ## How it's verified
 
-- **2,309 tests** (about 53,000 lines) run in CI on pull requests and pushes to
+- **2,335 tests** (about 54,000 lines) run in CI on pull requests and pushes to
   `main`.
 - **Mutation testing on selected releases.** Releases 0.77–0.80 and 0.96–0.100
   applied 130 deliberate defects to the source, and their release records count

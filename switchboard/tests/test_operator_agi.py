@@ -25,6 +25,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 _OPERATOR_AGI = _ROOT / "rootfs" / "var" / "lib" / "asterisk" / "agi-bin" / "switchboard-operator.agi"
 _SPEECH = _ROOT / "rootfs" / "usr" / "share" / "switchboard" / "operator" / "agi_speech.py"
+_STATUS_AGI = _ROOT / "rootfs" / "var" / "lib" / "asterisk" / "agi-bin" / "switchboard-status.agi"
 _WAKEUP_AGI = _ROOT / "rootfs" / "var" / "lib" / "asterisk" / "agi-bin" / "switchboard-wakeup.agi"
 
 _failures = 0
@@ -270,6 +271,157 @@ def test_listen_now_says_what_it_recorded() -> None:
         check("listen: the recording is still deleted", not os.listdir(tmp))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- #
+# A status topic named to the operator is answered directly (v0.131.0)
+#
+# 2026-12-20: "Weather." was understood at 16:48:06 and handed over as "status"
+# alone, so the caller heard the status menu, a beep and a request to say it
+# again; the forecast began 16 s later, 43.5 s into the call.
+# --------------------------------------------------------------------------- #
+
+def _operator_call(*heard: str) -> tuple[list, str]:
+    """One operator call in which switchboard-stt prints each of `heard` in turn.
+    Returns the channel variables set, in order, and the log."""
+    mod = _operator()
+    sent, replies = [], list(heard)
+    mod.read_env = lambda: {}
+    mod.agi = lambda cmd: (sent.append(cmd), "200 result=0")[1]
+    mod._stt_start = lambda args, wav: None
+    mod._stt_finish = lambda proc: replies.pop(0)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        mod.main()
+    return [tuple(c.split(" ", 3)[2:]) for c in sent if c.startswith("SET VARIABLE")], err.getvalue()
+
+
+def test_the_operator_hands_over_the_topic_it_heard() -> None:
+    for topic in ("power", "weather", "house"):
+        got, log = _operator_call(f"status:{topic}")
+        check(f"operator topic {topic}: {got}",
+              got == [("OP_TOPIC", f'"{topic}"'), ("OP_RESULT", '"status"')])
+        check(f"operator topic {topic}: logged", f"[operator] status intent topic={topic}\n" in log)
+    got, log = _operator_call("status")
+    check(f"operator, a bare status: the menu ({got})", got == [("OP_RESULT", '"status"')])
+    check("operator, a bare status: logged as before", "[operator] status intent\n" in log)
+    got, _log = _operator_call("", "status:weather")
+    check(f"operator, understood at the second try ({got})",
+          got == [("OP_TOPIC", '"weather"'), ("OP_RESULT", '"status"')])
+
+
+def test_only_a_known_topic_reaches_the_channel() -> None:
+    """The variable holds one of three words of the operator's own, whatever the
+    recognizer printed, and only for a status request."""
+    for printed in ("status:", "status:lights", "status:Weather", "status:weather power",
+                    'status:weather" ,x', "status:weather:x"):
+        got, _log = _operator_call(printed)
+        check(f"operator, {printed!r}: the menu ({got})", got == [("OP_RESULT", '"status"')])
+    for token in ("wakeup", "automation", "clock", "directory", "announce", "page"):
+        got, _log = _operator_call(f"{token}:weather")
+        check(f"operator, {token} with a topic: the feature alone ({got})",
+              got == [("OP_RESULT", f'"{token}"')])
+    got, _log = _operator_call("74")
+    check(f"operator, a room is connected as before ({got})",
+          got == [("OP_TARGET", '"74"'), ("OP_RESULT", '"connect"')])
+
+
+def test_the_operators_topics_are_the_status_menus() -> None:
+    """The operator AGI imports nothing from operator/, so it spells the topics out."""
+    match = SourceFileLoader("status_match_topics", str(_SPEECH.with_name("status_match.py"))
+                             ).load_module()
+    check("topics: the operator's list is status_match's", _operator()._STATUS_TOPICS == match.TOPICS)
+
+
+def _status_call(variable: str | None, *replies: str) -> tuple[list, list, str]:
+    """One run of switchboard-status.agi. `variable` is OP_TOPIC on the channel
+    (None: not set); `replies` are the transcripts of the caller's answers, and a
+    caller past them says nothing. Returns what was spoken, the AGI commands sent
+    and the log. The reports are stood in for, by the names of their topics."""
+    import sys
+    import types
+    names = ("agi_speech", "ha_reports", "status_match")
+    saved, path = {k: sys.modules.get(k) for k in names}, list(sys.path)
+    sp = _speech()
+    said, sent, answers = [], [], list(replies)
+
+    def _agi(cmd):
+        sent.append(cmd)
+        if cmd == "GET VARIABLE OP_TOPIC" and variable is not None:
+            return f"200 result=1 ({variable})"
+        return "200 result=0"
+    sp.agi, sp.read_env = _agi, lambda: {}
+    sp.load_features = lambda: {}
+    sp.say_or = lambda text, *_a: said.append(text)
+    sp.listen = lambda tag, attempt: answers.pop(0) if answers else ""
+    reports = types.ModuleType("ha_reports")
+    reports.power_report = lambda opts: "<power>"
+    reports.weather_report = lambda: "<weather>"
+    reports.house_report = lambda: "<house>"
+    err = io.StringIO()
+    try:
+        sys.modules.update(agi_speech=sp, ha_reports=reports, status_match=SourceFileLoader(
+            "status_match_agi", str(_SPEECH.with_name("status_match.py"))).load_module())
+        mod = SourceFileLoader("sb_status_agi", str(_STATUS_AGI)).load_module()
+        with contextlib.redirect_stderr(err):
+            mod.main()
+    finally:
+        sys.path[:] = path
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    return said, sent, err.getvalue()
+
+
+_MENU = "Status menu. Say power, weather, or house. Or say goodbye."
+_MORE = "Anything else? Say power, weather, house, or goodbye."
+_AGAIN = "I didn't catch that. Say power, weather, house, or goodbye."
+
+
+def test_status_answers_the_operators_topic_without_the_menu() -> None:
+    for topic in ("power", "weather", "house"):
+        said, _sent, log = _status_call(topic, "goodbye")
+        check(f"status, {topic} from the operator: answered first ({said})",
+              said == [f"<{topic}>", _MORE, "Goodbye."])
+        check(f"status, {topic} from the operator: logged",
+              f"[status] topic={topic} from the operator\n" in log)
+    said, _sent, _log = _status_call("weather", "power", "", "")
+    check(f"status: another topic can still be asked for ({said})",
+          said == ["<weather>", _MORE, "<power>", _MORE, _AGAIN, "Okay, goodbye."])
+
+
+def test_status_dialled_directly_still_opens_with_the_menu() -> None:
+    for variable in (None, "", "lights", "Weather", "weather power"):
+        said, sent, log = _status_call(variable, "weather", "goodbye")
+        check(f"status, OP_TOPIC {variable!r}: the menu first ({said})",
+              said == [_MENU, "<weather>", _MORE, "Goodbye."])
+        check(f"status, OP_TOPIC {variable!r}: nothing said to come from the operator",
+              "from the operator" not in log)
+    check("status: the variable is read once", sent.count("GET VARIABLE OP_TOPIC") == 1)
+
+
+def test_the_operators_topic_is_one_of_the_eight_answers() -> None:
+    for variable, first in ((None, []), ("house", ["<house>"])):
+        said, _sent, _log = _status_call(variable, *["power"] * 20)
+        answers = [s for s in said if s.startswith("<")]
+        check(f"status, OP_TOPIC {variable!r}: eight answers in all ({len(answers)})",
+              len(answers) == 8 and answers[:len(first)] == first and said[-1] == "Goodbye.")
+
+
+def test_a_channel_variable_is_read_as_asterisk_answers_it() -> None:
+    """res_agi.c, handle_getvariable: `200 result=1 (<value>)`, or
+    `200 result=0` when the variable is not set."""
+    sp = _speech()
+    for reply, want in (("200 result=1 (weather)", "weather"), ("200 result=1 ()", ""),
+                        ("200 result=1 (a (b) c)", "a (b) c"), ("200 result=0", ""),
+                        ("511 Command Not Permitted on a dead channel or intercept routine", ""),
+                        ("", "")):
+        asked = []
+        sp.agi = lambda cmd: (asked.append(cmd), reply)[1]  # noqa: B023
+        check(f"get_var: {reply!r} -> {want!r}", sp.get_var("OP_TOPIC") == want)
+        check("get_var: the command", asked == ["GET VARIABLE OP_TOPIC"])
 
 
 def test_the_docstring_states_the_silence_window_the_code_uses() -> None:

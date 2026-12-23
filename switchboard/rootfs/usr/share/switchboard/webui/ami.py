@@ -1193,8 +1193,9 @@ def registrations_from_blocks(blocks: list[dict]) -> dict[str, dict]:
     """Outbound SIP registration status keyed by registration id (ObjectName),
     from OutboundRegistrationDetail events. For this add-on the only id is
     ``trunk-reg`` (the [trunk-reg] section switchboard-config emits when the trunk
-    is enabled + registering). ``status`` is Registered / Unregistered / Rejected /
-    Stopped. ZERO events is a legitimate distinct state ("no registration
+    is enabled + registering). ``status`` is Registered / Unregistered / Rejected;
+    the last covers a failed attempt that will be retried as well as one that will
+    not, whatever the cause (see trunk_reason). ZERO events is a legitimate distinct state ("no registration
     configured" — trunk off or register=no), not a failure. Matched on the
     ``outboundregistration`` prefix so a minor event-title skew still parses."""
     out: dict[str, dict] = {}
@@ -1247,9 +1248,12 @@ def get_registrations_or_none() -> dict[str, dict] | None:
 
 def send_register(reg_name: str = "trunk-reg") -> bool:
     """Kick an outbound registration NOW. This is the recovery action for a
-    registration stuck in the TERMINAL "Rejected" state Asterisk enters after
-    max_retries — nothing inside Asterisk ever retries it (a 75-min WAN blip
-    left the trunk dead 24h that way, 2026-08-09). True = Asterisk accepted the
+    registration Asterisk has given up on after max_retries — nothing inside
+    Asterisk ever retries it (a 75-min WAN blip left the trunk dead 24h that way,
+    2026-08-09). AMI reports that state as "Rejected", and a failed attempt whose
+    retry is already scheduled as "Rejected" too: this action cancels that retry,
+    so a caller that knows of one leaves it alone (rtpmon's _trunk_check).
+    True = Asterisk accepted the
     action; the REGISTER itself completes asynchronously, so the caller re-reads
     status next cycle rather than trusting this return.
 

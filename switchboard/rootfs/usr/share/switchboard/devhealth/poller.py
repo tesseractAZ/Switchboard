@@ -1820,7 +1820,13 @@ def _publish_cordless(level: str, reasons: list[str], snap: dict,
     ha_client.set_state("sensor.switchboard_cordless_health", level, attrs)
 
 
-def _publish_gateway(level: str, reasons: list[str], down: list[str], gw_exts: list[str]) -> None:
+def _publish_gateway(level: str, reasons: list[str], down: list[str], gw_exts: list[str],
+                     sampled_at: str | None = None) -> None:
+    """`sampled_at`: the link-health sample's own `measured_at`, the reading this
+    level rests on. `measured_at` beside it is this publish, whose age says
+    whether the add-on is alive; the sample can be 750 s older. On 2026-12-21 the
+    sensor read critical until 01:06:24 with a current stamp, five minutes after
+    the last port was back, because no newer sample had been taken."""
     try:
         import ha_client
     except Exception:
@@ -1833,6 +1839,7 @@ def _publish_gateway(level: str, reasons: list[str], down: list[str], gw_exts: l
         "down_exts": [e for e in gw_exts if e in set(down or [])],
         "reasons": reasons,
         "health": level,
+        "sampled_at": sampled_at,
         **_freshness(),
     })
 
@@ -1855,6 +1862,7 @@ def _publish_gateway_unknown(reason: str, gw_exts: list[str]) -> None:
         "ports_total": len(gw_exts),
         "reasons": [reason],
         "health": "unknown",
+        "sampled_at": None,      # no sample stands behind this
         **_freshness(),
     })
 
@@ -2811,7 +2819,8 @@ def run() -> None:
                     # Published every cycle, the startup grace included; the
                     # alert is fed once per rtpmon sample, and nothing inside
                     # the grace.
-                    _publish_gateway(level, reasons, down, gw_exts)
+                    _publish_gateway(level, reasons, down, gw_exts,
+                                     rollup["measured_at"] if sampled else None)
                     ev = gateway_transition(level, gst, sampled, uptime)
                     if ev:
                         print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)

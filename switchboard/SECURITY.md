@@ -289,15 +289,16 @@ share that loopback and need no credential to use it.
 
   | Destination | Carries | Kept | Readable from outside the add-on |
   | --- | --- | --- | --- |
-  | Add-on journal: Asterisk's console, plus the stdout and stderr of every service (except whisper-server's stdout, which is discarded) and the stderr of every voice script | notice, warning, error; with `log_level` `info` (the default), `debug` or `trace`, also **verbose** — the full dialplan trace, every dialled and calling number included. Trunk registration retries with the SIP account and the provider's host; with `debug` or `trace`, also every trunk REGISTER attempt with the SIP account. Failed qualifies with each phone's LAN address (errors, so at every level); with `info`, `debug` or `trace`, also each phone's registration and reachability lines with its LAN address. Recognised speech when `assistant_transcripts` is `true` (see below). With `info`, `debug` or `trace`, also the host's LAN IPv4 address and its IPv6 address, which res_pjsip logs at every Asterisk start (`Local IPv4/IPv6 address determined to be`). At every level, the web UI's refused-request lines: the address, method and path (speaker-clip names masked) of the first refused HTTP request per address and reason in each 10 minutes, then a count | about two days, **across a host reboot** | **yes** — to anyone with Supervisor log access (the add-on's Log tab and the Supervisor logs API) |
+  | Add-on journal: Asterisk's console, plus the stdout and stderr of every service (except whisper-server's stdout, which is discarded) and the stderr of every voice script | notice, warning, error; with `log_level` `info` (the default), `debug` or `trace`, also **verbose** — the full dialplan trace, every dialled and calling number included. Trunk registration retries with the SIP account and the provider's host; with `debug` or `trace`, also every trunk REGISTER attempt with the SIP account. Failed qualifies with each phone's LAN address (errors, so at every level); with `info`, `debug` or `trace`, also each phone's registration and reachability lines with its LAN address. Recognised speech when `assistant_transcripts` is `true` (see below). With `info`, `debug` or `trace`, also the host's LAN IPv4 address and its IPv6 address, which res_pjsip logs at every Asterisk start (`Local IPv4/IPv6 address determined to be`). At every level, the web UI's refused-request lines: the address, method and path (speaker-clip names masked) of the first refused HTTP request per address and reason in each 10 minutes, then a count | a few days, **across a host reboot** | **yes** — to anyone with Supervisor log access (the add-on's Log tab and the Supervisor logs API) |
   | `/data/state/asterisk.log` | notice, warning, error, **verbose** — the full dialplan trace, numbers included | trimmed at boot past 8 MB | **no**, except inside an add-on backup |
   | `/share/switchboard/asterisk.log` | notice, warning, error — **no verbose**, and scrubbed (below) | trimmed at boot past 32 MB | **yes** |
 
   **The journal is the widest of the three, and it is not short-lived.** Earlier
   comments in this code described it as held in memory and gone within hours or
   at a reboot. On a running system the Supervisor still served the previous
-  boot's add-on log 30 hours after a host reboot, and that log still reached
-  back about two days. Treat everything in its row as readable by any Home
+  boot's add-on log 30 hours after a host reboot. How far back it reaches
+  depends on how much the whole host writes: two and a half to four days has
+  been measured. Treat everything in its row as readable by any Home
   Assistant administrator for that long. A `log_level` of `notice` or above
   takes the verbose trace off the console; it changes neither file. That has
   been true only since v0.107.0. Asterisk always sends verbose lines to its

@@ -580,9 +580,9 @@ def render_trunk_pjsip(trunk: dict) -> list[str]:
             f"client_uri = sip:{user}@{from_domain}",
             "retry_interval = 60",
             # Asterisk's DEFAULT max_retries=10 is a trapdoor: once exceeded the
-            # registration enters a TERMINAL "Rejected" state ("Maximum retries
-            # reached ... stopping registration attempt") that nothing ever
-            # retries — a WAN blip longer than ~10 minutes permanently kills
+            # registration is given up ("Maximum retries reached ... stopping
+            # registration attempt"; AMI still says "Rejected", as after any
+            # failed attempt) and nothing ever retries it — a WAN blip longer than ~10 minutes permanently kills
             # inbound until a manual re-register. This fired live 2026-08-09:
             # a 75-min outage left the DID dead 24h, silently. 10000 * 60s ≈ 7
             # days of retrying; rtpmon's trunk watchdog is the backstop beyond

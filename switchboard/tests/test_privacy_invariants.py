@@ -17,7 +17,7 @@ move spoken words into a 32 MB durable file readable from outside the add-on.
 
 ★ AND THE JOURNAL IS NOT THE SAFE PLACE THIS DOCSTRING CALLED IT (2026-09-14).
 It described the container log as ephemeral. The Supervisor serves it to anyone
-with log access, for about two days and across a host reboot, and every AGI's
+with log access, for a few days and across a host reboot, and every AGI's
 stderr lands in it. Recognised words went there on every call, whatever
 `assistant_transcripts` said. They now go there only when it is on; section 3
 below pins that.
@@ -272,7 +272,7 @@ def test_no_source_claims_agi_stderr_reaches_the_asterisk_log(claim):
 # 3. Recognised words reach the add-on journal only when transcripts are on.
 #
 # The journal is where every AGI's stderr goes, and it is not private: the
-# Supervisor serves it to anyone with log access, for about two days and across a
+# Supervisor serves it to anyone with log access, for a few days and across a
 # host reboot. On 2026-09-14 it held six recognitions in one day, verbatim, from
 # the wake-up flow as well as the assistant. The behaviour is driven end to end in
 # test_switchboard_stt_server.py and test_assistant_agi.py; the scan below is the
@@ -736,4 +736,4 @@ def test_no_source_calls_the_add_on_journal_ephemeral(claim):
         if claim in flat:
             hits.append(str(p.relative_to(ROOT)))
     assert not hits, (f"{claim!r} describes the add-on journal as ephemeral; it "
-                      f"keeps about two days and survives a reboot. Found in: {hits}")
+                      f"keeps a few days and survives a reboot. Found in: {hits}")
