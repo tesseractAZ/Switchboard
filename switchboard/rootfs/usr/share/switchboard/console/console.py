@@ -64,6 +64,10 @@ try:
     import stthealth  # noqa: E402  (resident whisper-server probe; webui/ on sys.path)
 except ImportError:  # pragma: no cover
     stthealth = None
+try:
+    import trunk_reason  # noqa: E402  (why the outside line's registration fails)
+except ImportError:  # pragma: no cover
+    trunk_reason = None
 
 OPTIONS_PATH = os.environ.get("SWITCHBOARD_OPTIONS", "/data/options.json")
 # Board refresh cadence. A phone board's registration/call state changes on the
@@ -284,7 +288,9 @@ _slow_cache: dict = {"ts": -1e9, "trunk_reg": "", "stt": ""}
 
 def _slow_signals(opts: dict) -> tuple[str, str]:
     """(trunk_registration, stt_state), throttled to _SLOW_TTL. trunk_reg is ''
-    when the trunk is disabled; stt is stthealth.status (up/down/disabled/'')."""
+    when the trunk is disabled, and the reason in words ("no answer") where AMI's
+    status is only "Rejected" and Asterisk's log gives one; stt is
+    stthealth.status (up/down/disabled/'')."""
     now = time.time()
     if now - _slow_cache["ts"] < _SLOW_TTL:
         return _slow_cache["trunk_reg"], _slow_cache["stt"]
@@ -292,6 +298,8 @@ def _slow_signals(opts: dict) -> tuple[str, str]:
     if (opts.get("trunk") or {}).get("enabled"):
         try:
             trunk_reg = (ami.get_registrations().get("trunk-reg") or {}).get("status") or "Unknown"
+            reason = trunk_reason.explain(trunk_reg) if trunk_reason is not None else None
+            trunk_reg = reason.detail if reason else trunk_reg
         except (ami.AMIError, OSError):
             trunk_reg = ""
     stt = stthealth.status(opts) if stthealth is not None else ""

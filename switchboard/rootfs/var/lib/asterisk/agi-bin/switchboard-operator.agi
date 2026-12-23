@@ -44,6 +44,11 @@ MAX_ATTEMPTS = 2
 # routes OP_RESULT=<token> to that feature — gated on the feature being enabled;
 # an unrouted token just falls through to a polite goodbye.
 _FEATURE_TOKENS = ("wakeup", "automation", "clock", "status", "directory", "announce", "page")
+# The topics a status request can carry (`status:weather`): status_match.TOPICS,
+# spelled out because this AGI imports nothing from operator/. Only one of these
+# words is ever put in OP_TOPIC, which switchboard-status.agi reads to answer
+# directly.
+_STATUS_TOPICS = ("power", "weather", "house")
 # The operator's callers include OUTSIDE lines (an inbound trunk call the
 # answering phone transferred to 0) — people unfamiliar with the flow, on a
 # cell audio path with real latency. Give them more grace than the room
@@ -134,7 +139,7 @@ def _stt_finish(proc) -> str:
         # stderr and lands in the add-on journal, never through Asterisk's logger
         # and so into neither asterisk.log channel. Verified on the running
         # system — both asterisk.log copies contain zero `heard=`. The journal is
-        # not private either: the Supervisor serves it, for about two days and
+        # not private either: the Supervisor serves it, for a few days and
         # across a host reboot. That is why switchboard-stt writes the words it
         # heard only when assistant_transcripts is on (2026-09-14).
         # The wrong comment mattered: an audit read it, concluded household
@@ -184,9 +189,10 @@ def _rec_summary(reply: str, wav: str) -> str:
 
 def recognize(attempt: int) -> tuple[str, str]:
     """Record one utterance. Return (kind, value):
-      (<feature>, '')     — caller asked for a feature; <feature> is one of
+      (<feature>, topic)  — caller asked for a feature; <feature> is one of
                             _FEATURE_TOKENS (wakeup, automation, clock, status,
-                            directory, announce, page)
+                            directory, announce, page). topic is one of
+                            _STATUS_TOPICS when a status request named it, else ''
       ('connect', ext)    — caller named a room
       ('', '')            — nothing usable
 
@@ -223,9 +229,11 @@ def recognize(attempt: int) -> tuple[str, str]:
     stream(prompt("sw-onemoment"))  # cover STT latency — now OVERLAPS it
     try:
         result = _stt_finish(proc)
-        if result in _FEATURE_TOKENS:
-            sys.stderr.write(f"[operator] {result} intent\n")
-            return result, ""
+        token, _, topic = result.partition(":")
+        if token in _FEATURE_TOKENS:
+            topic = topic if token == "status" and topic in _STATUS_TOPICS else ""
+            sys.stderr.write(f"[operator] {token} intent{f' topic={topic}' if topic else ''}\n")
+            return token, topic
         return ("connect", result) if result else ("", "")
     finally:
         try:
@@ -238,13 +246,15 @@ def main() -> None:
     read_env()
     for attempt in range(MAX_ATTEMPTS):
         stream(prompt("sw-greeting") if attempt == 0 else prompt("sw-didnt-catch"))
-        kind, ext = recognize(attempt)
+        kind, value = recognize(attempt)
         if kind in _FEATURE_TOKENS:
             # The dialplan routes OP_RESULT=<feature> to that feature's flow.
+            if value:
+                set_var("OP_TOPIC", value)
             set_var("OP_RESULT", kind)
             return
-        if kind == "connect" and ext:
-            set_var("OP_TARGET", ext)
+        if kind == "connect" and value:
+            set_var("OP_TARGET", value)
             set_var("OP_RESULT", "connect")
             return
     stream(prompt("sw-no-such-room"))

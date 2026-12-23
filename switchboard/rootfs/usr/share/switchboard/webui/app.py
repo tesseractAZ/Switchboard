@@ -99,6 +99,7 @@ from ami import (  # noqa: E402
     transfer_channel,
 )
 import stthealth  # noqa: E402  (whisper-server resident-STT health probe)
+import trunk_reason  # noqa: E402  (why the outside line's registration fails)
 
 # Short-TTL cache over the AMI status bundle. An open dashboard refreshes every
 # 4s and the transfer offline-pre-check reads the same data, so without this each
@@ -1559,10 +1560,12 @@ def api_status() -> JSONResponse:
 
     # Trunk outbound registration (slow-changing → its own 20s cache) and resident
     # -STT health (own 8s cache) — neither touches the hot get_status_bundle path.
-    trunk_reg = ""
+    trunk_reg = trunk_detail = ""
     if trunk.get("enabled"):
         reg = cached_registrations().get("trunk-reg")
         trunk_reg = (reg or {}).get("status") or "Unknown"
+        reason = trunk_reason.explain(trunk_reg)
+        trunk_detail = reason.detail if reason else ""
     return JSONResponse(
         {
             "ami_ok": ami_ok,
@@ -1582,6 +1585,9 @@ def api_status() -> JSONResponse:
             "trunk": {
                 "enabled": bool(trunk.get("enabled")),
                 "registration": trunk_reg,
+                # The words the page shows in place of "Rejected", which AMI
+                # also says of a provider that did not answer; "" when unknown.
+                "detail": trunk_detail,
             },
             "stt": cached_stt_status(opts),
         }
@@ -2404,7 +2410,7 @@ async function refresh() {
       const tr = data.trunk.registration || '';
       if (tr) {  // white lamp Registered, unlit Unknown, red anything else (Rejected/Unregistered)
         const st = (tr === 'Registered') ? 'st-ok' : (tr === 'Unknown' ? 'st-unk' : 'st-bad');
-        subHtml += ' <span class="st ' + st + '">(' + esc(tr) + ')</span>';
+        subHtml += ' <span class="st ' + st + '">(' + esc(data.trunk.detail || tr) + ')</span>';
       }
     } else {
       subHtml += ' · no trunk';
@@ -2454,7 +2460,7 @@ async function refresh() {
                    (tkReg === 'Registered' ? 'lit-ok' : (tkReg === 'Unknown' ? '' : 'lit-fault'));
     const trunkHtml = '<div class="pos trunk" role="group" aria-label="Trunk">' +
       positionHead(tkLamp, 0, 'Trunk', tk.enabled ? 'on' : '—',
-                   tk.enabled ? esc(tkReg) : 'No trunk') + '</div>';
+                   tk.enabled ? esc(tk.detail || tkReg) : 'No trunk') + '</div>';
 
     const gridHtml = trunkHtml + data.rooms.map((r, i) => {
       // "Not in use" means registered-and-idle (white lamp) — only an active call

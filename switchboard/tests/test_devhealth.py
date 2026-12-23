@@ -458,6 +458,41 @@ def _drive_loop(rollup_at, cycles, interval=30, clock=None, env=None, probe=None
     return sets, notes
 
 
+def test_the_gateway_sensor_says_when_its_sample_was_taken() -> None:
+    """2026-12-21: the sensor read critical until 01:06:24 with a `measured_at` of
+    that minute, though the last port was back at 01:01:22: the reading was
+    rtpmon's sample of 01:01, published again each cycle. `measured_at` stays the
+    publish (its age is how a dead add-on shows); `sampled_at` is the sample's own
+    stamp, and null when no sample stands behind the state."""
+    taken = {}
+
+    def rollup(cycle, clk):
+        if cycle == 0:                  # none since this process started
+            return None
+        if cycle in (1, 5):
+            taken["at"] = _iso(clk.time() - 5)
+        return {"poll_interval_s": 300, "offline_exts": [], "measured_at": taken["at"],
+                "unreachable_exts": list(_GW) if cycle < 5 else []}
+    gw, _notes = _drive_gateway(rollup, cycles=6, interval=60)
+    check(f"sampled_at: precondition ({[s for s, _a in gw]})",
+          len(gw) == 6 and gw[0][0] == "unknown" and gw[5][0] == "ok"
+          and all(s not in ("ok", "unknown") for s, _a in gw[1:5]))
+    first = gw[1][1]["sampled_at"]
+    check("sampled_at: the sample's stamp, the same on every publish of it",
+          first and [a["sampled_at"] for _s, a in gw[1:5]] == [first] * 4)
+    check("sampled_at: while measured_at moves with each publish",
+          len({a["measured_at"] for _s, a in gw}) == 6
+          and all(a["measured_at"] > a["sampled_at"] for _s, a in gw[1:]))
+    check("sampled_at: a new sample brings its own", gw[5][1]["sampled_at"] == taken["at"] > first)
+    check("sampled_at: null on unknown, and the key is there",
+          "sampled_at" in gw[0][1] and gw[0][1]["sampled_at"] is None)
+    check("sampled_at: a stamp that cannot be read is not passed on",
+          [a["sampled_at"] for _s, a in _drive_gateway(
+              lambda c, clk: {"poll_interval_s": 300, "unreachable_exts": [],
+                              "offline_exts": [], "measured_at": "yesterday"}, cycles=1)[0]]
+          == [None])
+
+
 def test_after_a_restart_the_previous_instances_rollup_reads_unknown_not_ok() -> None:
     """The 2026-10-14 restart through the real loop. Cycle 1 finds only the old
     instance's last rollup (all eight up, measured 125 s before this process

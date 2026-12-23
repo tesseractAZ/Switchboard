@@ -57,7 +57,9 @@ Say what you want:
 - **"Lights"** / **"automation"** — jumps to the home-automation menu (below).
 - **"What time is it"** — jumps to the talking clock ([Talking clock](wake-ups-and-clock.md#talking-clock--dial-31)).
 - **"Weather"** / **"power"** / **"battery"** / **"house status"** — jumps to
-  dial-a-status (below).
+  dial-a-status (below), which answers that topic straight away. **"Status"** on
+  its own opens its menu, and so does a request that names two topics, could mean
+  either ("what's the temperature"), or has words in it that are not understood.
 - **"Directory"** / **"who's here"** / **"list the rooms"** — jumps to directory
   assistance (below).
 - **"Announce"** / **"over the speakers"** — jumps to announce ([Announcements](paging-and-announcements.md#announcements--dial-36-phone--home-assistant-speakers)).
@@ -156,6 +158,9 @@ A looping voice menu that speaks live Home Assistant readings on demand. Say:
   using your Home Assistant location).
 - **"house"** — thermostats and a light count.
 
+A topic already named to the operator ("weather") is answered first, without the
+menu (since 0.131.0); dialling `35` always opens with the menu.
+
 It re-asks "anything else?" after each answer, but the loop is bounded: it stops
 after **8 answers**, and it gives up (with "okay, goodbye") as soon as **two
 replies in a row** go unrecognized at the same prompt. Say "goodbye" to leave
@@ -223,7 +228,7 @@ render adds one too, and the announce's confirmation repeats what the caller
 said; since v0.126.0 that line follows the same switch. (The wake-up readout's
 separate note that it skipped the weather or a calendar entry still names what
 it skipped.) That log is readable by Home Assistant administrators through the Supervisor, and it is
-kept for about two days, across a restart of the host. With
+kept for a few days, across a restart of the host. With
 `assistant_transcripts` on, those lines quote the words; with it off, they give
 only the outcome and the length.
 

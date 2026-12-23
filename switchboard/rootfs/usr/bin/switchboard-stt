@@ -41,6 +41,12 @@ try:
     import lights_match  # noqa: E402
 except Exception:  # noqa: BLE001
     lights_match = None
+# Which dial-a-status topic a request names. Best-effort: without it the caller
+# gets the status menu, which asks.
+try:
+    import status_match  # noqa: E402
+except Exception:  # noqa: BLE001
+    status_match = None
 
 WHISPER_BIN = os.environ.get("SW_WHISPER_BIN", "/usr/bin/whisper-cli")
 WHISPER_MODEL = os.environ.get("SW_WHISPER_MODEL", "/usr/share/whisper/model.bin")
@@ -82,7 +88,7 @@ def transcripts_allowed() -> bool:
 
     ★ STDERR IS NOT A PRIVATE PLACE (2026-09-14). Every AGI that runs this
     forwards its stderr, and Asterisk's stderr is the add-on journal: served by
-    the Supervisor to anyone with log access, kept about two days, and kept
+    the Supervisor to anyone with log access, kept a few days, and kept
     across a host reboot. The `heard=` lines below put every operator, wake-up,
     home-automation, status, announce, directory and assistant recognition there verbatim,
     whatever `assistant_transcripts` said — that option reached only the
@@ -566,12 +572,19 @@ def main() -> int:
     # to transcribe twice: a clear "lights"/"automation" prints the literal token
     # 'automation'; otherwise we resolve the room extension exactly as before.
     result = resolve_rooms_text(text, rooms, synonyms, threshold)
+    # "weather" names the reading as well as the feature: print `status:weather`,
+    # one of status_match's own TOPICS and never the caller's words, so that
+    # dial-a-status can answer without asking again.
+    topic = ""
+    if result == "status" and status_match is not None:
+        topic = status_match.topic_named(text)
     if result == "automation":
         log(f"heard={said(text, words)} -> automation")
     else:
-        log(f"heard={said(text, words)} -> ext={result or None}")
+        log(f"heard={said(text, words)} -> ext={result or None}"
+            f"{f' topic={topic}' if topic else ''}")
     if result:
-        print(result)
+        print(f"{result}:{topic}" if topic else result)
     return 0
 
 

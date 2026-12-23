@@ -4,6 +4,8 @@
 Dial the status code: greet, present a menu ("say power, weather, or house"),
 listen, resolve the choice with the pure status_match matcher, then fetch and
 speak the live Home Assistant state (power / weather / house) via ha_reports.
+A caller who named the topic to the operator (OP_TOPIC) hears it first, without
+the menu.
 
 Rotary-safe (voice, no DTMF needed) and channel-safe: the top-level handler
 swallows every exception so the channel never wedges, and any HA/TTS failure
@@ -67,14 +69,26 @@ def ask_menu(first: bool) -> str:
     return ""
 
 
+def topic_from_operator() -> str:
+    """The topic the caller named to the operator, or '' for the menu: a caller
+    who dialled the status code has none, and anything but a topic is ignored."""
+    topic = sp.get_var("OP_TOPIC")
+    return topic if topic in status_match.TOPICS else ""
+
+
 def main() -> None:
     sp.read_env()
     if ha_reports is None or status_match is None:
         sp.say_or("Sorry, status is unavailable right now. Goodbye.")
         return
+    topic = topic_from_operator()
+    if topic:
+        sp.log("status", f"topic={topic} from the operator")
+        speak_status(topic)
     # Loop back to the menu after each answer instead of hanging up — the caller
-    # keeps asking until they say goodbye (or the line goes quiet).
-    for i in range(MAX_QUERIES):
+    # keeps asking until they say goodbye (or the line goes quiet). The operator's
+    # topic is one of the answers counted, so what follows it is "Anything else?".
+    for i in range(1 if topic else 0, MAX_QUERIES):
         cat = ask_menu(first=(i == 0))
         if cat == "bye":
             sp.say_or("Goodbye.")

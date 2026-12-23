@@ -84,6 +84,127 @@ def test_num_rejects_non_finite() -> None:
     check("_num('2.5') -> 2.5", ha_reports._num("2.5") == 2.5)
 
 
+def test_the_topic_named_to_the_operator() -> None:
+    """2026-12-20: "Weather." to the operator reached the status menu, which asked
+    for a topic the caller had already named. topic_named() is what the operator
+    hands over: a topic only when the words name exactly one, else the menu."""
+    for text, want in (
+            ("Weather.", "weather"), ("what's the weather", "weather"), ("forecast", "weather"),
+            ("What's the temperature outside?", "weather"), ("the weather at home", "weather"),
+            ("power", "power"), ("battery", "power"), ("the home battery", "power"),
+            ("is the power out at the house", "power"), ("solar", "power"), ("grid", "power"),
+            ("energy", "power"), ("electricity", "power"), ("charge", "power"),
+            ("house status", "house"), ("home status", "house"), ("how's the house", "house"),
+            ("thermostat", "house"), ("inside temperature", "house"),
+            # The menu: no topic, one that could be either, or more than one.
+            ("status", ""), ("Status, please.", ""), ("temperature", ""), ("how hot is it", ""),
+            ("how cold", ""), ("degrees", ""), ("weather and power", ""),
+            ("the weather and the thermostat", ""), ("", ""),
+            # "house" and "home" beside another topic: where, or a second topic.
+            ("the house battery", "power"), ("power at home", "power"),
+            ("home energy status", "power"), ("is the power on in the house", "power"),
+            ("weather for the house tomorrow", "weather"), ("the thermostat at the house", "house"),
+            ("house thermostat", "house"), ("Weather and house status.", ""),
+            ("House status and weather.", ""), ("How's the house and the weather?", ""),
+            ("Power and house status.", ""), ("home status and the battery", ""),
+            ("the power at home and the house status", ""),
+            # A temperature is the house's own, or it could be either's.
+            ("the temperature in the house", "house"), ("house temperature", "house"),
+            ("what's the home temperature", "house"), ("how hot is the house", "house"),
+            ("what's the temperature of my house", "house"), ("temperature at home", ""),
+            ("What will the temperature be at the house tomorrow?", ""),
+            ("What's the temperature at home tonight?", ""),
+            ("how cold will it be in the house later", ""),
+            ("house temperature this weekend", ""), ("house temperature next week", ""),
+            ("house temperature tomorrow", ""), ("house temperature tonight", ""),
+            ("house temperature later", ""), ("what will the house temperature be", ""),
+            ("the house and the thermostat", "house"),
+            # Each part of a request is read on its own.
+            ("What's the status of the house and the weather?", ""),
+            ("Can I ask for the house status and the weather?", ""),
+            ("What's the temperature in the house and outside?", ""),
+            ("House, weather.", ""), ("Weather. House.", ""), ("weather or power", ""),
+            ("the inside and the outside temperature", ""), ("power plus the forecast", ""),
+            ("the house also the weather", ""), ("the house then the power", ""),
+            ("the house or the weather", ""), ("house status plus the forecast", ""),
+            ("the house and the battery", ""),
+            ("Hi, what's the weather at home?", "weather"), ("Status, weather.", ""),
+            ("solar, grid and battery", "power"), ("Does the house have power?", "power"),
+            ("Is the house on battery?", "power"), ("what's the house's battery at", "power"),
+            # A temperature goes with the weather or the house, never with power.
+            ("The temperature and the battery.", ""), ("the battery temperature", ""),
+            ("What's the temperature, and is the power on?", ""),
+            ("How's the weather? Is it cold?", "weather"),
+            ("the thermostat and the temperature", ""),
+            # The house's readings are the ones now.
+            ("What will the inside temperature be tomorrow?", ""),
+            ("What will the thermostat be tonight?", ""), ("climate next week", ""),
+            ("How will it be inside later?", ""), ("Will it get hot inside?", ""), ("House temperature Tomorrow", ""),
+            ("What will the temperature be outside tomorrow?", "weather"),
+            ("How's the house tonight?", ""), ("Will you give me the house status?", "house"),
+            ("will you tell me the inside temperature", "house"),
+            # Every word has to be known: what is not understood may be the question.
+            ("Is the power out and is it raining?", ""), ("How's the house, is it snowing?", ""),
+            ("What's the temperature inside and out?", ""),
+            ("What's the temperature outside and in?", ""),
+            ("What's the house temperature going to be in the morning?", ""),
+            ("What was the temperature in the house last night?", ""),
+            ("What'll the temperature be in the house?", ""),
+            ("What was the weather yesterday?", ""), ("the weather in Denver", ""),
+            ("What's the battery on the cordless phone?", ""), ("Who's in charge here?", ""),
+            ("How much solar will we make tomorrow?", ""), ("Not the weather.", ""),
+            ("House status as well as the weather", ""), ("House/weather", ""),
+            ("Weather & house", ""), ("House - weather", ""),
+            # A temperature in one part is not settled by a house in another.
+            ("I'm home. What's the temperature?", ""), ("I'm home. Status, please.", ""),
+            ("What's the temperature, at home?", ""), ("At home, what's the temperature?", ""),
+            ("How's the house, and what's the temperature?", ""),
+            # A part that names no topic can still be a question.
+            ("Can I get the status and the weather?", ""), ("Power and status.", ""),
+            ("What's the temperature in and outside the house?", ""),
+            ("What's the temperature outside and in right now?", ""),
+            ("What's the weather, and what's the temperature at the house?", ""),
+            # Plain requests, with what a caller puts round them.
+            ("Yeah, I'd like the weather.", "weather"), ("Okay, so what's the weather?", "weather"),
+            ("Good morning, what's the weather?", "weather"),
+            ("Good evening. The house status, please.", "house"),
+            ("Can you tell me what the weather is going to be like tomorrow?", "weather"),
+            ("Will it rain this afternoon, what's the forecast?", "weather"),
+            ("current weather conditions", "weather"), ("weather around the house", "weather"),
+            ("what's the outdoor temperature", "weather"), ("how warm is it outside", "weather"),
+            ("what's the indoor temperature", "house"), ("the house's temperature", "house"),
+            ("the house\u2019s temperature", "house"), ("how warm is it inside", "house"),
+            ("how long will the battery last tonight", "power"), ("battery level", "power"),
+            ("What's the battery percentage?", "power"), ("Operator, just the weather.", "weather"),
+            ("how much solar are we making", "power"), ("is the power still out", "power"),
+            ("is the power back on", "power"), ("is the grid down", "power"),
+            ("how much energy are we using", ""), ("is the battery charging", "power"),
+            ("uh, how much battery is left", "power"), ("are the lights on in the house", "house"),
+            ("status of the house", "house"), ("status at home", "house"),
+            # Whole words only: the menu's fuzzy reading is for a reply to it.
+            ("weath", ""), ("feather", ""), ("one", ""), ("two", "")):
+        got = status_match.topic_named(text)
+        check(f"topic named: {text!r} -> {want!r} ({got!r})", got == want)
+    check("topic named: no text", status_match.topic_named(None) == "")
+    check("topic named: the topics", status_match.TOPICS == ("power", "weather", "house"))
+    check("topic named: the menu still reads a bare 'temperature' and 'status' as house",
+          status_match.match("temperature") == status_match.match("status") == "house")
+
+
+def test_every_status_phrase_of_the_operator_hands_over_a_topic_or_the_menu() -> None:
+    """The operator's phrases for this feature, each with what it hands over. A
+    phrase added there has to be decided here."""
+    import match as matcher
+    phrases = next(p for token, p in matcher._FEATURE_PHRASES if token == "status")
+    got = {p: status_match.topic_named(p) for p in phrases}
+    check(f"topic per phrase ({got})", got == {
+        "weather": "weather", "forecast": "weather", "temperature": "", "power": "power",
+        "battery": "power", "solar": "power", "grid": "power", "energy": "power",
+        "electricity": "power", "charge": "power", "house status": "house",
+        "home status": "house", "hows the house": "house", "how is the house": "house",
+        "thermostat": "house", "status": ""})
+
+
 def test_status_match() -> None:
     check("match: power", status_match.match("power") == "power")
     check("match: weather", status_match.match("weather") == "weather")

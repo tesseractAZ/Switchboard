@@ -7,7 +7,7 @@ WHY THIS EXISTS. Before v0.80.0 the assistant recorded nothing that survived the
 call. Its diagnostics went through a private ``log()`` that is a bare
 ``sys.stderr.write``, and AGI stderr does not reach Asterisk's logger at all — it
 is inherited fd 2, so it lands in the add-on journal, which is no substitute for
-a ledger: it rotates after about two days. Nor is it private: the Supervisor
+a ledger: it rotates after a few days. Nor is it private: the Supervisor
 serves it to anyone with log access, across a host reboot. (This docstring used
 to call it RAM-only and gone on rotation; it is neither, so since 2026-09-14 the
 voice scripts write recognised words there only when ``transcripts`` is on.)

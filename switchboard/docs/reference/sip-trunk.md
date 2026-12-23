@@ -73,8 +73,8 @@ emergencies.
 
 The REGISTER refresh is the trunk's lifeline (§ NAT note above) — and losing it
 used to be permanent: Asterisk's default `max_retries=10` means a WAN outage
-longer than ~10 minutes drove the registration into a **terminal** "Rejected"
-state that nothing ever retried. That exact failure occurred live: a 75-minute
+longer than ~10 minutes made Asterisk **stop trying** for good, and nothing ever
+restarted it. That exact failure occurred live: a 75-minute
 WAN blip silently killed inbound calling for 24 hours (outbound was unaffected —
 it authenticates per-INVITE). v0.48.0 closes it from three sides:
 
@@ -83,10 +83,10 @@ it authenticates per-INVITE). v0.48.0 closes it from three sides:
    cannot arise;
 2. the link-health poller watches the registration every cycle, publishes
    `sensor.switchboard_trunk_health`, and **auto-sends a re-register** if it
-   ever sees Rejected/Stopped (via the native `PJSIPRegister` AMI action —
-   v0.48.0 used the `Command` CLI bridge, which none of the add-on's AMI
-   accounts is authorised to run, so that recovery was inert until
-   v0.49.0);
+   finds it Rejected and Asterisk is not known to be retrying within 5 minutes
+   (via the native `PJSIPRegister` AMI action — v0.48.0 used the `Command` CLI
+   bridge, which none of the add-on's AMI accounts is authorised to run, so that
+   recovery was inert until v0.49.0);
 3. if the registration stays down for 2 consecutive cycles, a persistent
    notification fires; it says a re-register was sent only when that check
    sent one. Recovery does **not** dismiss it: the poller posts a

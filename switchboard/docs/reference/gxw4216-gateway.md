@@ -78,7 +78,7 @@ them at the shell without the `P`):
 | `P81` | **Unregister On Reboot** (Profile 1) | `1` — a gateway restart then leaves `Removed contact … due to request` (on some or all ports) in `/data/state/asterisk.log` (and in the Log tab at `info`, `debug` or `trace`); see [Troubleshooting](troubleshooting.md) |
 | `P85` | **No Key Entry Timeout** (global; seconds the gateway waits after the last digit before sending) | `4` (the factory value) — see [§7.4](#74-dial-plan--the-send-delay) |
 | `P4200`–`P4203` | **Dial Plan** (per profile; the FXS ports use Profile 1 = `P4200`) | see [§7.4](#74-dial-plan--the-send-delay) |
-| `P21929` | **Automatic Reboot** (global; `0` off, `1` daily, `2` weekly, `3` monthly) | `2` (weekly). Optional: every wired phone drops for about a minute at each scheduled reboot; see [Troubleshooting](troubleshooting.md) |
+| `P21929` | **Automatic Reboot** (global; `0` off, `1` daily, `2` weekly, `3` monthly) | `2` (weekly). Optional: every wired phone drops for about a minute at each scheduled reboot, which leaves a "phones dropped" card in Home Assistant's notifications and no phone push; see [Troubleshooting](troubleshooting.md) |
 | `P21930` | Automatic Reboot hour | `1` (01:00) |
 | `P21931` | Automatic Reboot day of the week (weekly schedule) | `1` (Monday) |
 | `P28118` | Automatic Reboot day of the month (monthly schedule) | not used with a weekly schedule |

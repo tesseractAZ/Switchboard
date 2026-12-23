@@ -232,7 +232,7 @@ def test_cancel_synonyms_and_prior_are_one_contract() -> None:
 # Recognised words in the add-on journal (2026-09-14)
 #
 # Every AGI forwards this program's stderr, and that lands in the add-on
-# journal: served by the Supervisor, kept about two days, kept across a host
+# journal: served by the Supervisor, kept a few days, kept across a host
 # reboot. The live journal held six `heard=` lines in one day, from the wake-up
 # flow as well as the assistant, while `assistant_transcripts` gated only the
 # assistant's private ledger. These drive main() itself, per mode and branch.
@@ -264,7 +264,47 @@ _BRANCHES = [
     ("time", {"parse": None}, "-> time=None", ""),
     ("rooms", {"resolved": "automation"}, "-> automation", "automation"),
     ("rooms", {"resolved": "11"}, "-> ext=11", "11"),
+    ("rooms", {"resolved": "status"}, "-> ext=status", "status"),
 ]
+
+
+def test_a_status_request_prints_the_topic_it_names(monkeypatch, capsys) -> None:
+    """`status:weather`, so that dial-a-status can answer without asking again.
+    What is printed is one of status_match's own words, never the caller's."""
+    real = stt._recording_to_text, stt.resolve_rooms_text, stt.load_operator
+    try:
+        monkeypatch.setattr(sys, "argv", ["switchboard-stt", "--in", "rec.wav", "--mode", "rooms"])
+        monkeypatch.setattr(stt, "transcripts_allowed", lambda: False)
+        for heard, name, printed, line in (
+                ("Weather.", "Kitchen", "status:weather", "-> ext=status topic=weather"),
+                ("What's the power doing?", "Kitchen", "status:power", "-> ext=status topic=power"),
+                ("How's the house?", "Kitchen", "status:house", "-> ext=status topic=house"),
+                ("Status.", "Kitchen", "status", "-> ext=status"),
+                ("The temperature?", "Kitchen", "status", "-> ext=status"),
+                ("Weather and power.", "Kitchen", "status", "-> ext=status"),
+                # A room named for a topic is still connected, and other requests
+                # carry none.
+                ("Weather.", "Weather", "11", "-> ext=11"),
+                ("What time is it?", "Kitchen", "clock", "-> ext=clock"),
+                ("Lights at the house", "Kitchen", "automation", "-> automation"),
+                ("Banana potato", "Kitchen", "", "-> ext=None")):
+            monkeypatch.setattr(stt, "_recording_to_text", lambda *_a, _h=heard: _h)
+            monkeypatch.setattr(stt, "load_operator", lambda _n=name: {
+                "rooms": [{"ext": "11", "name": _n}], "synonyms": {}, "threshold": 0.6})
+            capsys.readouterr()
+            assert stt.main() == 0
+            got = capsys.readouterr()
+            check(f"stt topic: {heard!r} prints {printed!r} ({got.out.strip()!r})",
+                  got.out == (printed + "\n" if printed else ""))
+            check(f"stt topic: {heard!r} logs {line!r}", got.err.rstrip("\n").endswith(line))
+        monkeypatch.setattr(stt, "status_match", None)
+        monkeypatch.setattr(stt, "_recording_to_text", lambda *_a: "Weather.")
+        capsys.readouterr()
+        assert stt.main() == 0
+        check("stt topic: without the matcher the caller gets the menu",
+              capsys.readouterr().out == "status\n")
+    finally:
+        stt._recording_to_text, stt.resolve_rooms_text, stt.load_operator = real
 
 
 def test_the_words_reach_stderr_only_when_the_policy_says_true(tmp_path, monkeypatch, capsys) -> None:

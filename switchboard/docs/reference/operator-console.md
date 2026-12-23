@@ -6,7 +6,7 @@ status, **ring** a room, **connect** two rooms (patch a call), **hang up**,
 and control **lights**. The board fills the whole terminal: each room row shows its
 registration, any live call + peer, and its idle **round-trip latency** (RTT); a
 status line under the header shows the **SIP trunk registration** (Registered /
-Unregistered) and **resident-STT health** (resident / CLI-fallback) — the same
+Unregistered, or why it failed: "no answer", "refused (403)") and **resident-STT health** (resident / CLI-fallback) — the same
 signals the Ingress dashboard surfaces. Three front-ends onto the same board:
 
 ![The full-screen operator console](../img/console.png)

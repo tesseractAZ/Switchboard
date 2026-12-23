@@ -198,8 +198,8 @@ configuration:
       Keep the words people say to the voice features. On, the assistant's own
       diagnostic log keeps what was said and what it replied (inside the add-on,
       last 400 rows, never copied to the shared folder), and the add-on's log —
-      which Home Assistant administrators can read, and which is kept for about
-      two days — quotes what was heard at the operator, wake-up, automation,
+      which Home Assistant administrators can read, and which is kept for a
+      few days — quotes what was heard at the operator, wake-up, automation,
       status, announce, directory and assistant prompts. Nothing is sent anywhere. Off,
       both still record every timing, outcome and failure reason; only the words
       are replaced by their length.

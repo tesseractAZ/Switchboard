@@ -240,6 +240,46 @@ def test_render_wakeups() -> None:
           "set wake-up" in text and "cancel wake-up" in text and "help" in text)
 
 
+def test_the_board_says_why_the_outside_line_is_rejected() -> None:
+    """The board types the reason Asterisk's log gives in place of AMI's
+    "Rejected", which a provider that did not answer gets too."""
+    import types
+    saved = (console.ami, console.trunk_reason, console.stthealth, dict(console._slow_cache))
+    asked = []
+
+    def _signals(status, reason):
+        console._slow_cache.update(ts=-1e9)
+        console.ami = types.SimpleNamespace(
+            get_registrations=lambda: {"trunk-reg": {"status": status}} if status else {},
+            AMIError=RuntimeError)
+        console.trunk_reason = reason and types.SimpleNamespace(
+            explain=lambda s: (asked.append(s), reason(s))[1])
+        return console._slow_signals({"trunk": {"enabled": True}})[0]
+    try:
+        console.stthealth = None
+        says = lambda s: types.SimpleNamespace(detail="no answer")  # noqa: E731
+        check("board trunk: the reason", _signals("Rejected", says) == "no answer")
+        check("board trunk: asked about AMI's status", asked == ["Rejected"])
+        check("board trunk: AMI's word when the log gives no reason",
+              _signals("Rejected", lambda s: None) == "Rejected")
+        check("board trunk: and without the module", _signals("Rejected", None) == "Rejected")
+        check("board trunk: up", _signals("Registered", lambda s: None) == "Registered")
+        check("board trunk: no registration at all is still Unknown",
+              _signals("", lambda s: None) == "Unknown")
+    finally:
+        console.ami, console.trunk_reason, console.stthealth = saved[:3]
+        console._slow_cache.clear()
+        console._slow_cache.update(saved[3])
+    check("board trunk: the console carries the module", saved[1] is not None)
+    b = console.Board()
+    b.set({"ami_ok": True, "rooms": [], "calls": [], "wakeups": [],
+           "trunk_reg": "no answer", "stt": "up", "ts": 1.0})
+    text = "\n".join(console.render(b.get(), {"sel": 0, "mode": "normal", "w": 100, "h": 30}, 0.0))
+    check("board trunk: typed with the fault lamp",
+          console.color(console.FAULT, "✕") + " " + console.color(console.MUTED, "trunk ")
+          + "no answer" in text)
+
+
 def test_render_signals() -> None:
     # Full-screen board (v0.41.0) surfaces per-room idle RTT, the trunk SIP
     # registration, and resident-STT health.

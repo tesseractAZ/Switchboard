@@ -605,7 +605,7 @@ def test_the_failure_counter_is_per_call_not_per_process() -> None:
 
 def test_words_and_replies_reach_the_journal_only_when_transcripts_are_on(capsys) -> None:
     """★ This AGI's stderr is the add-on journal (2026-09-14): served by the
-    Supervisor, kept about two days, kept across a host reboot. `turn N:` put
+    Supervisor, kept a few days, kept across a host reboot. `turn N:` put
     every utterance there whatever `assistant_transcripts` said.
 
     Driven through main() with the REAL say() — _load() stubs it — and

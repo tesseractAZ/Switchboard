@@ -2632,7 +2632,7 @@ _TRUNK_FROM_DOMAIN = "edge7.example.org"
 _TRUNK_URI = f"sip:{_TRUNK_HOST}:5060"
 
 
-def _served_status() -> dict:
+def _served_status(registration: str = "Registered") -> dict:
     """/api/status as the handler builds it, for a trunk whose host appears in
     every place the handler can read one: the options (host and From domain),
     the trunk's static contact, and the registration's server URI."""
@@ -2651,7 +2651,7 @@ def _served_status() -> dict:
              "trunk": {"status": "Unknown", "uri": _TRUNK_URI, "rtt": ""}},
             [])
         app.cached_registrations = lambda: {
-            "trunk-reg": {"status": "Registered", "server_uri": _TRUNK_URI, "next_reg": "0"}}
+            "trunk-reg": {"status": registration, "server_uri": _TRUNK_URI, "next_reg": "0"}}
         app.cached_stt_status = lambda opts: "up"
         app.wakeups_list = lambda rooms_by_ext: []
         app.mwi_store = None
@@ -2671,10 +2671,52 @@ def test_the_status_api_carries_no_trunk_host() -> None:
     check("trunk api: the status answered and the room is there",
           payload["ami_ok"] is True and [r["ext"] for r in payload["rooms"]] == ["11"])
     check("trunk api: the trunk says only whether it is on and its registration",
-          payload["trunk"] == {"enabled": True, "registration": "Registered"})
+          payload["trunk"] == {"enabled": True, "registration": "Registered", "detail": ""})
     text = _json.dumps(payload)
     for needle in (_TRUNK_HOST, _TRUNK_FROM_DOMAIN, "server_uri", "sip:"):
         check(f"trunk api: {needle!r} is nowhere in the response", needle not in text)
+
+
+def test_the_panel_says_why_the_outside_line_is_rejected() -> None:
+    """AMI's "Rejected" is also what a provider that did not answer gets. The
+    panel shows the words Asterisk's log gives, in both places it types the
+    registration, and AMI's own word when the log gives none."""
+    import os
+    import tempfile
+    import time as _time
+    reason = app.trunk_reason
+    real = reason.LOG_PATH
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S.000 +0000", _time.gmtime())
+    line = (f"[{stamp}] WARNING[9] res_pjsip_outbound_registration.c: No response received from "
+            f"'{_TRUNK_URI}' on registration attempt to 'sip:u77@{_TRUNK_FROM_DOMAIN}', "
+            "retrying in '60'\n")
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            reason.LOG_PATH = os.path.join(td, "asterisk.log")
+            unknown = _served_status("Rejected")
+            with open(reason.LOG_PATH, "w", encoding="utf-8") as fh:
+                fh.write(line)
+            silent, up = _served_status("Rejected"), _served_status()
+        finally:
+            reason.LOG_PATH = real
+    check("trunk words: AMI's status is still there, with the reason beside it",
+          silent["trunk"] == {"enabled": True, "registration": "Rejected", "detail": "no answer"})
+    check("trunk words: none when the log gives none",
+          unknown["trunk"] == {"enabled": True, "registration": "Rejected", "detail": ""})
+    check("trunk words: none for a line that is up", up["trunk"]["detail"] == "")
+    check("trunk words: still no host and no account",
+          not any(s in str(silent) for s in (_TRUNK_HOST, _TRUNK_FROM_DOMAIN, "u77", "sip:")))
+    for payload, want in ((silent, "no answer"), (unknown, "Rejected"), (up, "Registered")):
+        out = _render_dashboard(payload)
+        if out is None:
+            print("SKIP trunk words: the rendered page (node not on PATH)")
+            break
+        lamp = "st-ok" if want == "Registered" else "st-bad"
+        check(f"trunk words: the header types {want!r}",
+              f'<span class="st {lamp}">({want})</span>' in out["sub"])
+        position = out["rooms"][:out["rooms"].index("Kitchen")]
+        check(f"trunk words: the Trunk position types {want!r}",
+              want in position and ("Rejected" in position) is (want == "Rejected"))
 
 
 def _render_dashboard(status: dict) -> dict:

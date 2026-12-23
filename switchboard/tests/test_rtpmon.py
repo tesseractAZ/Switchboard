@@ -5831,6 +5831,181 @@ def test_the_outside_line_card_says_a_re_register_was_sent_only_when_one_was() -
                    "Unregistered": False, "missing": False})
 
 
+# --------------------------------------------------------------------------- #
+# What "Rejected" stands for (v0.131.0). AMI says it of a provider that refused
+# the registration and of one that did not answer, with a retry scheduled or
+# not. Asterisk's log line says which (webui/trunk_reason.py, tested on its own);
+# these pin what the watchdog does with the answer.
+# --------------------------------------------------------------------------- #
+_TR_PATH = P_PATH.parents[1] / "webui" / "trunk_reason.py"
+_LINE = ("[2026-12-20 16:08:06.528 -0700] WARNING[13223] res_pjsip_outbound_registration.c: "
+         "{} 'sip:pop7.example.net:5060'{} 'sip:100077_house@example.org', {}")
+_LINE_AT = 1766272086.0 + 365 * 86400      # 2026-12-20T16:08:06-07:00
+_ON = " on registration attempt to"
+_SILENT = _LINE.format("No response received from", _ON, "retrying in '60'")
+_REFUSED = _LINE.format("403 Forbidden fatal response received from", _ON,
+                        "retrying in '300' seconds")
+_ERROR = _LINE.format("Temporal response '503' received from", _ON, "retrying in '60'")
+# The provider's own Retry-After, which Asterisk obeys before its settings.
+_LONG_WAIT = _LINE.format("Temporal response '503' received from", _ON, "retrying in '3600'")
+_GAVE_UP = _LINE.format("Maximum retries reached when attempting outbound registration to",
+                        " with client", "stopping registration attempt")
+_REFUSED_STOP = _LINE.format("Fatal response '403' received from", _ON,
+                             "stopping outbound registration")
+
+
+def _watch_line(log: str | None, status: str | None = "Rejected", cycles: int = 1,
+                accepts: bool = True, after: float = 10, broken: bool = False) -> dict:
+    """`cycles` settled checks by the real _trunk_check, `after` seconds past
+    the log's line, with the real trunk_reason reading a log that holds `log`
+    (None: no file). Returns the sensor's last state and attributes, the cards,
+    and in `order` each log read and re-register as they came."""
+    import types
+    names = ("ami", "ha_client", "trunk_reason")
+    real = {k: sys.modules.get(k) for k in names}
+    out = {"state": None, "attrs": {}, "cards": [], "order": []}
+    reason = SourceFileLoader("trunk_reason_rtpmon", str(_TR_PATH)).load_module()
+    folder = tempfile.mkdtemp(prefix="sb-rtpmon-line-")
+    reason.LOG_PATH = os.path.join(folder, "asterisk.log")
+    if log is not None:
+        Path(reason.LOG_PATH).write_text(log + "\n", encoding="utf-8")
+    read = reason.last_failure
+
+    def _read(now=None, path=None):
+        out["order"].append("read")
+        if broken:
+            raise RuntimeError("unreadable")
+        return read(_LINE_AT + after, path)
+    reason.last_failure = _read
+    ami, ha = types.ModuleType("ami"), types.ModuleType("ha_client")
+    ami.get_registrations_or_none = lambda: (
+        {} if status is None else {pm.TRUNK_REG_NAME: {"status": status, "next_reg": "0"}})
+    ami.send_register = lambda _n: (out["order"].append("register"), accepts)[1]
+    ha.set_state = lambda _e, state, attrs: out.update(state=state, attrs=attrs) or True
+    ha.notify = lambda msg, **k: (out["cards"].append(msg), True)[1]
+    st = {"cycles": 0, "alerted": False}
+    try:
+        sys.modules.update(ami=ami, ha_client=ha, trunk_reason=reason)
+        for _ in range(cycles):
+            out["returned"] = pm._trunk_check(st, settled=True, alerts_on=True)
+    finally:
+        for k, v in real.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        shutil.rmtree(folder, ignore_errors=True)
+    return out
+
+
+def test_the_outside_line_sensor_says_why_it_is_rejected() -> None:
+    """The state stays AMI's word, which an automation may match; the words that
+    say what it stands for are attributes beside it, and null when unknown."""
+    import datetime as _d
+    check("precondition: the log line's time", _LINE_AT == _d.datetime.fromisoformat(
+        "2026-12-20T16:08:06-07:00").timestamp())
+    for name, log, status, detail, retrying in (
+            ("no answer", _SILENT, "Rejected", "no answer", True),
+            ("refused", _REFUSED, "Rejected", "refused (403)", True),
+            ("an error", _ERROR, "Rejected", "provider error (503)", True),
+            ("given up", _GAVE_UP, "Rejected", "stopped trying", False),
+            ("refused and given up", _REFUSED_STOP, "Rejected",
+             "refused (403), stopped trying", False),
+            ("the log does not say", "", "Rejected", None, None),
+            ("no log", None, "Rejected", None, None),
+            ("registered since", _SILENT, "Registered", None, None),
+            ("unregistered", _SILENT, "Unregistered", None, None)):
+        got = _watch_line(log, status)
+        a = got["attrs"]
+        check(f"sensor, {name}: the state is AMI's word", got["state"] == status == got["returned"])
+        check(f"sensor, {name}: detail {a.get('detail')!r}, retrying {a.get('retrying')!r}",
+              "detail" in a and "retrying" in a
+              and a["detail"] == detail and a["retrying"] is retrying)
+        check(f"sensor, {name}: no host and no account",
+              not any(s in repr(got) for s in ("pop7", "example.org", "100077", "sip:")))
+    got = _watch_line(_SILENT, broken=True)
+    check("a reader that raises is a cause unknown, and the check goes on",
+          got["state"] == "Rejected" and got["attrs"]["detail"] is None
+          and got["order"] == ["read", "register"])
+
+
+def test_no_re_register_is_sent_while_asterisk_is_retrying() -> None:
+    """PJSIPRegister cancels the retry already scheduled, and a provider slow to
+    answer its un-register can then leave no attempt scheduled at all. The
+    re-register is for a line Asterisk has given up on, and for one it may have."""
+    for name, log, after, sends in (("retrying after silence", _SILENT, 10, 0),
+                                    ("retrying after a refusal", _REFUSED, 10, 0),
+                                    ("retrying after an error", _ERROR, 10, 0),
+                                    ("told to wait an hour", _LONG_WAIT, 10, 1),
+                                    ("over five minutes to go",
+                                     _LONG_WAIT.replace("3600", "360"), 59, 1),
+                                    ("five minutes to go",
+                                     _LONG_WAIT.replace("3600", "360"), 60, 0),
+                                    ("an hour's wait, nearly over", _LONG_WAIT, 3500, 0),
+                                    ("refused just now", _REFUSED, 0, 0),
+                                    ("given up", _GAVE_UP, 10, 1),
+                                    ("refused and given up", _REFUSED_STOP, 10, 1),
+                                    ("the retry announced is long past", _SILENT, 3600, 1),
+                                    ("the log does not say", "", 10, 1),
+                                    ("no log", None, 10, 1)):
+        got = _watch_line(log, after=after)
+        check(f"re-register, {name}: {sends} sent ({got['order']})",
+              got["order"].count("register") == sends)
+        check(f"re-register, {name}: counted and said on the sensor",
+              got["attrs"]["auto_reregister_attempts"] == sends
+              and got["attrs"]["last_kick_sent"] is (True if sends else None))
+        check(f"re-register, {name}: the log was read first", got["order"][0] == "read")
+    config = (P_PATH.parents[3] / "bin" / "switchboard-config").read_text(encoding="utf-8")
+    waits = [int(n) for n in re.findall(r'"(?:\w+_)?retry_interval = (\d+)"', config)]
+    check(f"re-register: every wait the add-on sets is left to Asterisk ({waits})",
+          len(waits) == 3 and max(waits) == pm.TRUNK_RETRY_MAX_S)
+    for status in ("Registered", "Unregistered", None):
+        check(f"re-register, {status!r}: none, whatever an old line says",
+              _watch_line(_GAVE_UP, status)["order"] == [])
+
+
+def test_the_outside_line_card_says_what_happened() -> None:
+    """The card said "The outside line's SIP registration is Rejected" for a
+    provider that had not answered, and sent the reader after a refusal."""
+    fails = " — inbound calls will fail until it recovers. "
+    clear = " this alert does not clear within a few minutes, check "
+    wan, login = "the WAN link", "the trunk's username and password"
+    portal = " and the VoIP.ms portal."
+    by_itself = "Asterisk keeps trying by itself; if"
+    sent = "An automatic re-register has been sent; if"
+    not_reg = "The outside line is not registered"
+    for name, log, status, accepts, want in (
+            ("no answer", _SILENT, "Rejected", True,
+             f"{not_reg}: the provider has not answered{fails}{by_itself}{clear}{wan}{portal}"),
+            ("refused", _REFUSED, "Rejected", True,
+             f"{not_reg}: the provider refused the registration (SIP 403){fails}{by_itself}"
+             f"{clear}{login}{portal}"),
+            ("an error", _ERROR, "Rejected", True,
+             f"{not_reg}: the provider answered with an error (SIP 503){fails}{by_itself}"
+             f"{clear}{wan}{portal}"),
+            ("told to wait an hour, re-register sent", _LONG_WAIT, "Rejected", True,
+             f"{not_reg}: the provider answered with an error (SIP 503){fails}{sent}"
+             f"{clear}{wan}{portal}"),
+            ("told to wait an hour, none accepted", _LONG_WAIT, "Rejected", False,
+             f"{not_reg}: the provider answered with an error (SIP 503){fails}If"
+             f"{clear}{wan}{portal}"),
+            ("given up, re-register sent", _GAVE_UP, "Rejected", True,
+             f"{not_reg}, and Asterisk has stopped trying{fails}{sent}{clear}{wan}{portal}"),
+            ("given up, re-register not accepted", _GAVE_UP, "Rejected", False,
+             f"{not_reg}, and Asterisk has stopped trying{fails}If{clear}{wan}{portal}"),
+            ("refused and given up", _REFUSED_STOP, "Rejected", True,
+             f"{not_reg}: the provider refused the registration (SIP 403), and Asterisk has "
+             f"stopped trying{fails}{sent}{clear}{login}{portal}"),
+            ("the log does not say", "", "Rejected", True,
+             f"The outside line's SIP registration is Rejected{fails}{sent}{clear}{wan}{portal}"),
+            ("unregistered", _SILENT, "Unregistered", True,
+             f"The outside line's SIP registration is Unregistered{fails}If{clear}{wan}{portal}"),
+            ("no registration at all", _SILENT, None, True,
+             f"The outside line's SIP registration is missing{fails}If{clear}{wan}{portal}")):
+        got = _watch_line(log, status, cycles=2, accepts=accepts)
+        check(f"card, {name}: {got['cards']}", got["cards"] == [want])
+
+
 def test_the_outside_line_and_the_phones_keep_separate_latches() -> None:
     """Both alerts out at the restart, then both back: each is closed by its
     own card, and each file holds its own alert."""

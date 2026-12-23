@@ -3,6 +3,63 @@
 Earlier Switchboard releases, newest first. The most recent ones are in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.128.0
+
+**The web terminal listens on an IPv6 address; comments left behind by the
+documentation pass are corrected.**
+
+- **`console_web_bind` can be an IPv6 address** (`::1`, or `[::1]`). The
+  terminal's server opened an IPv4 socket whatever the address, so an IPv6 bind
+  failed before it listened and the service restarted over and over, while the
+  start-up log said it had started. It now opens an IPv6 socket for an IPv6
+  address, and the log writes it as `[::1]:8100`. A bind that fails for any
+  reason logs one line naming the address and the reason. A value that is blank
+  inside its brackets (`[]`) means `127.0.0.1`, as a blank value does, in the
+  start-up log as well as in the server. IPv4
+  binds, the default included, behave as before.
+- Failed logins to the web terminal and the SSH console are still limited to
+  5 per address in 5 minutes, and an IPv6 network (`/64`) now also has a
+  ceiling of 30 in that time, since one host can pick a fresh address in it for
+  every try. Only attempts their own address was allowed count toward it, and
+  a correct password takes its attempt back, so a device on the same LAN
+  retrying a stale password locks out only itself, and devices signing in
+  never use the ceiling up. An
+  IPv4 client reached through a dual-stack `::` bind counts as its IPv4
+  address. IPv4 clients are counted as before.
+- Code comments, test notes, the operator-console reference and two changelog
+  archive entries that still repeated claims the 0.127.0 documentation pass
+  corrected now match the code: the console's footer order, what a mistyped
+  resize message would have done, the outside line not being the emergency path,
+  the cordless battery rule, how announce and wake-up delivery records are named
+  and joined, and whose telephone numbers the call-quality ledger held.
+  PERFORMANCE.md no longer calls the 2026-09-01 outage the only one the system
+  has had.
+- `tools/wp826.mjs login` (not part of the add-on image) no longer prints the
+  start of the session id.
+
+## 0.127.0
+
+**The documentation, checked against the code.**
+
+- Every Markdown file was compared with the code it describes. 238 statements
+  that were wrong, out of date or incomplete are corrected, each re-checked
+  against this release's code first: in the README, DOCS.md, SECURITY.md,
+  PERFORMANCE.md, the reference pages, the option help text, the changelog
+  archive, and code comments that repeated a corrected claim. 18 of them are
+  places where one page still disagreed with another after its own fix, among
+  them the wake-up scene's help text, which said the scene fires when the call
+  rings: it fires when the call is answered.
+- Old release notes stay the record of their release: an entry was corrected
+  only where it misdescribed that release when it was written, never to
+  describe what later releases changed.
+- Example values that looked real now use reserved forms (`sip.example.com`,
+  555-01xx numbers).
+- The device-health monitor's start-up note about an unset
+  `cordless_cert_sha256` names the section with the pinning steps, instead of a
+  numbered section that no longer exists, and says what an impostor would
+  capture: the salted login hash, from which the password can be recovered
+  offline (the password itself is never sent).
+- Nothing else changes: calls, prompts and every option behave as in 0.126.0.
 ## 0.126.0
 
 **What a caller said no longer reaches the add-on's log when a spoken reply fails.**
