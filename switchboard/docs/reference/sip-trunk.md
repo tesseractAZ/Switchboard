@@ -83,14 +83,15 @@ it authenticates per-INVITE). v0.48.0 closes it from three sides:
    cannot arise;
 2. the link-health poller watches the registration every cycle, publishes
    `sensor.switchboard_trunk_health`, and **auto-sends a re-register** if it
-   finds it Rejected and Asterisk is not known to be retrying within 5 minutes
+   finds it Rejected and Asterisk is not known to be retrying within 5 minutes,
+   or Unregistered at two checks in a row
    (via the native `PJSIPRegister` AMI action — v0.48.0 used the `Command` CLI
    bridge, which none of the add-on's AMI accounts is authorised to run, so that
    recovery was inert until v0.49.0);
 3. if the registration stays down for 2 consecutive cycles, a persistent
    notification fires; it says a re-register was sent only when that check
    sent one. Recovery does **not** dismiss it: the poller posts a
-   *second* notification ("the outside line re-registered") under the same
+   *second* notification ("outside line recovered") under the same
    `notification_id`, which **replaces** the outage entry in the notification
    list. You are left with a recovery notice to dismiss yourself. An alert
    raised by v0.130.9 or later is kept across an add-on restart, and its
@@ -98,5 +99,52 @@ it authenticates per-INVITE). v0.48.0 closes it from three sides:
    add-on restarts, or while Home Assistant is away, still replaces the outage
    entry
    ([Health monitoring](health-monitoring.md#link-health-link_health_)).
+
+**Unregistered** is usually a state of seconds: Asterisk makes its first attempt 1
+to 10 seconds after a start, and a re-register first un-registers the line, then
+registers it 1 to 10 seconds later. If the provider has not answered the
+un-register by then, Asterisk drops the new registration, and an answer after that
+leaves the line Unregistered with no attempt scheduled. Before v0.131.1 the poller
+left such a line alone, and inbound calls stayed dead until a restart. One reading
+cannot tell the two apart, so the re-register is sent from the second check in a row,
+not counting the checks 15 seconds apart after a start (10 minutes at most with the
+default `link_health_interval` of 300 seconds, 12 after a start). It is repeated at
+each check, never more often, for as long as the
+line stays Unregistered: a slow provider can leave it so again, and nothing else
+would bring the line back. A line un-registered by hand on the Asterisk command
+line is therefore registered again too; to run without a registration, set
+`registns: false`.
+
+### Registered, and incoming calls still fail
+
+A registration tells the provider where to send calls. Asterisk accepts one only
+from an address it knows, and it gets the provider's by looking up `provider_host`
+once, when it starts. If that lookup fails, as when the add-on starts before the
+network is up after a power cut, Asterisk drops the `[trunk-identify]` section it
+was for. The registration recovers by itself and reads `Registered`, and every
+incoming call is refused. Before v0.131.1 nothing reported this, and it lasted until
+the next restart that found the network up.
+
+The link-health poller now checks for the section each cycle. When it is missing at
+two checks in a row, the poller has Asterisk reload the one module that holds it,
+which looks the address up again, and repeats that at each check until the section
+is there. Checks are 15 seconds apart while the poller warms up after a start, and
+`link_health_interval` apart after that. The reload touches no call, phone or
+registration. It waits for a second check because Asterisk answers no phone until
+its own start is complete, and a reload asked for before then becomes part of the
+start.
+
+- `inbound_matched` on `sensor.switchboard_trunk_health` is `true` when the section
+  is loaded, `false` when it is not, and empty when it could not be read.
+- A line without it counts as down for the outside-line alert, which is raised at the
+  second settled check in a row that finds the line down for either reason. The card
+  says which it was then. The recovery is posted once the section is back and the
+  line is registered.
+- A trunk with `registns: false` depends on the same section, so it is checked,
+  repaired and alerted on too. It has no sensor.
+
+The address is looked up only at those times. If the provider's host name moves to
+another address while the add-on runs, calls from the new address are refused until
+the add-on is restarted, and no check reports it.
 
 ---

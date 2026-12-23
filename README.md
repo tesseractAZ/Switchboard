@@ -9,7 +9,7 @@ and handset announcement, which it tracks until a ledger records whether it
 arrived.
 
 > **Scale:** ten supervised services and about 28,000 lines of service code.
-> **Verification:** 2,335 tests, mutation testing on selected releases, and CodeQL
+> **Verification:** 2,349 tests, mutation testing on selected releases, and CodeQL
 > `security-extended` full scans on every pull request.
 > **Runtime:** a narrowed AppArmor profile; G.711 µ-law is the only codec on the
 > wire, so calls are never converted between codecs; speech recognition and
@@ -49,7 +49,7 @@ over SSH on port 2300, with a password:
 - **A voice operator (dial `0`).** Say a room name ("Kitchen"), a spoken extension
   ("seven four"), or a feature: **"time"**, **"weather"**, **"wake me up"**,
   **"lights"**, **"directory"**, **"page the house"**, **"announce"**. Recognition
-  is **whisper.cpp** on the box. A confident room name beats the time, weather,
+  is **whisper.cpp** on the box. A room's whole name beats the time, weather,
   directory, page and announce words; "wake me up" and "lights" are checked
   before any room name. The operator asks again when it hears no room name or
   two rooms that match almost equally well. A close-but-imperfect name ("kitten"
@@ -127,7 +127,10 @@ in [Health monitoring & sensors](switchboard/docs/reference/health-monitoring.md
   than Asterisk's default ten attempts. A watchdog publishes
   `sensor.switchboard_trunk_health`, with the reason a registration failed (no
   answer, or refused), and sends a native `PJSIPRegister` for a rejected
-  registration that Asterisk is not known to be retrying soon.
+  registration that Asterisk is not known to be retrying soon, and for one still
+  unregistered at the next check. It also checks that Asterisk recognises the
+  provider's calls, and repairs that when the provider's name could not be looked
+  up at start.
 
 ### Per-call media quality
 
@@ -288,7 +291,7 @@ reporting process are in [SECURITY.md](switchboard/SECURITY.md).
 
 ## How it's verified
 
-- **2,335 tests** (about 54,000 lines) run in CI on pull requests and pushes to
+- **2,349 tests** (about 54,000 lines) run in CI on pull requests and pushes to
   `main`.
 - **Mutation testing on selected releases.** Releases 0.77–0.80 and 0.96–0.100
   applied 130 deliberate defects to the source, and their release records count

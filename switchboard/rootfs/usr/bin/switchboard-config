@@ -2521,9 +2521,10 @@ def render_rtp(opts: dict) -> str:
 # action's own response.
 #
 #   call    originate,call  Originate, Getvar, Hangup, Redirect
-#   status  system          PJSIPShowEndpoints, PJSIPShowContacts, PJSIPNotify
-#                           (system only); CoreShowChannels,
-#                           PJSIPShowRegistrationsOutbound, PJSIPRegister
+#   status  system          PJSIPShowEndpoints, PJSIPShowEndpoint,
+#                           PJSIPShowContacts, PJSIPNotify (system only);
+#                           CoreShowChannels, PJSIPShowRegistrationsOutbound,
+#                           PJSIPRegister, Reload
 #
 # ★ NO ACCOUNT HOLDS BOTH "originate" AND "system". With "system", Asterisk lets
 # an Originate run the System/Exec/AGI applications (manager.c:5010-5044) and a

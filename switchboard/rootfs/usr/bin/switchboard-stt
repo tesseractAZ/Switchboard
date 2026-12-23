@@ -454,7 +454,9 @@ def time_reply(text: str, parse, unsettled=None) -> tuple[str, str]:
 # first refusal. match._score bumps a real match to >= 0.9 — exact fuzzy = 1.0,
 # every-candidate-word-heard = 0.95, clipped word-prefix = 0.9 — while a pure
 # character-overlap collision (a bare feature word vs an unrelated room name)
-# tops out around 0.67, so 0.9 is a clean separator. See resolve_rooms_text.
+# tops out around 0.67, so 0.9 is a clean separator. One match at this score still
+# gives way to a feature word: part of a name, in a request that did not ask for
+# the room (matcher.named_in_passing). See resolve_rooms_text.
 ROOM_CONFIDENT = 0.9
 
 
@@ -490,15 +492,26 @@ def resolve_rooms_text(text: str, rooms: list, synonyms: dict | None = None,
     words get a look (they beat a merely-fuzzy room collision, which sits well
     below ROOM_CONFIDENT); and a genuine but lower-confidence room match still
     connects after that. The automation check stays conservative (lights_match)
-    so an ordinary room name like "garage"/"office" still resolves to its ext."""
+    so an ordinary room name like "garage"/"office" still resolves to its ext.
+
+    One confident match gives way to a feature word: part of a name, in a request
+    that did not ask for the room (matcher.named_in_passing). "Is the power off?"
+    rang the Office, whose name "off" begins, and "What time is it?" a handset
+    called Tim.
+
+    A request to page that fits two rooms is asked again, not sent to every phone
+    (matcher.page_which)."""
     if matcher.is_wakeup_request(text):
         return "wakeup"
     if lights_match is not None and lights_match.is_automation_request(text):
         return "automation"
-    ext, score, _reason = matcher.match(text, rooms, synonyms or {}, threshold)
-    if ext and score >= ROOM_CONFIDENT:
-        return ext                 # exact/synonym/full-word/clipped-prefix room
+    ext, score, reason = matcher.match(text, rooms, synonyms or {}, threshold)
     feat = matcher.feature_intent(text)
+    if ext and score >= ROOM_CONFIDENT and not (
+            reason == "name" and matcher.named_in_passing(text, ext, rooms, synonyms)):
+        return ext                 # exact/synonym/full-word/clipped-prefix room
+    if feat == "page" and reason == "ambiguous":
+        return matcher.page_which(text, rooms, synonyms, threshold)
     if feat:
         return feat                # clock | status | directory | announce | page
     if ext:

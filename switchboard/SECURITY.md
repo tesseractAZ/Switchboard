@@ -192,7 +192,7 @@ and run programs.
 | Account | Write classes | Used for | Credentials file |
 |---|---|---|---|
 | `switchboard-call` | `originate`, `call` | test-ring, connect, page, wake-up, announce, hang up, transfer, device and codec reads | `/run/switchboard/ami-call.env`, root only (`0600`) |
-| `switchboard-status` | `system` | the status poll (endpoints, contacts, channels), trunk registration status and re-register, message-waiting | `/run/switchboard/ami-status.env`, root and the `asterisk` group (`0640`) |
+| `switchboard-status` | `system` | the status poll (endpoints, contacts, channels), trunk registration status and re-register, whether the trunk's calls are recognised and the reload of the one module that does it, message-waiting | `/run/switchboard/ami-status.env`, root and the `asterisk` group (`0640`) |
 
 **What the split guarantees:**
 - **Neither account can run a program through the Manager.** The call account has
@@ -218,8 +218,8 @@ and run programs.
   credentials files' modes decide only which of the add-on's own services read
   each copy.
 - **`system` also reads Asterisk's configuration.** The status account needs it
-  for the PJSIP status, notify and register actions; Asterisk has no narrower
-  class for them. With it, a status session can read the configuration Asterisk
+  for the PJSIP status, notify, register and reload actions; Asterisk has no
+  narrower class for them. With it, a status session can read the configuration Asterisk
   holds, including the call secret and the SIP passwords. Status sessions carry
   only fixed actions and digit-checked extensions.
 - **The call account can originate into any dialplan context the add-on

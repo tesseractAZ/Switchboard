@@ -44,7 +44,7 @@ unless noted; leaving it at its default is fine.
 | `device_health_enabled` | `true` | Watch the WP826 cordless (battery/WiFi/per-call MOS) and derive gateway health. Needs `cordless_password` for the deep checks. |
 | `device_health_interval` | `120` | Seconds between device-health polls. Range 30–86400. |
 | `gateway_ports` | `71,72,73,74,75,76,77,78` | Comma-separated extensions served by the wired GXW FXS ports, used to derive gateway health. |
-| `link_health_alerts` | `true` | Notify when many phones lose registration at once (a shared-gateway or network outage), including a mass drop between polls (its card names any phones still down at that poll and is updated at the next), and when the outside line stops or resumes registering. With `wakeup_push_target` set, the outage and its recovery are also pushed to the phone (v0.119.0); the between-polls card is not. |
+| `link_health_alerts` | `true` | Notify when many phones lose registration at once (a shared-gateway or network outage), including a mass drop between polls (its card names any phones still down at that poll and is updated at the next), and when the outside line goes down (it stops registering, or Asterisk has no address to recognise the provider's calls by) or recovers. With `wakeup_push_target` set, the outage and its recovery are also pushed to the phone (v0.119.0); the between-polls card is not. |
 | `link_health_enabled` | `true` | Poll every phone's registration + round-trip latency (RTT) between calls, published to sensors. |
 | `link_health_interval` | `300` | Seconds between link-health polls. Range 30–86400. |
 

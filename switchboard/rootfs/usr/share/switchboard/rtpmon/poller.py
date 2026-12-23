@@ -1070,8 +1070,8 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
 # watches registrations at all. Two defenses now exist: switchboard-config sets
 # max_retries=10000 (so that state ~never arises), and this watchdog
 # publishes the status as a sensor, sends a re-register (PJSIPRegister) for a
-# "Rejected" registration unless Asterisk is known to be about to retry, and
-# notifies if it stays down.
+# "Rejected" registration unless Asterisk is known to be about to retry and for
+# one that stays "Unregistered", and notifies if it stays down.
 #
 # ★ "Rejected" IS NOT "GIVEN UP", NOR "REFUSED" (v0.131.0). This block and
 # _trunk_check called it a terminal state. Asterisk reports it after ANY failed
@@ -1081,9 +1081,37 @@ def _notify_outage(event: str, summ: dict, push_target: str = "",
 # Asterisk was retrying every 60 s. webui/trunk_reason.py reads which it was from
 # Asterisk's own log line. The state published is still AMI's word, which
 # automations may match; `detail` and `retrying` say what it stands for.
+#
+# ★ "Unregistered" CAN BE FOR GOOD (v0.131.1). It is what AMI says of a
+# registration object just made, whose first REGISTER goes out 1 to 10 s later,
+# and of one that un-registered: a re-register does that first, then registers 1
+# to 10 s later. A provider that answers the un-register after that has the
+# REGISTER dropped (pjproject refuses a second request while one is open, and
+# Asterisk ignores the refusal), and nothing is scheduled in its place. The
+# watchdog skipped the state, so inbound calls stayed dead until a restart. No
+# reading tells the two apart, but the first lasts seconds: a line that reads
+# "Unregistered" at two checks in a row is sent a re-register.
+#
+# ★ "Registered" DOES NOT MEAN A CALL CAN COME IN (v0.131.1). The provider then
+# knows where to send calls, and Asterisk accepts them only from the addresses
+# in [trunk-identify], whose host name it looks up once, at start. On 2026-12-23
+# the host's network came up 40 s after the add-on: that lookup failed, Asterisk
+# dropped the section, and the registration recovered by itself. Every call from
+# the provider was refused, with nothing said anywhere, until the module was
+# reloaded by hand. The watchdog now checks for the section, and reloads the
+# module when it is missing at two checks in a row (_trunk_matched). Not at the
+# first, which may come before Asterisk's start is complete: a reload asked for
+# then is made part of the start, and the phones wait for it.
 # --------------------------------------------------------------------------- #
 TRUNK_REG_NAME = "trunk-reg"
+TRUNK_ENDPOINT = "trunk"
+_REGISTERED = "Registered"
 TRUNK_MIN_CYCLES = 2       # consecutive bad settled cycles before notifying
+# Settled checks in a row that read "Unregistered" before a re-register is sent.
+TRUNK_UNREGISTERED_CYCLES = 2
+# Checks in a row, settled or not, that found no [trunk-identify] before its
+# module is reloaded.
+TRUNK_UNMATCHED_CYCLES = 2
 # How far off Asterisk's next attempt may be and still be left to it: the longest
 # wait switchboard-config sets (forbidden_retry_interval). A provider can ask for
 # any wait in a Retry-After, which Asterisk obeys before its own settings: an hour
@@ -1101,6 +1129,12 @@ def _positive_int(v):
     return n if n > 0 else None
 
 
+def trunk_configured(opts: dict) -> bool:
+    """True when there is an outside line, registered or not."""
+    t = opts.get("trunk")
+    return isinstance(t, dict) and bool(t.get("enabled"))
+
+
 def trunk_enabled(opts: dict) -> bool:
     """True only when there IS an outbound registration to watch.
 
@@ -1109,14 +1143,13 @@ def trunk_enabled(opts: dict) -> bool:
     section for it, so AMI reports no registration object — which this watchdog
     read as "the outside line is down", publishing `unknown` forever and firing
     a persistent, never-clearing "outside line down" notification on a perfectly
-    healthy trunk. Gate on registns too: nothing to watch, nothing to alarm."""
-    t = opts.get("trunk")
-    if not isinstance(t, dict) or not t.get("enabled"):
-        return False
-    return bool(t.get("registns", True))
+    healthy trunk. Gate on registns too: no registration to watch, none to alarm
+    on. Whether its calls are matched is watched all the same (trunk_configured)."""
+    return trunk_configured(opts) and bool(opts["trunk"].get("registns", True))
 
 
-def trunk_transition(status: str, st: dict, settled: bool = True) -> str:
+def trunk_transition(status: str, st: dict, settled: bool = True,
+                     matched: bool | None = True) -> str:
     """Pure state machine for the trunk-registration alert. `status` is the
     OutboundRegistrationDetail status (Registered / Unregistered / Rejected)
     or '' when AMI had no registration to report. Only 'Registered'
@@ -1125,11 +1158,18 @@ def trunk_transition(status: str, st: dict, settled: bool = True) -> str:
     outage_transition's discipline: warm-up cycles never count toward the alert,
     recovery always clears promptly.
 
+    `matched` is _trunk_matched's: a registered line whose calls match nothing
+    (False) is as bad as one not registered. None, not read, says nothing: it
+    does not count, and does not close an alert over the last reading, st["matched"].
+
     ★ A 'DOWN' RESTORED UNCONFIRMED, or more than 7 days old
     (st["unconfirmed_out"], v0.130.9; see _trunk_restore) is not `alerted`: a
-    line still down raises it again, and a registered one closes it, with
+    line still down raises it again, and one that is well closes it, with
     st["closing_unconfirmed"] for its card if it was not recorded as shown."""
-    if (status or "").strip().lower() == "registered":
+    registered = (status or "").strip().lower() == "registered"
+    if registered and matched is None and st.get("matched") is False:
+        return ""
+    if registered and matched is not False:
         st["cycles"] = 0
         unconfirmed = st.pop("unconfirmed_out", False)
         if st.get("alerted") or unconfirmed:
@@ -1186,13 +1226,17 @@ def _trunk_restore(boot: str | None, now: float | None = None) -> dict:
           "at": rec["down_at"], "owed": rec["owed"], "owed_due": bool(rec["owed"]),
           "card_out": bool(rec["alerted"] or rec["unconfirmed"] or rec["owed"]),
           "kept": None, "path": TRUNK_STATE_PATH, "boot": boot}
+    if rec["alerted"] or rec["unconfirmed"]:
+        # The latch does not say what the alert was for. Until a check has read
+        # that the calls are matched, it may have been for that.
+        st["matched"] = False
     if rec["unconfirmed"]:
         st["unconfirmed_out"] = True
         why = "more than 7 days ago" if rec["shown"] else "not recorded as shown"
         sys.stderr.write("switchboard-rtpmon: restored the outside-line alert raised before "
                          f"the restart, {why}: with link health alerts on, it is raised again "
                          "if a check finds the line still down and closed if one finds it "
-                         "registered\n")
+                         "well\n")
     # What was last written, so nothing is while `st` says the same: nothing yet
     # for a latch ignored with a line, nor for one restored unconfirmed.
     st["saved"] = None if rec["ignored"] or rec["unconfirmed"] else _trunk_record(st)
@@ -1247,7 +1291,15 @@ def _trunk_left_to_asterisk(reason) -> bool:
 def _trunk_down_text(status: str, reason=None, kicked: bool = False) -> str:
     """The 'down' card. `reason` (trunk_reason.Reason) is why the registration
     fails, or None when Asterisk's log does not say: then the card gives AMI's
-    status and claims no cause. `kicked`: a re-register was sent on this check."""
+    status and claims no cause. `kicked`: a re-register was sent on this check.
+    A line that is registered is down because its calls match nothing. The card
+    is posted once: it names what was wrong then, whatever is wrong later."""
+    if status.lower() == "registered":
+        return ("Asterisk has no address for the outside line's provider, so it does not "
+                "recognise the provider's calls — inbound calls will fail until it recovers. "
+                "Asterisk is told to look the address up again at each check; if this alert "
+                "does not clear within a few minutes, check the network's DNS, then restart "
+                "the add-on.")
     if reason is None:
         what = f"The outside line's SIP registration is {status or 'missing'}"
     else:
@@ -1295,7 +1347,7 @@ def _trunk_event(event: str, status: str, st: dict, alerts_on: bool,
         if alerts_on:
             _trunk_save(st)
             result = _trunk_send(
-                "The outside line re-registered — inbound calling is back."
+                "The outside line has recovered — inbound calling is back."
                 f"{TRUNK_UNCONFIRMED_NOTE if closing else ''}",
                 "Switchboard: outside line recovered",
                 keep_for=OUTAGE_STATE_MAX_AGE_S if st.get("owed") else 0)
@@ -1348,7 +1400,7 @@ def _trunk_owed(st: dict, alerts_on: bool) -> None:
             left = OUTAGE_STATE_MAX_AGE_S - (time.time() - owed["cleared"])
             result = _trunk_send(
                 f"The outside-line alert cleared at {_dated(owed['cleared'])}: the line "
-                "registered again. No card saying so is recorded as shown."
+                "had recovered. No card saying so is recorded as shown."
                 f"{TRUNK_UNCONFIRMED_NOTE if owed.get('unconfirmed') else ''}",
                 "Switchboard: outside line alert cleared",
                 keep_for=max(1.0, left), at=owed["cleared"])
@@ -1366,10 +1418,44 @@ def _trunk_owed(st: dict, alerts_on: bool) -> None:
     _trunk_save(st)
 
 
-def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
-    """One watchdog cycle: read status, re-register if Asterisk may have given
-    up, publish, notify.
+def _trunk_matched(st: dict) -> bool | None:
+    """Whether Asterisk can match the provider's calls to the outside line. When
+    it cannot at two checks in a row, the module that matches them is reloaded,
+    at that check and each one after it, and the answer is read back.
+
+    None when it could not be read. st["matched"] keeps the last reading, and
+    st["unmatched"] how many in a row said no."""
+    matched = None
+    try:
+        import ami
+        matched = ami.calls_matched(TRUNK_ENDPOINT)
+        if matched is False:
+            st["matched"], st["unmatched"] = False, st.get("unmatched", 0) + 1
+            if st["unmatched"] == TRUNK_UNMATCHED_CYCLES:
+                sys.stderr.write("switchboard-rtpmon: Asterisk has no address to recognise "
+                                 "the outside line's calls by, so it refuses them: having it "
+                                 "look the address up again, at each check until it has one\n")
+            if st["unmatched"] >= TRUNK_UNMATCHED_CYCLES and ami.reload_identifies():
+                matched = ami.calls_matched(TRUNK_ENDPOINT)
+    except Exception:  # noqa: BLE001 — not read, which is not "no"
+        matched = None
+    if matched:
+        if st.get("unmatched", 0) >= TRUNK_UNMATCHED_CYCLES:
+            sys.stderr.write("switchboard-rtpmon: Asterisk recognises the outside line's "
+                             "calls again\n")
+        st["matched"], st["unmatched"] = True, 0
+    return matched
+
+
+def _trunk_check(st: dict, settled: bool, alerts_on: bool,
+                 registers: bool = True) -> str | None:
+    """One watchdog cycle: read status, have Asterisk look the provider up again if
+    it cannot match its calls, re-register if Asterisk may have given up or was
+    left with no attempt to make, publish, notify.
     Every step best-effort — the link-health loop must never die on trunk work.
+
+    `registers` False is a line set not to register (`registns: false`): whether
+    its calls are matched is all there is to check, and no sensor is published.
 
     Returns the registration status string (or None when AMI could not answer),
     so the caller can put the outside line's state into the heartbeat record —
@@ -1384,6 +1470,22 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
         # Publishing here would blank the sensor to "unknown" (observed on 6/6
         # restarts before this distinction existed) and, once settled, would
         # count toward the down-alert and fire a false "outside line down".
+        #
+        # Asterisk may be starting, too, so its two checks in a row begin after
+        # that. A restart of Asterisk alone that falls between two checks is not
+        # seen: a reload can then still be sent before its start is complete.
+        st["unmatched"] = 0
+        if st.get("alerted") or st.get("unconfirmed_out"):
+            st["matched"] = False      # read again before the alert is closed (_trunk_restore)
+        return None
+    # Only once the registrations could be read. The module that answers for them
+    # loads after the one that matches calls, whose lookup can take 40 s to fail:
+    # until then no section is loaded, and nothing is wrong yet.
+    matched = _trunk_matched(st)
+    if not registers:
+        event = trunk_transition(_REGISTERED, st, settled, matched)
+        if event:
+            _trunk_event(event, _REGISTERED, st, alerts_on)
         return None
     reg = regs.get(TRUNK_REG_NAME) or {}
     status = (reg.get("status") or "").strip()
@@ -1394,15 +1496,27 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
     except Exception:  # noqa: BLE001 — a cause nobody could read is an unknown one
         reason = None
     kicked = False
-    if status.lower() in ("rejected", "stopped") and not _trunk_left_to_asterisk(reason):
-        # Asterisk has given up, or will wait long, or its log does not say. Kick,
-        # then let next cycle's status read tell us whether it worked.
+    given_up = (status.lower() in ("rejected", "stopped")
+                and not _trunk_left_to_asterisk(reason))
+    st["unregistered"] = (st.get("unregistered", 0) + 1
+                          if settled and status.lower() == "unregistered" else 0)
+    if given_up or st["unregistered"] >= TRUNK_UNREGISTERED_CYCLES:
+        # Asterisk has given up, or will wait long, or its log does not say, or it
+        # has nothing scheduled. Kick, then let next cycle's status read tell us
+        # whether it worked.
         #
         # Never while it is retrying. PJSIPRegister cancels the retry already
         # scheduled, un-registers, and registers 1 to 10 s later. If the provider
         # has not answered the un-register by then, pjproject drops the
         # REGISTER (PJSIP_EBUSY) and schedules nothing, and an answer that
         # arrives after that leaves the line "Unregistered" with no attempt to come.
+        #
+        # So a provider that is always that slow can leave this kick's line
+        # "Unregistered" again. It is then sent the next one, at every check and
+        # never more often: each may be the one that gets through, and a line
+        # given up on would stay dead until a restart. One sent while an attempt
+        # is already open (checks can be 30 s apart) does no harm: that attempt
+        # goes on, and schedules the next itself.
         try:
             import ami
             kicked = bool(ami.send_register(TRUNK_REG_NAME))
@@ -1416,7 +1530,11 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
             status if status else "unknown",
             {"friendly_name": "Switchboard trunk registration",
              "icon": "mdi:phone-voip" if status.lower() == "registered"
-                     else "mdi:phone-alert",
+                     and matched is not False else "mdi:phone-alert",
+             # Whether Asterisk can match the provider's calls to this line:
+             # False = it refuses them all, whatever the state says. None = not
+             # read on this check.
+             "inbound_matched": matched,
              # Why it is failing, in words, and whether Asterisk has another
              # attempt scheduled: None when registered, or when its log does
              # not say (see trunk_reason).
@@ -1443,7 +1561,7 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool) -> str | None:
              "poll_interval_s": _poll_interval()})
     except Exception:
         pass
-    event = trunk_transition(status, st, settled)
+    event = trunk_transition(status, st, settled, matched)
     if event:
         _trunk_event(event, status, st, alerts_on, kicked, reason)
     return status or "unknown"
@@ -2871,9 +2989,10 @@ def run() -> int:
             if opts.get("link_health_alerts", True):
                 _notify_mass_drop(card, summ, now=sampled_at, wired=wired)
         trunk_status = None
-        if trunk_enabled(opts):
+        registers = trunk_enabled(opts)
+        if registers or trunk_configured(opts):
             trunk_status = _trunk_check(trunk_st, settled,
-                                        opts.get("link_health_alerts", True))
+                                        opts.get("link_health_alerts", True), registers)
         # What became of its card, or a save that failed before.
         _trunk_save(trunk_st)
         if unsaved is not None:

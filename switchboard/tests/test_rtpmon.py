@@ -924,7 +924,7 @@ def test_run_loop_actually_calls_the_heartbeat_every_cycle() -> None:
         pm._append_history = lambda p: None
         pm._publish = lambda p, s: None
         pm.trunk_enabled = lambda o: True
-        pm._trunk_check = lambda st, settled, alerts: "Registered"
+        pm._trunk_check = lambda st, settled, alerts, registers: "Registered"
         # v0.72.0 — the heartbeat now also receives the cycle PHASE and whether
         # this is the poller's first cycle, so the stub must accept them. A stub
         # with a stale signature is how a call-site change hides behind a green
@@ -1550,9 +1550,35 @@ class _Killed(BaseException):
     after it in that process runs, as in a real stop."""
 
 
+def _calls_in(ami, now, reloads=None) -> None:
+    """Give a fake ami the two calls that match the provider's calls. `now()` is
+    what this check finds: "matched"; "missing" (the identify is not loaded, and
+    a reload's lookup fails too); "back" (not loaded, and a reload loads it);
+    "slow" (a reload does not answer); "unread" (AMI does not say); "unread
+    after" (not loaded, and AMI does not say after the reload); "broken" (ami
+    raises). Each reload is noted in the list `reloads`."""
+    reloads = [] if reloads is None else reloads
+    since = {}                          # what `now` was at the last reload
+
+    def _matched(endpoint):
+        assert endpoint == "trunk"
+        what, again = now(), since.pop("reload", False)
+        if what == "broken":
+            raise RuntimeError("ami")
+        if what == "unread" or (again and what == "unread after"):
+            return None
+        return what == "matched" or (again and what == "back")
+
+    def _reload():
+        reloads.append(1)
+        since["reload"] = now() != "slow"
+        return since["reload"]
+    ami.calls_matched, ami.reload_identifies = _matched, _reload
+
+
 def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=None,
                    push_ok=True, notify_ok=True, retry=None, mod=None, boot=_BOOT_A,
-                   trunk=None, trunk_path=None):
+                   trunk=None, trunk_path=None, calls=None, line_opts=None):
     """run() over len(samples) cycles with the REAL outage_transition. Each sample
     is (summ, transitions); cycle 0 is warm-up. A summ of None is a cycle with
     no sample (AMI down); one of _Killed stops the process as it takes that
@@ -1574,8 +1600,11 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
     so a restart is an add-on restart unless a run says otherwise.
     `trunk`, a list, has the outside line watched: the registration status in
     each cycle (None: AMI does not answer), read by the real _trunk_check;
-    without it no line is watched. `trunk_path` is the outside line's latch
-    file, by default a fresh one each call. A `notify_ok` or `push_ok` function
+    without it no line is watched. `calls` is what each cycle finds of its calls
+    (see _calls_in; by default matched in each), and `line_opts` are options of
+    the line besides `enabled: true`, or instead of it.
+    `trunk_path` is the outside line's latch file, by default a fresh one each
+    call. A `notify_ok` or `push_ok` function
     that raises _Killed stops the process there, its post recorded."""
     import types
     pm = mod or globals()["pm"]
@@ -1592,6 +1621,8 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
     opts = {"link_health_alerts": alerts}
     if target is not None:
         opts["wakeup_push_target"] = target
+    if trunk is not None:
+        opts["trunk"] = {"enabled": True, **(line_opts or {})}
 
     class _Stop(Exception):
         pass
@@ -1619,9 +1650,10 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
         return None if status is None else {pm.TRUNK_REG_NAME: {"status": status}}
     ami.get_registrations_or_none = _registrations
     ami.send_register = lambda _name: True
+    _calls_in(ami, lambda: calls[min(n["c"], len(calls) - 1)] if calls else "matched")
     real_ami = sys.modules.get("ami")
     keys = ("_load_options", "room_names", "wired_exts", "poll_once", "_append_history",
-            "_publish", "_heartbeat", "trunk_enabled", "endpoint_transitions", "warmup_done",
+            "_publish", "_heartbeat", "endpoint_transitions", "warmup_done",
             "OUTAGE_STATE_PATH", *(["TRUNK_STATE_PATH"] if hasattr(pm, "TRUNK_STATE_PATH")
                                    else []))
     saved = {k: getattr(pm, k) for k in keys}
@@ -1651,7 +1683,6 @@ def _drive_samples(samples, alerts=True, target=None, pushes=None, state_path=No
         pm._append_history = lambda p: None
         pm._publish = lambda p, s: None
         pm._heartbeat = lambda *a, **k: None
-        pm.trunk_enabled = lambda o: trunk is not None
         pm.endpoint_transitions = lambda: samples[min(n["c"], len(samples) - 1)][1]
         pm.warmup_done = lambda *a, **k: True
         pm.time.sleep = _sleep
@@ -5285,7 +5316,7 @@ def test_the_outside_line_alert_is_closed_when_it_recovers_during_a_restart() ->
           and abs(r1[2].get("down_at", 0) - time.time()) < 60 and r1[2].get("boot") == _BOOT_A
           and "unconfirmed" not in r1[2] and "out" not in r1[2])
     check(f"line: closed in the restarted process's first cycle ({r2[0]})",
-          r2[0] == [(_LINE_BACK, "The outside line re-registered — inbound calling is back.")])
+          r2[0] == [(_LINE_BACK, "The outside line has recovered — inbound calling is back.")])
     check(f"line: the latch is cleared ({r2[2]})", r2[2] == _CLEARED_LATCH)
     check(f"line: a later restart posts nothing ({_t(r3)})", r3[0] == [])
     check(f"line: card only, never a push ({pushed})", pushed == [])
@@ -5352,12 +5383,12 @@ def test_an_outside_line_alert_not_confirmed_as_shown() -> None:
           r1[2].get("alerted") is True and r1[2].get("announced") is False
           and r1[2].get("unconfirmed") == ["card"])
     check(f"line unanswered: closed with the note ({r2[0]})",
-          r2[0] == [(_LINE_BACK, "The outside line re-registered — inbound calling is back."
+          r2[0] == [(_LINE_BACK, "The outside line has recovered — inbound calling is back."
                                  + _LINE_UNSURE)] and r2[2] == _CLEARED_LATCH)
     check(f"line unanswered: the start says what it restored ({r2[1]!r})",
           "restored the outside-line alert raised before the restart, not recorded as shown: "
           "with link health alerts on, it is raised again if a check finds the line still "
-          "down and closed if one finds it registered" in r2[1])
+          "down and closed if one finds it well" in r2[1])
     (r1, r2, r3), _p, _f = _trunk_lives(first, {"line": [_REJ] * 4}, {"line": [_REG]})
     check(f"line unanswered: raised once more while still down ({_t(r2)}, {r2[2]})",
           _t(r2) == [_LINE_DOWN] and r2[2].get("announced") is True)
@@ -5400,7 +5431,7 @@ def test_an_outside_line_recovery_refused_and_lost_to_a_restart_is_closed_after_
     check(f"line owed: posted once, dated, in the past tense ({r2[0]})",
           _t(r2) == [_LINE_CLOSED]
           and re.fullmatch(r"The outside-line alert cleared at " + _DATED_RE + r": the line "
-                           r"registered again\. No card saying so is recorded as shown\.",
+                           r"had recovered\. No card saying so is recorded as shown\.",
                            r2[0][0][1]) is not None)
     check(f"line owed: the log says so ({r2[1]!r})",
           "the outside-line alert cleared at" in r2[1] and "its close is posted now" in r2[1])
@@ -5792,9 +5823,9 @@ def test_an_outside_line_down_for_over_a_week_is_closed_after_the_restart_that_f
 
 
 def test_the_outside_line_card_says_a_re_register_was_sent_only_when_one_was() -> None:
-    """The watchdog sends one only for Rejected or Stopped. The card said so for
-    an unregistered line, a missing registration, and one the phone system did
-    not accept."""
+    """The watchdog sends one for Rejected or Stopped, and (since v0.131.1) at the
+    second check in a row that reads Unregistered. The card said so for a missing
+    registration, and for a re-register the phone system did not accept."""
     import types
     real = {k: sys.modules.get(k) for k in ("ami", "ha_client")}
     said = {}
@@ -5802,7 +5833,9 @@ def test_the_outside_line_card_says_a_re_register_was_sent_only_when_one_was() -
         for name, status, sends, accepts in (
                 ("Rejected", "Rejected", 2, True), ("Stopped", "Stopped", 2, True),
                 ("Rejected, not accepted", "Rejected", 2, False),
-                ("Unregistered", "Unregistered", 0, True), ("missing", None, 0, True)):
+                ("Unregistered", "Unregistered", 1, True),
+                ("Unregistered, not accepted", "Unregistered", 1, False),
+                ("missing", None, 0, True)):
             cards, kicks = [], []
             ami, ha = types.ModuleType("ami"), types.ModuleType("ha_client")
             ami.get_registrations_or_none = lambda: (
@@ -5828,7 +5861,8 @@ def test_the_outside_line_card_says_a_re_register_was_sent_only_when_one_was() -
                 sys.modules[k] = v
     check(f"re-register: said only when one was sent ({said})",
           said == {"Rejected": True, "Stopped": True, "Rejected, not accepted": False,
-                   "Unregistered": False, "missing": False})
+                   "Unregistered": True, "Unregistered, not accepted": False,
+                   "missing": False})
 
 
 # --------------------------------------------------------------------------- #
@@ -5854,16 +5888,32 @@ _REFUSED_STOP = _LINE.format("Fatal response '403' received from", _ON,
                              "stopping outbound registration")
 
 
-def _watch_line(log: str | None, status: str | None = "Rejected", cycles: int = 1,
-                accepts: bool = True, after: float = 10, broken: bool = False) -> dict:
+_UNREADABLE = "(AMI does not answer)"
+_WARMING_UP = "(warm-up) "      # before a status: read at a check not yet settled
+
+
+def _watch_line(log: str | None, status: str | list | None = "Rejected", cycles: int = 1,
+                accepts: bool = True, after: float = 10, broken: bool = False,
+                calls: list | None = None, registers: bool = True) -> dict:
     """`cycles` settled checks by the real _trunk_check, `after` seconds past
     the log's line, with the real trunk_reason reading a log that holds `log`
-    (None: no file). Returns the sensor's last state and attributes, the cards,
-    and in `order` each log read and re-register as they came."""
+    (None: no file). A list for `status` is what each check reads in turn, and
+    `calls` what each finds of the provider's calls (see _calls_in; by default
+    matched in each). `registers` is _trunk_check's.
+    Returns the sensor's last state and attributes, the cards, in `order` each
+    log read and re-register as they came, in `sent` the re-registers sent by
+    each check, in `reloads` its reloads, in `matched` the inbound_matched it
+    published ("-": nothing), and in `err` what it logged."""
+    import io
     import types
     names = ("ami", "ha_client", "trunk_reason")
     real = {k: sys.modules.get(k) for k in names}
-    out = {"state": None, "attrs": {}, "cards": [], "order": []}
+    out = {"state": None, "attrs": {}, "cards": [], "order": [], "sent": [],
+           "reloads": [], "matched": [], "err": "", "published": 0}
+    readings = status if isinstance(status, list) else [status] * (len(calls or ()) or cycles)
+    calls = calls or ["matched"] * len(readings)
+    now_read: list = [None, None]
+    reloads: list = []
     reason = SourceFileLoader("trunk_reason_rtpmon", str(_TR_PATH)).load_module()
     folder = tempfile.mkdtemp(prefix="sb-rtpmon-line-")
     reason.LOG_PATH = os.path.join(folder, "asterisk.log")
@@ -5879,16 +5929,30 @@ def _watch_line(log: str | None, status: str | None = "Rejected", cycles: int = 
     reason.last_failure = _read
     ami, ha = types.ModuleType("ami"), types.ModuleType("ha_client")
     ami.get_registrations_or_none = lambda: (
-        {} if status is None else {pm.TRUNK_REG_NAME: {"status": status, "next_reg": "0"}})
+        None if now_read[0] == _UNREADABLE else {} if now_read[0] is None
+        else {pm.TRUNK_REG_NAME: {"status": now_read[0], "next_reg": "0"}})
     ami.send_register = lambda _n: (out["order"].append("register"), accepts)[1]
-    ha.set_state = lambda _e, state, attrs: out.update(state=state, attrs=attrs) or True
+    _calls_in(ami, lambda: now_read[1], reloads)
+    ha.set_state = lambda _e, state, attrs: out.update(
+        state=state, attrs=attrs, published=out["published"] + 1) or True
     ha.notify = lambda msg, **k: (out["cards"].append(msg), True)[1]
     st = {"cycles": 0, "alerted": False}
+    err, real_err = io.StringIO(), sys.stderr
     try:
+        sys.stderr = err
         sys.modules.update(ami=ami, ha_client=ha, trunk_reason=reason)
-        for _ in range(cycles):
-            out["returned"] = pm._trunk_check(st, settled=True, alerts_on=True)
+        for reading, found in zip(readings, calls, strict=True):
+            before, published = out["order"].count("register"), out["published"]
+            reloaded = len(reloads)
+            now_read[:] = reading and reading.removeprefix(_WARMING_UP), found
+            out["returned"] = pm._trunk_check(st, now_read[0] == reading, True, registers)
+            out["sent"].append(out["order"].count("register") - before)
+            out["reloads"].append(len(reloads) - reloaded)
+            out["matched"].append(out["attrs"].get("inbound_matched", "absent")
+                                  if out["published"] > published else "-")
     finally:
+        sys.stderr = real_err
+        out["err"] = err.getvalue()
         for k, v in real.items():
             if v is None:
                 sys.modules.pop(k, None)
@@ -5961,7 +6025,206 @@ def test_no_re_register_is_sent_while_asterisk_is_retrying() -> None:
           len(waits) == 3 and max(waits) == pm.TRUNK_RETRY_MAX_S)
     for status in ("Registered", "Unregistered", None):
         check(f"re-register, {status!r}: none, whatever an old line says",
-              _watch_line(_GAVE_UP, status)["order"] == [])
+              _watch_line(_GAVE_UP, status)["order"] == [])   # Unregistered: once
+
+
+def test_a_line_left_unregistered_is_registered_again() -> None:
+    """A provider slow to answer a re-register's un-register leaves the line
+    Unregistered with no attempt scheduled, and the watchdog never sent another:
+    inbound calls were dead until a restart. One such reading can be the seconds
+    before the first REGISTER of a start or a re-register, so it takes two in a
+    row."""
+    un, reg, rej = "Unregistered", "Registered", "Rejected"
+    warm = _WARMING_UP + un
+    for name, readings, want in (
+            ("one reading", [un], [0]),
+            ("two in a row", [un, un], [0, 1]),
+            ("and back", [un, un, reg, reg], [0, 1, 0, 0]),
+            # Slow every time: one a check, never more, and it is not given up on.
+            ("for good", [un] * 9, [0] + [1] * 8),
+            ("one, twice, with the line back between", [un, reg, un], [0, 0, 0]),
+            ("one on each side of a retry", [un, rej, un, un], [0, 0, 0, 1]),
+            ("one on each side of a missing registration", [un, None, un], [0, 0, 0]),
+            ("a check that could not read it says nothing", [un, _UNREADABLE, un], [0, 0, 1]),
+            ("a start", [warm, warm, warm, reg], [0, 0, 0, 0]),
+            ("a start does not count", [warm, warm, un, un], [0, 0, 0, 1]),
+            ("again, much later", [un, un, reg, un, reg, un, un], [0, 1, 0, 0, 0, 0, 1])):
+        got = _watch_line(_SILENT, readings)
+        check(f"unregistered, {name}: {want} sent ({got['sent']})", got["sent"] == want)
+        check(f"unregistered, {name}: counted and said on the sensor",
+              got["attrs"]["auto_reregister_attempts"] == sum(want)
+              and got["attrs"]["last_kick_sent"] is (True if want[-1] else None))
+    got = _watch_line(_SILENT, [un] * 3, accepts=False)
+    check(f"unregistered, not accepted: tried again, not counted ({got['sent']})",
+          got["sent"] == [0, 1, 1] and got["attrs"]["auto_reregister_attempts"] == 0
+          and got["attrs"]["last_kick_sent"] is None)
+    got = _watch_line(_GAVE_UP, [rej, un, un])
+    check(f"given up, re-registered, left unregistered: sent again ({got['sent']})",
+          got["sent"] == [1, 0, 1])
+
+
+_NO_ADDRESS = ("Asterisk has no address for the outside line's provider, so it does not "
+               "recognise the provider's calls — inbound calls will fail until it recovers. "
+               "Asterisk is told to look the address up again at each check; if this alert does "
+               "not clear within a few minutes, check the network's DNS, then restart the add-on.")
+_BACK = "The outside line has recovered — inbound calling is back."
+
+
+def test_a_line_whose_calls_match_nothing_is_repaired() -> None:
+    """The host's network came up 40 s after the add-on: Asterisk could not look
+    the provider up, dropped [trunk-identify], and refused every incoming call
+    while the line read "Registered" everywhere, until the module was reloaded by
+    hand. Two checks in a row, for the first may come before its start is over."""
+    reg, warm, dead = "Registered", _WARMING_UP + "Registered", _UNREADABLE
+    yes, no = True, False
+    for name, readings, calls, reloads, matched, cards in (
+            ("nothing wrong", [warm, reg, reg], ["matched"] * 3, [0, 0, 0], [yes] * 3, []),
+            ("a start with no network", [warm, warm, reg], ["missing", "back", "matched"],
+             [0, 1, 0], [no, yes, yes], []),
+            ("missing once", [reg] * 3, ["missing", "matched", "missing"],
+             [0, 0, 0], [no, yes, no], []),
+            ("no network for the whole warm-up", [warm] * 4 + [reg],
+             ["missing"] * 4 + ["back"], [0, 1, 1, 1, 1], [no] * 4 + [yes], []),
+            ("for good", [reg] * 5, ["missing"] * 5, [0, 1, 1, 1, 1], [no] * 5, [_NO_ADDRESS]),
+            ("found at the third check", [reg] * 4, ["missing", "missing", "back", "matched"],
+             [0, 1, 1, 0], [no, no, yes, yes], [_NO_ADDRESS, _BACK]),
+            ("a reload that does not answer in time", [reg] * 3, ["missing", "slow", "matched"],
+             [0, 1, 0], [no, no, yes], [_NO_ADDRESS, _BACK]),
+            ("never read", [reg] * 4, ["unread"] * 4, [0] * 4, [None] * 4, []),
+            ("ami raises", [reg] * 4, ["broken"] * 4, [0] * 4, [None] * 4, []),
+            ("missing, then not read", [reg] * 5, ["missing"] + ["unread"] * 4,
+             [0] * 5, [no] + [None] * 4, []),
+            ("not read between", [reg] * 3, ["missing", "unread", "missing"],
+             [0, 0, 1], [no, None, no], [_NO_ADDRESS]),
+            ("not read back", [reg] * 3, ["missing", "unread after", "matched"],
+             [0, 1, 0], [no, None, yes], []),
+            # An alert is closed by a check that found it matched, and by no other.
+            ("alerted, then not read", [reg] * 5, ["missing"] * 2 + ["unread"] * 2 + ["matched"],
+             [0, 1, 0, 0, 0], [no, no, None, None, yes], [_NO_ADDRESS, _BACK]),
+            # Asterisk may have restarted: the two in a row begin again.
+            ("AMI away between", [warm, dead, warm, warm], ["missing", "missing", "missing", "back"],
+             [0, 0, 0, 1], [no, "-", no, yes], []),
+            ("again, much later", [reg] * 6,
+             ["missing", "back", "matched", "missing", "missing", "back"],
+             [0, 1, 0, 0, 1, 1], [no, yes, yes, no, no, yes], [_NO_ADDRESS, _BACK])):
+        got = _watch_line(None, readings, calls=calls)
+        check(f"calls in, {name}: reloads {reloads} ({got['reloads']})", got["reloads"] == reloads)
+        check(f"calls in, {name}: published {matched} ({got['matched']})",
+              got["matched"] == matched)
+        check(f"calls in, {name}: cards ({got['cards']})", got["cards"] == cards)
+        check(f"calls in, {name}: the state is AMI's word, and no re-register",
+              got["state"] == reg and sum(got["sent"]) == 0)
+        icon = "mdi:phone-alert" if matched[-1] is False else "mdi:phone-voip"
+        check(f"calls in, {name}: icon {icon}", got["attrs"]["icon"] == icon)
+
+
+def test_the_repair_of_a_line_whose_calls_match_nothing_is_logged_once() -> None:
+    lost, back = "refuses them", "recognises the outside line's calls again"
+    got = _watch_line(None, "Registered", calls=["missing"] * 6 + ["back", "matched"])
+    check(f"calls in: one line when lost, one when back ({got['err']!r})",
+          got["err"].count(lost) == 1 and got["err"].count(back) == 1
+          and len(got["err"].splitlines()) == 2)
+    for calls in (["matched"] * 3, ["missing", "matched", "matched"], ["unread"] * 3):
+        got = _watch_line(None, "Registered", calls=calls)
+        check(f"calls in, {calls}: nothing logged ({got['err']!r})", got["err"] == "")
+
+
+def test_a_line_down_for_both_reasons_is_back_when_both_are_gone() -> None:
+    """One alert for the outside line: the card names the registration while that
+    is down, and the recovery waits for the calls to be matched too."""
+    reg, rej = "Registered", "Rejected"
+    got = _watch_line(_SILENT, [rej, rej, reg, reg, reg],
+                      calls=["missing", "missing", "missing", "back", "matched"])
+    check(f"both: one 'down', for the registration, and one 'up' ({got['cards']})",
+          len(got["cards"]) == 2 and got["cards"][1] == _BACK
+          and got["cards"][0].startswith("The outside line is not registered: the provider"))
+    check(f"both: reloaded whatever the registration says ({got['reloads']})",
+          got["reloads"] == [0, 1, 1, 1, 0])
+    got = _watch_line(_SILENT, [rej, rej, reg], calls=["missing", "missing", "back"])
+    check(f"both: back in the check that repairs it ({got['cards']})",
+          len(got["cards"]) == 2 and got["cards"][1] == _BACK)
+    # A check that could not read the calls: only the last reading holds the line down,
+    # and it takes nothing from what the registration says.
+    for name, line, calls in (
+            ("never read", [rej, rej, reg], ["unread"] * 3),
+            ("missing once, since matched", [reg, reg, rej, rej, reg],
+             ["missing", "matched", "matched", "matched", "unread"])):
+        got = _watch_line(_SILENT, line, calls=calls)
+        check(f"registered again, calls {name}: back ({got['cards']})",
+              len(got["cards"]) == 2 and got["cards"][1] == _BACK)
+    got = _watch_line(_SILENT, [rej, rej], calls=["missing", "unread"])
+    check(f"not registered, calls missing and then not read: raised ({got['cards']})",
+          len(got["cards"]) == 1)
+
+
+def test_a_line_that_does_not_register_has_its_calls_checked_too() -> None:
+    """`registns: false`: there is no registration to judge, no sensor and no
+    re-register, and its calls are matched by the same section."""
+    got = _watch_line(None, [None] * 4, calls=["missing", "missing", "back", "matched"],
+                      registers=False)
+    check(f"not registering: repaired, and one card each way ({got['reloads']}, {got['cards']})",
+          got["reloads"] == [0, 1, 1, 0] and got["cards"] == [_NO_ADDRESS, _BACK])
+    check("not registering: no sensor, no re-register, no status for the heartbeat",
+          got["published"] == 0 and got["order"] == [] and got["returned"] is None)
+    for calls in (["matched"] * 4, ["unread"] * 4):
+        got = _watch_line(None, [None] * 4, calls=calls, registers=False)
+        check(f"not registering, {calls[0]}: nothing said ({got['cards']})",
+              got["cards"] == [] and got["reloads"] == [0] * 4)
+    # Through the loop, by the options alone.
+    for name, kw, want in (
+            ("registering", {"trunk": [_REG] * 3, "calls": ["missing"] * 3}, [_LINE_DOWN]),
+            ("not registering", {"trunk": [""] * 3, "calls": ["missing"] * 3,
+                                 "line_opts": {"registns": False}}, [_LINE_DOWN]),
+            ("not registering, matched", {"trunk": [""] * 3,
+                                          "line_opts": {"registns": False}}, []),
+            ("switched off", {"trunk": [""] * 3, "calls": ["missing"] * 3,
+                              "line_opts": {"enabled": False}}, []),
+            ("not registering, alerts off", {"trunk": [""] * 3, "calls": ["missing"] * 3,
+                                             "line_opts": {"registns": False},
+                                             "alerts": False}, []),
+            # Cycle 0 is warm-up, so this is one settled check.
+            ("not registering, one check", {"trunk": [""] * 2, "calls": ["missing"] * 2,
+                                            "line_opts": {"registns": False}}, [])):
+        notes = _drive_samples([(_S_UP, [])] * len(kw["trunk"]), **kw)
+        check(f"run, {name}: {want} ({notes})", [t for t, _m in notes] == want)
+
+
+def test_a_restored_alert_is_not_closed_by_a_check_that_read_nothing() -> None:
+    """The latch does not say what the alert was for. The first check after a
+    restart read the registration and not the calls, and posted "inbound calling
+    is back" over a line that still refused them all."""
+    for name, opts, line in (("registering", None, _REG),
+                             ("not registering", {"registns": False}, "")):
+        for how, first in (("shown", {}), ("not shown", {"notify_ok": None})):
+            (r1, r2, r3), _p, _f = _trunk_lives(
+                {"line": [line] * 3, "calls": ["missing"] * 3, "line_opts": opts, **first},
+                {"line": [line] * 2, "calls": ["unread"] * 2, "line_opts": opts},
+                {"line": [line] * 3, "calls": ["unread", "matched", "matched"],
+                 "line_opts": opts})
+            check(f"restored, {name}, {how}: nothing while the calls are not read ({r2[0]})",
+                  _t(r1) == [_LINE_DOWN] and r2[0] == [] and r2[2].get("alerted") is True)
+            check(f"restored, {name}, {how}: closed by the check that read them ({r3[0]})",
+                  _t(r3) == [_LINE_BACK] and r3[0][0][1].startswith(_BACK)
+                  and r3[2] == _CLEARED_LATCH)
+    # Nor by one after Asterisk was away, whose address may be gone since.
+    (r1,), _p, _f = _trunk_lives({"line": [_REG, _REJ, _REJ, None, _REG, _REG],
+                                  "calls": ["matched"] * 4 + ["unread", "matched"]})
+    check(f"Asterisk away: closed only once the calls were read ({_t(r1)})",
+          _t(r1) == [_LINE_DOWN, _LINE_BACK])
+    (r1,), _p, _f = _trunk_lives({"line": [_REG, _REJ, _REJ, None, _REG],
+                                  "calls": ["matched"] * 4 + ["unread"]})
+    check(f"Asterisk away: not by a check that read nothing ({_t(r1)})",
+          _t(r1) == [_LINE_DOWN] and r1[2].get("alerted") is True)
+    # With no alert there is nothing to hold: a registered line is well, and the
+    # bad checks on either side of it are not two in a row.
+    (r1,), _p, _f = _trunk_lives({"line": [_REG, _REJ, None, _REG, _REJ], "calls": ["unread"] * 5})
+    check(f"Asterisk away, no alert: a registered line starts the count again ({r1[0]})",
+          r1[0] == [])
+    # With no alert restored there is nothing to hold: a registered line is well,
+    # and the bad checks on either side of it are not two in a row.
+    (r1,), _p, _f = _trunk_lives({"line": [_REG, _REJ, _REG, _REJ], "calls": ["unread"] * 4})
+    check(f"restored, no alert: a registered line starts the count again ({r1[0]})",
+          r1[0] == [])
 
 
 def test_the_outside_line_card_says_what_happened() -> None:
@@ -5998,7 +6261,12 @@ def test_the_outside_line_card_says_what_happened() -> None:
              f"stopped trying{fails}{sent}{clear}{login}{portal}"),
             ("the log does not say", "", "Rejected", True,
              f"The outside line's SIP registration is Rejected{fails}{sent}{clear}{wan}{portal}"),
-            ("unregistered", _SILENT, "Unregistered", True,
+            ("unregistered, re-register sent", _SILENT, "Unregistered", True,
+             f"The outside line's SIP registration is Unregistered{fails}{sent}{clear}{wan}"
+             f"{portal}"),
+            ("unregistered, re-register not accepted", _SILENT, "Unregistered", False,
+             f"The outside line's SIP registration is Unregistered{fails}If{clear}{wan}{portal}"),
+            ("unregistered at this check only", _SILENT, ["Rejected", "Unregistered"], True,
              f"The outside line's SIP registration is Unregistered{fails}If{clear}{wan}{portal}"),
             ("no registration at all", _SILENT, None, True,
              f"The outside line's SIP registration is missing{fails}If{clear}{wan}{portal}")):
