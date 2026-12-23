@@ -21,21 +21,47 @@ _CATS = {
 # The three answers there are: what a topic handed over by the operator must be.
 TOPICS = tuple(_CATS)
 
-# For topic_named(), which reads a request in parts: "the house and the weather"
-# asks for two things, "the weather at the house" for one.
-_BREAK = re.compile(r"[,;:.?!]+|\b(?:and|or|also|plus|then)\b")
-# A temperature can be the weather's or a thermostat's, and "status" asks for the
-# menu: neither says which topic is meant.
-_TEMPERATURE = {"temperature", "hot", "cold", "degrees"}
+# For topic_named(). A temperature can be the weather's or a thermostat's, and
+# "status" asks for the menu: neither says which topic is meant.
+_TEMPERATURE = {"temperature", "hot", "cold", "degrees", "warm"}
 _UNSURE = _TEMPERATURE | {"status"}
 # "house" and "home" only say where, in a part that names another topic.
 _PLACES = {"house", "home"}
+# The words that name each topic by themselves.
+_NAMES = {cat: set(keys) - _UNSURE - _PLACES for cat, keys in _CATS.items()}
+_NAMES["weather"] |= {"outdoor", "outdoors"}
+_NAMES["house"] |= {"indoor", "indoors"}
+# It answers only a request it understands whole: every other word is one of
+# these, or the caller gets the menu. (It first acted on the topic's words and
+# passed over the rest: "is the power out and is it raining" was answered with the
+# power alone, and "the house temperature last night" with the present one.)
+_FILLER = set("""
+    a about am an and any are around at can check could current currently d do does doing few
+    for from get give good have hear hello hey hi how hows i in is it its know let like look
+    looking me my need now of oh ok okay on or our please quick read reading readings report
+    right s say see so some status tell thank thanks that the there this to today uh um update us
+    want we what whats would yeah yes you
+""".split())
+# Words that go with one topic: what its report covers and, for the weather, when.
+_ALSO = {
+    "power": set("""
+        back charged charging down full last left level long low making much off out panels percent
+        producing production still tonight up usage using will working
+        """.split()),
+    "weather": set("""
+        afternoon be conditions evening going gonna later morning night raining rainy snow snowing
+        sunny tomorrow tonight week weekend will wind windy
+        """.split()),
+    "house": set(),
+}
+# A request is read in parts: "the house and the weather" asks for two things,
+# "the weather at the house" for one.
+_BREAK = re.compile(r"[^a-z0-9' \u2019]+|\b(?:and|or)\b")
+# A greeting, and a polite "will", say nothing of a time.
+_POLITE = re.compile(r"\bgood (?:morning|afternoon|evening)\b|\bwill (?=you\b)")
 # A temperature is the thermostat's when it is the house's own.
 _HOUSE_TEMPERATURE = re.compile(r"\b(?:in|of|is)(?: (?:the|my|our|this))? (?:house|home)\b"
-                                r"|\b(?:house|home) temperature\b")
-# The house's readings are the ones now, so they answer no question about later.
-_READINGS = _TEMPERATURE | {"thermostat", "climate", "inside"}
-_LATER = re.compile(r"\b(?:tomorrow|tonight|later|week|weekend|will(?! you))\b")
+                                r"|\b(?:house|home)(?: s)? temperature\b")
 
 # Spoken digits, so "one/two/three" map to the menu order too.
 _DIGIT_WORDS = {"one": "power", "two": "weather", "three": "house"}
@@ -74,26 +100,31 @@ def topic_named(text: str) -> str:
     """The one topic a request made to the OPERATOR names, or '' for the menu.
 
     Stricter than match(), which reads a reply to "say power, weather, or house":
-    nobody has asked this caller for a topic, so only whole words count, and only
-    when they name exactly one. The menu costs a caller one more question, and the
-    wrong reading costs the answer: a doubt goes to the menu."""
-    text = (text or "").lower()
-    asked, named = set(normalize(text)), set()
+    nobody has asked this caller for a topic. The menu costs them one more
+    question, and a wrong reading costs the answer, so a doubt goes to the menu:
+    a word not known here, two topics, or a temperature that could be either's."""
+    text = _POLITE.sub("", (text or "").lower())
+    named, unsettled = set(), False
     for part in _BREAK.split(text):
         words = set(normalize(part))
-        topics = {cat for cat, keys in _CATS.items() if (words - _UNSURE - _PLACES) & set(keys)}
+        if words == {"in"}:                            # "outside and in"
+            return ""
+        topics = {cat for cat, names in _NAMES.items() if words & names}
         if not topics and words & _PLACES and (
                 not words & _TEMPERATURE or _HOUSE_TEMPERATURE.search(" ".join(normalize(part)))):
             topics = {"house"}
+        if words & _TEMPERATURE and "house" not in topics:
+            unsettled = True
         named |= topics
     if len(named) != 1:
         return ""
     topic = named.pop()
-    if topic == "power" and asked & _TEMPERATURE:      # and the power report has none
+    # The weather's report has a temperature: "How's the weather? Is it cold?" asks
+    # for that alone. "How's the house, and what's the temperature?" may not.
+    if unsettled and topic != "weather":
         return ""
-    if topic == "house" and asked & _READINGS and _LATER.search(text):
-        return ""
-    return topic
+    known = _FILLER | _NAMES[topic] | _ALSO[topic] | _UNSURE | _PLACES
+    return topic if set(normalize(text)) <= known else ""
 
 
 def match(text: str) -> str:

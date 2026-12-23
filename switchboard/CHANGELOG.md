@@ -28,8 +28,8 @@ straight away.**
 - **The operator.** "Weather" said to the operator opened the status menu, which
   asked for a topic again: 16 seconds before the forecast began. The topic is now
   handed over and answered first; "Anything else?" follows as before. "Status"
-  alone, or a request that names two topics or could mean either, still opens the
-  menu, and so does dialling `35`.
+  alone still opens the menu, as does dialling `35`, and so does a request that
+  names two topics, could mean either, or is not understood whole.
 - **`sensor.switchboard_gateway_health` has a new attribute, `sampled_at`**: when
   the link-health sample behind the state was taken. `measured_at` is still when
   the state was published.

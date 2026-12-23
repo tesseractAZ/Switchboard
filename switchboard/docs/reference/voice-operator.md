@@ -58,8 +58,8 @@ Say what you want:
 - **"What time is it"** — jumps to the talking clock ([Talking clock](wake-ups-and-clock.md#talking-clock--dial-31)).
 - **"Weather"** / **"power"** / **"battery"** / **"house status"** — jumps to
   dial-a-status (below), which answers that topic straight away. **"Status"** on
-  its own opens its menu, and so does a request that names two topics or could
-  mean either ("what's the temperature").
+  its own opens its menu, and so does a request that names two topics, could mean
+  either ("what's the temperature"), or has words in it that are not understood.
 - **"Directory"** / **"who's here"** / **"list the rooms"** — jumps to directory
   assistance (below).
 - **"Announce"** / **"over the speakers"** — jumps to announce ([Announcements](paging-and-announcements.md#announcements--dial-36-phone--home-assistant-speakers)).
