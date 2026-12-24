@@ -1157,8 +1157,8 @@ def classify_gateway(down_exts: list[str], gw_exts: list[str],
 
     `cordless_dropped_too`: the cordless, which is on Wi-Fi and not on the
     gateway, went down with the ports, by rtpmon's outage rule
-    (dropped_together). Then the critical names the Switchboard host or the
-    network, not the gateway (2026-11-12: the host moved to a new address,
+    (dropped_together, host_outage). Then the critical names the Switchboard
+    host or the network, not the gateway (2026-11-12: the host moved to a new address,
     every phone dropped, and this said the GXW "likely lost power or its
     uplink"). A cordless merely down in the same rollup is not enough: one
     asleep half an hour before the gateway lost power, or gone a sample
@@ -1251,8 +1251,50 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
     return ""
 
 
+# How many distinct samples in a row must show the gateway unhealthy, or one of
+# its ports down, for an alert.
+GATEWAY_MIN_SAMPLES = 2
+
+
+def another_port_down(event: str, level: str, st: dict, down: list[str]) -> str:
+    """The event for a sample with the gateway ports `down`, of which the level
+    alone made `event`: that one, or `level` again for a port the alert out does
+    not name.
+
+    ★ THE LEVEL ALONE HID THE SECOND DEAD PHONE (v0.131.2). One port down and
+    seven down are both 'degraded', and health_transition fires again only when
+    the level rises. With one port's alert out, nothing said that another had
+    gone down until every port had, or rtpmon's fleet outage fired (5 of 9
+    phones), and one port left down kept that alert out for as long.
+
+    st["ports"] is the ports the alert out names, less those a later sample
+    showed up: one that comes back and drops again is news. It is saved with the
+    latch. st["port_runs"] counts, for each port down, the consecutive samples
+    that show it so. A port the alert does not name fires at
+    GATEWAY_MIN_SAMPLES of its own, whatever the level did meanwhile, and the
+    new card names every port down then. A port that comes back while others
+    stay down sends nothing, and a milder level alone still sends nothing.
+
+    A first all-down sample waits for the next: "the GXW gateway likely lost
+    power" is not said on one sample, however long some of the ports have been
+    down. So does an alert restored to hold nothing back, which
+    health_transition raises again itself. An alert saved by an earlier version
+    names no ports, so it is raised once more if it is still out."""
+    runs = st.get("port_runs") or {}
+    runs = st["port_runs"] = {e: runs.get(e, 0) + 1 for e in down}
+    named = [e for e in st.get("ports") or [] if e in runs]
+    if (st.get("alerted") and not st.get("restored_unconfirmed")
+            and not (level == "critical" and st["cycles"] < GATEWAY_MIN_SAMPLES)
+            and any(n >= GATEWAY_MIN_SAMPLES and e not in named for e, n in runs.items())):
+        event = st["alerted"] = level
+    if event in ALERT_LEVELS:
+        named = list(down)
+    st["ports"] = named
+    return event
+
+
 def gateway_transition(level: str, st: dict, measured_at: float | None,
-                       uptime_s: float | None = None) -> str:
+                       uptime_s: float | None = None, down: list[str] | None = None) -> str:
     """health_transition for the gateway, fed once per rtpmon sample.
 
     The gateway is judged on rtpmon's rollup, published every
@@ -1272,13 +1314,18 @@ def gateway_transition(level: str, st: dict, measured_at: float | None,
     advances the state, and none is remembered, so the two samples behind an
     alert are both read after it, as for the cordless's registration. The
     grace's own 'degraded' reading is published, never raised. No uptime
-    (direct callers) is past the grace."""
+    (direct callers) is past the grace.
+
+    `down`: the gateway ports this sample shows down. One that the alert out
+    does not name raises it again (another_port_down). None (direct callers)
+    judges the level alone."""
     if uptime_s is not None and uptime_s < GATEWAY_STARTUP_GRACE_S:
         return ""
     if measured_at is not None and measured_at == st.get("sample"):
         return ""
     st["sample"] = measured_at
-    return health_transition(level, st)
+    event = health_transition(level, st, min_cycles=GATEWAY_MIN_SAMPLES)
+    return event if down is None else another_port_down(event, level, st, down)
 
 
 def clear_is_fresh(last_reasons: list[str] | None, call_end: float | None,
@@ -1703,6 +1750,23 @@ def dropped_together(cordless_run: dict, ports_run: dict, fleet_run: dict,
     return m <= c <= late and m <= p <= late
 
 
+def host_outage(st: dict, readings: dict, runs: dict, interval_s: float) -> bool:
+    """Whether an all-down sample names the Switchboard host or the network:
+    dropped_together, or the latest CRITICAL of this same fleet outage named
+    them (st["host"], saved with the latch) and this sample does not show the
+    cordless up. One not checked yet is no reading, as in down_run_readings.
+
+    ★ THE CAUSE ANNOUNCED STANDS FOR ITS OUTAGE (v0.131.2), as rtpmon's does.
+    One port that answers for a sample and drops again starts the ports' run
+    afresh, later than dropped_together allows. The sensor then blamed the
+    gateway, and so would the card another_port_down raises for that port, in
+    place of the one that had the cause right."""
+    if readings["fleet"] is False:
+        st.pop("host", None)
+    return (dropped_together(runs["cordless"], runs["ports"], runs["fleet"], interval_s)
+            or bool(st.get("host") and readings["cordless"] is not False))
+
+
 def resolve_cordless_ip(cordless_ext: str, fallback_ip: str) -> str:
     """The cordless's CURRENT IP, taken from its live SIP registration so a
     DHCP-moved handset is auto-followed without editing cordless_ip. rtpmon
@@ -2001,7 +2065,9 @@ def _notify(device: str, event: str, reasons: list[str],
 # its fleet-outage latch the same way (link-outage.json, load_outage_alerted).
 #
 # Saved per device: the level alerted, its reasons (the cordless's hold rules
-# and clear_is_fresh read them), when it was raised, whether its card was
+# and clear_is_fresh read them), the ports a gateway alert names and whether its
+# outage was put down to the host (v0.131.2, another_port_down and
+# host_outage), when it was raised, whether its card was
 # SHOWN, the host boot it was raised on, and, for a poor call alone, the end
 # of the call it rests on (clear_is_fresh tells a lapse from a recovery by
 # it). A latch is restored as shown when its card was shown: Home Assistant
@@ -2145,10 +2211,18 @@ def latch_record(st: dict, boot: str | None = None) -> dict:
            "call_end": end if mos_only and _number(end) else None, "boot": boot}
     # Not shown while a card may be in the drawer (v0.130.6; see _raise and
     # restore_latch), or while its card is being posted (v0.130.9). Written
-    # only when true, so every other record is the one earlier versions wrote
-    # and read.
+    # only when true.
     if not announced and (st.get("unconfirmed") or st.get("posting")):
         rec["unconfirmed"] = True
+    # The gateway ports the alert names (v0.131.2; see another_port_down). The
+    # cordless has none, and earlier versions pass over the key.
+    if "ports" in st:
+        rec["ports"] = list(st["ports"])
+    # The cause its fleet outage was given (v0.131.2; see host_outage), not
+    # read back from the reasons: they outlive the outage while one port stays
+    # down, and a 'degraded' card within it does not name the cause.
+    if st.get("host"):
+        rec["host"] = True
     return rec
 
 
@@ -2326,6 +2400,16 @@ def restore_latch(st: dict, rec: dict, now: float) -> None:
         st["restored_unconfirmed"] = True
     if rec.get("call_end") is not None:
         st["mos_call_end"] = float(rec["call_end"])
+    # The ports the gateway's alert names. None saved, by an earlier version or
+    # in a damaged file, is none named: it is raised once more if still out.
+    if isinstance(rec.get("ports"), list):
+        st["ports"] = [e for e in rec["ports"] if isinstance(e, str)]
+    # The cause of its outage. An earlier version saved neither key, and the
+    # reasons it saved are all that says so: raised once more, that alert would
+    # otherwise put the gateway in place of the host.
+    if rec.get("host") is True or ("ports" not in rec and any(
+            "the Switchboard host or the network" in r for r in rec["reasons"])):
+        st["host"] = True
 
 
 def keep_alert_latches(written: dict, cst: dict, gst: dict, boot: str | None = None) -> None:
@@ -2549,7 +2633,8 @@ def run() -> None:
           f"gateway_ports={','.join(gw_exts)} every {interval}s", flush=True)
     # An alert a previous process left out on this host boot, its card shown,
     # is restored (see load_alert_latches): its recovery still closes the
-    # card, and the same condition, or a milder one, is not raised again. One
+    # card, and the same condition, or a milder one, is not raised again (a
+    # gateway port the alert does not name is another condition). One
     # not shown while a card of it may be in the drawer, or more than 7 days
     # old, is restored too, and raised again if it is still out (restore_latch).
     boot = read_boot_id()
@@ -2785,14 +2870,14 @@ def run() -> None:
                 # The cause is decided when the critical fires, on the second
                 # distinct all-down sample: the cordless and every port down
                 # by the fleet outage's second sample, with the cordless up
-                # before it began, points past the gateway. A cause learned
+                # before it began, points past the gateway, and one that does
+                # stands for the rest of that outage (host_outage). A cause learned
                 # later is not re-sent (on a rollup with no stamp, judged
                 # cycle by cycle, the cordless dropping one rtpmon sample
-                # after the ports, say), because health_transition fires again
-                # only when the level rises.
+                # after the ports, say), because the alert fires again only when
+                # the level rises or a port it does not name drops.
                 uptime = time.monotonic() - _started
-                together = dropped_together(runs["cordless"], runs["ports"],
-                                            runs["fleet"], rollup_interval)
+                together = host_outage(gst, readings, runs, rollup_interval)
                 level, reasons = classify_gateway(down, gw_exts, uptime,
                                                   cordless_dropped_too=together)
                 # ★ A PORT ASTERISK HAS NOT CHECKED YET IS NO READING (v0.130.3,
@@ -2821,11 +2906,14 @@ def run() -> None:
                     # the grace.
                     _publish_gateway(level, reasons, down, gw_exts,
                                      rollup["measured_at"] if sampled else None)
-                    ev = gateway_transition(level, gst, sampled, uptime)
+                    ev = gateway_transition(level, gst, sampled, uptime,
+                                            [e for e in gw_exts if e in set(down)])
                     if ev:
                         print(f"[devhealth] gateway {ev}: {'; '.join(reasons) or ev}", flush=True)
                         if ev in ALERT_LEVELS:
                             gst["reasons"] = list(reasons)
+                        if ev in ("critical", "recovered"):
+                            gst["host"] = ev == "critical" and together
                         _raise("gateway", ev, reasons, gst, kept, save)
             if down is None or unread:
                 # No usable rollup (link-health poller down, stale, or HA
@@ -2843,6 +2931,7 @@ def run() -> None:
                 gst["level"] = None
                 gst["cycles"] = 0
                 gst["sample"] = None
+                gst["port_runs"] = {}
         except Exception as e:
             print(f"[devhealth] gateway poll error: {e}", flush=True)
         # Whatever this cycle changed in either latch, saved before the sleep.

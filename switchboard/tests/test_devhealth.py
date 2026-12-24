@@ -3015,7 +3015,7 @@ def test_a_restart_while_the_gateway_is_still_down_raises_no_second_card() -> No
     check("still down: after the recovery a new outage alerts again", _gw_of(r3) == [(8, _GW_CRIT)])
 
 
-def test_a_restored_degraded_gateway_alert_re_alerts_only_on_a_worsening() -> None:
+def test_a_restored_degraded_gateway_alert_is_quiet_for_the_same_ports_and_not_for_all() -> None:
     """A partial outage's 'degraded' is out at the restart. The same two ports
     still down raise no second 'degraded'; every port down on two samples
     (3 and 4) is a worsening and raises one CRITICAL, on the first read of
@@ -3872,7 +3872,7 @@ def test_a_saved_alert_dated_after_the_start_is_not_restored() -> None:
     raised afresh (600 s); a latch dated before the start is still restored."""
     for ahead, want in ((60, [(5, _GW_CRIT)]), (3600, [(5, _GW_CRIT)]),
                         (400 * 86400, [(5, _GW_CRIT)]), (-600, [])):
-        state = _planted(json.dumps({"gateway": _gw_latch(at=_START + ahead)}))
+        state = _planted(json.dumps({"gateway": _gw_latch(at=_START + ahead, ports=_GW)}))
         (r1,), _s = _lives(_run(lambda k: True, cycles=6), state=state)
         check(f"dated {ahead:+} s from the start: still down -> {want} ({_gw_of(r1)})",
               _gw_of(r1) == want)
@@ -4495,7 +4495,8 @@ def test_a_restored_gateway_alert_does_not_put_off_the_next_one() -> None:
     # One out and shown is held as before: the sample is blind.
     (r1,), _s = _lives(_run(lambda k: ["11", "12"], cycles=12,
                             pending=lambda k: ["13"] if k == 2 else []),
-                       state=_planted(json.dumps({"gateway": _gw_latch(alerted="degraded")})))
+                       state=_planted(json.dumps({"gateway": _gw_latch(
+                           alerted="degraded", ports=["11", "12"])})))
     gw = [st for e, st, _a in r1[0] if e == "sensor.switchboard_gateway_health"]
     check(f"shown: held, and the sample with an unchecked port reads unknown ({gw})",
           _gw_of(r1) == [] and gw[5:7] == ["unknown", "unknown"] and gw[8] == "degraded")
@@ -7117,6 +7118,413 @@ def test_the_latch_is_saved_with_what_became_of_a_card_before_the_next_probe() -
           and r1[2][other].get("unconfirmed") is True)
     check(f"two cards: only the second is raised again ({[t for _c, t, _m in r2[1]]})",
           [t for _c, t, _m in r2[1]] == [titles[1]])
+
+
+# ── v0.131.2: another port down while an alert is out ──────────────────────────
+
+def _exts(message):
+    """The ports a 'degraded' card names."""
+    import re
+    found = re.search(r"\(exts ([\d, ]+)\)", message)
+    return found.group(1).split(", ") if found else None
+
+
+def test_a_second_dead_phone_is_announced_while_the_first_ones_alert_is_out() -> None:
+    """★ One port down and two are both 'degraded', so with the first phone's
+    alert out nothing said a second had died, up to the eighth. Sample k is
+    first read at 300k s, rounded up to a 120 s cycle."""
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else ["11"] if k < 5 else ["11", "14"] if k < 8 else [], cycles=22)
+    check(f"second phone: an alert for each, then one recovery ({_when(notes)})",
+          _when(notes) == [(8, _GW_DEG), (15, _GW_DEG), (20, _GW_OK)])
+    check(f"second phone: the second card names both ({notes[1][2]!r})",
+          _exts(notes[0][2]) == ["11"] and _exts(notes[1][2]) == ["11", "14"]
+          and "2 of 8 gateway ports down" in notes[1][2])
+    check("second phone: the recovery is a recovery",
+          notes[2][2] == "GXW gateway recovered — back to normal.")
+    # And a third, and two at once.
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else ["11"] if k < 5 else ["11", "14"] if k < 8
+        else ["11", "14", "16", "17"], cycles=30)
+    check(f"third and fourth: named too, once ({[m for _c, _t, m in notes]})",
+          [_exts(m) for _c, _t, m in notes] == [["11"], ["11", "14"], ["11", "14", "16", "17"]])
+
+
+def test_a_second_port_down_on_one_sample_raises_nothing() -> None:
+    """The gate that spares a rebooting gateway an alert holds for each port:
+    two samples in a row, counted by sample and not by read."""
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else ["11", "14"] if k in (5, 7) else ["11"], cycles=26)
+    check(f"one sample: nothing beyond the first alert ({_when(notes)})",
+          _when(notes) == [(8, _GW_DEG)])
+    # A read with no usable rollup, or a sample with a port Asterisk has not
+    # checked, between the two breaks the row.
+    grow = lambda k: [] if k < 2 else ["11"] if k < 5 else ["11", "14"]  # noqa: E731
+    _s, _r, notes = _gw_at_cadence(grow, cycles=15, stale=lambda c: c == 14)
+    check("blind between: precondition — one sample of the second port, then a blind read",
+          _when(notes) == [(8, _GW_DEG)])
+    _s, _r, notes = _gw_at_cadence(grow, cycles=22, stale=lambda c: c == 14)
+    check(f"blind between: counted afresh, so on the sample after the next ({_when(notes)})",
+          _when(notes) == [(8, _GW_DEG), (18, _GW_DEG)])
+    _s, _r, notes = _gw_at_cadence(grow, cycles=24, pending=lambda k: ["18"] if k == 6 else [])
+    check(f"unchecked between: the same ({_when(notes)})",
+          _when(notes) == [(8, _GW_DEG), (20, _GW_DEG)])
+
+
+def test_a_port_that_takes_the_place_of_the_alerted_one_is_announced() -> None:
+    """The first phone back in the very sample that loses the second: the
+    number down never changes, and no sample reads 'ok' between them."""
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else ["11"] if k < 5 else ["14"], cycles=22)
+    check(f"swap: the second is announced by name ({notes})",
+          [(c, _exts(m)) for c, _t, m in notes] == [(8, ["11"]), (15, ["14"])])
+    # The first one is named no more by the second card, so it is news again,
+    # though it was up on one sample only, the one that raised that card.
+    down = {2: ["11"], 3: ["11"], 4: ["11"], 5: ["11", "14"], 6: ["14"]}
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: down.get(k, ["11", "14"] if k > 6 else []), cycles=24)
+    check(f"swap, then the first again: ({notes})",
+          [(c, _exts(m)) for c, _t, m in notes] == [(8, ["11"]), (15, ["14"]), (20, ["11", "14"])])
+
+
+def test_a_port_that_comes_back_sends_nothing_and_is_news_when_it_drops_again() -> None:
+    base = {2: ["11", "14"], 3: ["11", "14"], 4: ["11"], 5: ["11"]}
+    _s, _r, notes = _gw_at_cadence(lambda k: base.get(k, ["11"] if k > 5 else []), cycles=24)
+    check(f"one back: no second card for a milder outage ({_when(notes)})",
+          _when(notes) == [(8, _GW_DEG)])
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: base.get(k, ["11", "14"] if k > 5 else []), cycles=24)
+    check(f"one back, then down again: announced on its second sample ({notes})",
+          [(c, _exts(m)) for c, _t, m in notes] == [(8, ["11", "14"]), (18, ["11", "14"])])
+    # After every port was down: the CRITICAL holds while one stays down, and
+    # another port that drops then is announced as what it is.
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else True if k < 4 else ["11"] if k < 7 else ["11", "14"],
+        cycles=28)
+    check(f"after a CRITICAL: ({_when(notes)})",
+          _when(notes) == [(8, _GW_CRIT), (20, _GW_DEG)] and _exts(notes[1][2]) == ["11", "14"])
+    # ...and every port down again is a second CRITICAL.
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else True if k < 4 else ["11"] if k < 7 else True, cycles=28)
+    check(f"after a CRITICAL, all down again: ({_when(notes)})",
+          _when(notes) == [(8, _GW_CRIT), (20, _GW_CRIT)])
+    # The alert out is then the 'degraded' one, on disk too.
+    (r1,), _s = _lives(_run(lambda k: [] if k < 2 else True if k < 4 else ["11"] if k < 7
+                            else ["11", "14"], cycles=22))
+    gw = r1[2]["gateway"]
+    check(f"after a CRITICAL: saved as what was announced last ({gw})",
+          gw["alerted"] == "degraded" and gw["ports"] == ["11", "14"]
+          and "2 of 8 gateway ports down" in gw["reasons"][0])
+
+
+def test_a_port_named_on_its_first_sample_is_not_announced_again() -> None:
+    """The card names every port down when it goes out, also one that has been
+    down for that sample alone."""
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else ["11"] if k < 5 else ["11", "14"] if k == 5
+        else ["11", "14", "15"], cycles=26)
+    check(f"named early: two cards, the second with all three ({notes})",
+          [(c, _exts(m)) for c, _t, m in notes] == [(8, ["11"]), (15, ["11", "14", "15"])])
+
+
+def test_an_alert_restored_unconfirmed_is_raised_once_whatever_its_ports() -> None:
+    """It holds nothing back and is raised again on two samples of one level,
+    as a first alert is. A port down on both an all-down sample and the partial
+    one after it does not raise it a sample early, and then again."""
+    for name, change in _HOLDS_NOTHING:
+        for ports in ({}, {"ports": ["11"]}):
+            state = json.dumps({"gateway": _gw_latch(alerted="degraded", **change, **ports)})
+            (r1,), _s = _lives(_run(lambda k: True if k < 2 else ["11", "14"], cycles=16),
+                               state=_planted(state))
+            check(f"{name}, {ports or 'no ports'}: once ({_gw_of(r1)})",
+                  _gw_of(r1) == [(8, _GW_DEG)])
+
+
+def test_every_port_down_on_one_sample_is_never_called_a_loss_of_power() -> None:
+    """With an alert out, some ports can reach their second sample on the first
+    that shows every port down. That card would say the gateway likely lost
+    power on one reading; it waits for the next sample, whichever way that is."""
+    few = ["11", "14", "15"]
+    for last, want in ((True, _GW_CRIT), (few, _GW_DEG)):
+        _s, _r, notes = _gw_at_cadence(
+            lambda k, last=last: [] if k < 2 else ["11"] if k < 5 else few if k == 5
+            else True if k == 6 else last, cycles=24)
+        check(f"all down once, then {last}: ({_when(notes)})",
+              _when(notes) == [(8, _GW_DEG), (18, want)])
+    # The same with a CRITICAL out, whose other ports had come back.
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k < 2 else True if k < 4 else ["11"] if k < 6 else few if k == 6
+        else True if k == 7 else few, cycles=24)
+    check(f"CRITICAL out, all down once: 'degraded', on the sample after ({_when(notes)})",
+          _when(notes) == [(8, _GW_CRIT), (20, _GW_DEG)] and _exts(notes[1][2]) == few)
+
+
+_HOST = "the Switchboard host or the network"
+
+
+def _causes(notes):
+    """(cycle, whether it names the host) of each CRITICAL among `notes`."""
+    out = []
+    for c, t, m in notes:
+        if t == _GW_CRIT:
+            assert (_HOST in m) != ("the GXW gateway likely lost power" in m), m
+            out.append((c, _HOST in m))
+    return out
+
+
+def test_an_outage_that_named_the_host_never_turns_on_the_gateway() -> None:
+    """v0.131.2 review. Every phone drops at once and the card names the host.
+    One port that answered for a sample and dropped again restarted the ports'
+    run, too late for dropped_together, and the card for that port said the
+    gateway likely lost power, with the cordless still down."""
+    rest = _GW[1:]
+    out = lambda k: k >= 2  # noqa: E731
+    for what, ports, want in (
+            ("one sample", lambda k: rest if k == 4 else out(k), [(8, True), (15, True)]),
+            ("two samples", lambda k: rest if k in (4, 5) else out(k), [(8, True), (18, True)]),
+            # Three ports back, one of them down again ('degraded'), then all.
+            ("by way of 'degraded'", lambda k: _GW[:5] if k in (4, 5) else _GW[:6] if k in (6, 7)
+             else out(k), [(8, True), (23, True)])):
+        states, reasons, notes = _gw_at_cadence(ports, cycles=26, cordless_in=out)
+        check(f"host, a port back for {what}: ({_causes(notes)})", _causes(notes) == want)
+        check(f"host, a port back for {what}: nor does the sensor",
+              all(_HOST in r[0] for st, r in zip(states, reasons) if st == "critical"))
+    # The cordless back too, for the same sample: still that outage.
+    _s, _r, notes = _gw_at_cadence(lambda k: rest if k == 4 else out(k), cycles=17,
+                                   cordless_in=lambda k: out(k) and k != 4)
+    check(f"host, the cordless and a port back for a sample: ({_causes(notes)})",
+          _causes(notes) == [(8, True), (15, True)])
+    # An Asterisk restart in the middle leaves every phone unchecked for a
+    # sample, which does not say that the outage is over.
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: [] if k == 4 else rest if k == 5 else out(k), cycles=20,
+        cordless_in=lambda k: out(k) and k != 4,
+        pending=lambda k: [*_GW, "19"] if k == 4 else [])
+    check(f"host, every phone unchecked for a sample: ({_causes(notes)})",
+          _causes(notes) == [(8, True), (18, True)])
+
+
+def test_an_unchecked_cordless_has_not_come_back() -> None:
+    """The cordless unchecked on the very sample that raises the card is no
+    reading, as for dropped_together, and leaves the cause as it was."""
+    _s, _r, notes = _gw_at_cadence(
+        lambda k: _GW[1:] if k == 4 else k >= 2, cycles=20,
+        cordless_in=lambda k: k >= 2 and k != 6, pending=lambda k: ["19"] if k == 6 else [])
+    check(f"host, the cordless unchecked as the card goes out: ({_causes(notes)})",
+          _causes(notes) == [(8, True), (15, True)])
+
+
+def test_the_host_is_not_named_beyond_its_outage() -> None:
+    rest = _GW[1:]
+    out = lambda k: k >= 2  # noqa: E731
+    # Before a card has named a cause, the outage's second sample decides it: a
+    # port still answered there, so it is the gateway, as rtpmon's card says.
+    _s, _r, notes = _gw_at_cadence(lambda k: rest if k == 3 else out(k), cycles=17,
+                                   cordless_in=out)
+    check(f"a port answering on the second sample: the gateway ({_causes(notes)})",
+          _causes(notes) == [(13, False)])
+    # The cordless is back for good and the ports are not: it is not said to
+    # be down.
+    states, reasons, notes = _gw_at_cadence(lambda k: rest if k == 4 else out(k), cycles=17,
+                                            cordless_in=lambda k: k in (2, 3))
+    check(f"cordless back: the gateway ({_causes(notes)})",
+          _causes(notes) == [(8, True), (15, False)] and "lost power" in reasons[-1][0])
+    # ...nor, once a card has named the gateway, when it goes off again.
+    _s, _r, notes = _gw_at_cadence(lambda k: rest if k in (5, 9) else out(k), cycles=30,
+                                   cordless_in=lambda k: out(k) and k not in (4, 5, 6, 7))
+    check(f"cordless back, then off: still the gateway ({_causes(notes)})",
+          _causes(notes) == [(8, True), (18, False), (28, False)])
+    # Fewer than half the phones down ends the outage: two ports and the
+    # cordless were down before the next one began.
+    _s, _r, notes = _gw_at_cadence(lambda k: _GW[:2] if k in (4, 5) else out(k), cycles=20,
+                                   cordless_in=out)
+    check(f"another outage, the cordless down before it: the gateway ({_causes(notes)})",
+          _causes(notes) == [(8, True), (18, False)])
+    # Recovered while a phone is unchecked, which leaves the fleet unread: the
+    # cordless itself, or another with the cordless still down.
+    for ext, cordless in (("19", lambda k: out(k) and k != 4), ("20", out)):
+        _s, _r, notes = _gw_at_cadence(
+            lambda k: k in (2, 3) or k >= 5, cycles=20, cordless_in=cordless,
+            pending=lambda k, ext=ext: [ext] if k == 4 else [])
+        check(f"recovered, {ext} unchecked: a new outage, a new cause ({_when(notes)}, "
+              f"{_causes(notes)})",
+              _when(notes) == [(8, _GW_CRIT), (10, _GW_OK), (15, _GW_CRIT)]
+              and _causes(notes) == [(8, True), (15, False)])
+
+
+def test_the_cause_an_alert_names_survives_a_restart() -> None:
+    """The restarted monitor did not see the outage begin, so dropped_together
+    cannot say. The cause is saved, and not read back from the reasons."""
+    out = lambda k: k >= 2  # noqa: E731
+    back = lambda k: _GW[1:] if k == 2 else True  # noqa: E731
+    always = lambda k: True  # noqa: E731
+    (r1, r2), _s = _lives(_run(out, cycles=9, cordless_in=out),
+                          _run(back, cycles=12, cordless_in=always))
+    check(f"cause, restart: ({_causes(r1[1])}, {_causes(r2[1])})",
+          _causes(r1[1]) == [(8, True)] and _causes(r2[1]) == [(10, True)])
+    (r1, r2), _s = _lives(_run(out, cycles=9), _run(back, cycles=12, cordless_in=always))
+    check(f"cause, restart, the gateway named: ({_causes(r1[1])}, {_causes(r2[1])})",
+          _causes(r1[1]) == [(8, False)] and _causes(r2[1]) == [(10, False)])
+    # A 'degraded' card in the middle of the outage does not name the cause.
+    (r1, r2), _s = _lives(
+        _run(lambda k: _GW[:5] if k in (4, 5) else _GW[:6] if k in (6, 7) else out(k),
+             cycles=20, cordless_in=out), _run(always, cycles=8, cordless_in=always))
+    check(f"cause, restart after a 'degraded': ({_gw_of(r1)}, {_causes(r2[1])})",
+          _gw_of(r1) == [(8, _GW_CRIT), (18, _GW_DEG)] and _causes(r2[1]) == [(5, True)])
+    # One port left down keeps the reasons, and not the outage. The next one is
+    # another, also with every phone unchecked in the restart's first sample.
+    ended = _run(lambda k: k in (2, 3, 4) or (["11"] if k > 4 else []), cycles=24,
+                 cordless_in=lambda k: k in (2, 3, 4) or k >= 7)
+    for first in (False, True):
+        (r1, r2), _s = _lives(ended, _run(
+            lambda k, f=first: not (f and k == 0), cycles=8,
+            cordless_in=lambda k, f=first: not (f and k == 0),
+            pending=lambda k, f=first: [*_GW, "19"] if f and k == 0 else []))
+        gw = r1[2]["gateway"]
+        check(f"cause, restart after the outage: precondition — still in the reasons ({gw})",
+              _causes(r1[1]) == [(8, True)] and _HOST in gw["reasons"][0] and "host" not in gw)
+        check(f"cause, restart after the outage, unchecked first {first}: ({_causes(r2[1])})",
+              _causes(r2[1]) == [(5, False)])
+    # An alert an earlier version saved has neither key. It is raised once more,
+    # on the cause its reasons give, unless the outage has ended since.
+    for reasons, want in (([f"... and the cordless too — likely {_HOST} ..."], True),
+                          (["all 8 gateway ports down"], False)):
+        for back, cards in ((False, [(5, want)]), (True, [(10, False)])):
+            state = _planted(json.dumps({"gateway": _gw_latch(reasons=reasons)}))
+            (r1,), _s = _lives(_run(lambda k, b=back: ["11"] if b and k < 3 else True, cycles=11,
+                                    cordless_in=always), state=state)
+            check(f"cause, saved by an earlier version, {want}, outage over {back}: "
+                  f"({_causes(r1[1])})", _causes(r1[1]) == cards)
+    # An alert raised again as not shown, or as too old, is of the same outage.
+    why = f"all 8 gateway ports down, and the cordless too — likely {_HOST}"
+    for name, change in _HOLDS_NOTHING:
+        for saved, want in (({"host": True}, True), ({}, False), ({"host": "yes"}, False)):
+            state = _planted(json.dumps({"gateway": _gw_latch(
+                reasons=[why], ports=_GW, **saved, **change)}))
+            (r1,), _s = _lives(_run(always, cycles=8, cordless_in=always), state=state)
+            check(f"cause, restart, {name}, {saved or 'none saved'}: ({_causes(r1[1])})",
+                  _causes(r1[1]) == [(5, want)])
+
+
+def test_the_ports_an_alert_names_survive_a_restart() -> None:
+    """Saved with the latch: after a restart the same ports down raise nothing,
+    and one that died while the add-on was away is announced on the second
+    sample read after the grace (600 s)."""
+    first = _run(lambda k: ["11"] if k >= 2 else [], cycles=9)
+    (r1, r2, r3), _s = _lives(first, _run(lambda k: ["11"], cycles=8),
+                              _run(lambda k: ["11", "14"], cycles=8))
+    check(f"restart: saved ({r1[2]['gateway']})", r1[2]["gateway"].get("ports") == ["11"])
+    check(f"restart: the same port, no second card ({_gw_of(r2)})", _gw_of(r2) == [])
+    check(f"restart: a second port is announced ({_gw_of(r3)})", _gw_of(r3) == [(5, _GW_DEG)])
+    check(f"restart: ...and both are saved ({r3[2]['gateway']})",
+          r3[2]["gateway"].get("ports") == ["11", "14"])
+    # The named port up again on one sample, another just down: neither is
+    # named any more, and after the restart the other is announced.
+    (r1, r2), _s = _lives(_run(lambda k: [] if k < 2 else ["11"] if k < 5 else ["14"], cycles=14),
+                          _run(lambda k: ["14"], cycles=8))
+    check(f"swap across a restart: precondition — one card, no port named ({r1[2]['gateway']})",
+          _gw_of(r1) == [(8, _GW_DEG)] and r1[2]["gateway"].get("ports") == [])
+    check(f"swap across a restart: announced ({_gw_of(r2)})", _gw_of(r2) == [(5, _GW_DEG)])
+    # A recovery clears them, and the same port is announced again later.
+    (r1, r2), _s = _lives(_run(lambda k: ["11"] if k in (2, 3) else [], cycles=12),
+                          _run(lambda k: ["11"], cycles=8))
+    check(f"recovered: no ports are saved ({r1[2]['gateway']})",
+          _gw_of(r1) == [(8, _GW_DEG), (10, _GW_OK)] and "ports" not in r1[2]["gateway"])
+    check(f"recovered: a new outage of the same port alerts ({_gw_of(r2)})",
+          _gw_of(r2) == [(5, _GW_DEG)])
+
+
+def test_a_second_phones_card_that_was_refused_is_raised_after_a_restart() -> None:
+    """The first card is in the drawer and the second was refused: saved as not
+    confirmed, so a restart raises it again."""
+    grow = lambda k: [] if k < 2 else ["11"] if k < 5 else ["11", "14"]  # noqa: E731
+    (r1, r2), _s = _lives(_run(grow, cycles=16, notify_ok=lambda c, _t: c < 15, retry=False),
+                          _run(lambda k: ["11", "14"], cycles=8, retry=False))
+    gw = r1[2]["gateway"]
+    check(f"refused: precondition — both posted, the second refused ({_gw_of(r1)}, {gw})",
+          _gw_of(r1) == [(8, _GW_DEG), (15, _GW_DEG)] and gw.get("unconfirmed") is True)
+    check(f"refused: raised again ({_gw_of(r2)})", _gw_of(r2) == [(5, _GW_DEG)])
+
+
+def test_an_alert_saved_without_its_ports_is_raised_once_more() -> None:
+    """One an earlier version left out names no ports, and a phone may have
+    died after it unannounced: it is raised once if it is still out, with
+    every port down then, and closed as before if it is not. So is one whose
+    ports are damaged; no value stops the loop."""
+    for what, rec in (("none", {}), ("a string", {"ports": "11"}), ("null", {"ports": None}),
+                      ("a number", {"ports": 5}), ("an object", {"ports": {"11": 1, "14": 1}}),
+                      ("no text in it", {"ports": [11, 14, None, ["11"], {}]})):
+        for level, down, title in (("degraded", ["11", "14"], _GW_DEG),
+                                   ("critical", True, _GW_CRIT)):
+            planted = json.dumps({"gateway": _gw_latch(alerted=level, **rec)})
+            (r1, r2), _s = _lives(_run(lambda k, d=down: d, cycles=20),
+                                  _run(lambda k, d=down: d, cycles=8), state=_planted(planted))
+            check(f"ports {what}, {level}: once, and not after the next restart "
+                  f"({_gw_of(r1)}, {_gw_of(r2)})",
+                  _gw_of(r1) == [(5, title)] and _gw_of(r2) == [])
+        (r1,), _s = _lives(_run(lambda k: [], cycles=8),
+                           state=_planted(json.dumps({"gateway": _gw_latch(**rec)})))
+        check(f"ports {what}, well again: closed ({_gw_of(r1)})", _gw_of(r1) == [(3, _GW_OK)])
+
+
+def test_only_the_gateways_latch_has_ports() -> None:
+    now = 1_800_000_000.0
+    base = {"alerted": "degraded", "reasons": ["x"], "at": now - 60, "announced": True}
+    check("ports: a cordless alert has no such key", "ports" not in dh.latch_record(base))
+    check("ports: an alert that names none any more says so",
+          dh.latch_record({**base, "ports": []}).get("ports") == [])
+    st: dict = {}
+    dh.restore_latch(st, dh.latch_record({**base, "ports": ["11"]}), now)
+    check(f"ports: restored, with no count ({st})",
+          st.get("ports") == ["11"] and "port_runs" not in st)
+
+
+def test_the_gateway_alert_against_its_rules_on_every_short_history() -> None:
+    """Every history of five samples over three ports, and samples with no
+    reading between them: 59,049. While an alert is out, every port down on two
+    samples in a row is named by it, unless every port is down for the first
+    time; and no card goes out without a reason."""
+    import itertools
+    gw = ["11", "12", "13"]
+    shapes = [[e for i, e in enumerate(gw) if n >> i & 1] for n in range(8)] + [None]
+    wrong: list = []
+    events = 0
+    for history in itertools.product(shapes, repeat=5):
+        st: dict = {}
+        old: dict = {}
+        before = [None, None]
+        for i, down in enumerate(history):
+            if down is None:                            # run()'s blind cycle
+                for s in (st, old):
+                    s.update({"level": None, "cycles": 0, "sample": None})
+                st["port_runs"] = {}
+                before = [None, None]
+                continue
+            named = set(st.get("ports") or []) & set(down)
+            level = dh.classify_gateway(down, gw)[0]
+            ev = dh.gateway_transition(level, st, 1000.0 + i, None, down)
+            was = dh.gateway_transition(level, old, 1000.0 + i)
+            twice = set(down) & set(before[-1] or [])
+            all_twice = len(down) == 3 and before[-1] is not None and len(before[-1]) == 3
+            ok = (
+                # With an alert out, nobody down twice goes unnamed, but for a
+                # first all-down sample.
+                (not st.get("alerted") or twice <= set(st["ports"])
+                 or (level == "critical" and not all_twice))
+                # A loss of power is said on two all-down samples, no fewer.
+                and (ev != "critical" or all_twice)
+                # A recovery comes where it came before.
+                and ((ev == "recovered") == (was == "recovered"))
+                # An alert the level alone makes is still made, or was out.
+                and (was not in dh.ALERT_LEVELS or ev == was or st.get("alerted") == was)
+                # Any other is for a port down twice that was not named.
+                and (ev not in dh.ALERT_LEVELS or ev == was or bool(twice - named)))
+            events += ev in dh.ALERT_LEVELS
+            if not ok:
+                wrong.append((history, i, ev, was, dict(st)))
+            before = [before[-1], down]
+    check(f"every history: precondition — alerts went out ({events})", events > 10_000)
+    check(f"every history: {len(wrong)} break a rule, first {wrong[:1]}", not wrong)
 
 
 if __name__ == "__main__":

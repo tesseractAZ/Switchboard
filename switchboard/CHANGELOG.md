@@ -1,7 +1,33 @@
 # Changelog
 
-Recent releases. Releases up to 0.129.0 are in the
+Recent releases. Releases up to 0.130.0 are in the
 [changelog archive](https://github.com/tesseractAZ/Switchboard/blob/main/switchboard/CHANGELOG-ARCHIVE.md).
+
+## 0.131.2
+
+**A second wired phone going offline is announced while the first one's alert is
+still out.**
+
+- **Only the first was announced.** One gateway port down and seven down are both
+  "degraded", and the gateway alert was raised again only when it rose to
+  "critical". With one port's alert out, the next port to go down was listed on
+  `sensor.switchboard_gateway_health`, and no card said so until all eight were
+  down, or half of the phones (the "phones unreachable" alert).
+- **Now each is.** A port that goes down while an alert is out alerts again, once two
+  link-health samples in a row show it down (about 5 to 12 minutes at the default
+  intervals). The new card replaces the first and names every port down. The same
+  holds for a port that goes down as another comes back, and for one that came back
+  and goes down again.
+- **What stays quiet, as before:** a port down on one sample only, such as a reboot,
+  and a port that comes back while others stay down.
+- **An outage keeps its cause.** A gateway alert that named the Switchboard host or
+  the network goes on naming it for the rest of that outage, while the cordless is
+  down too. Before, one port that answered for a sample and dropped again made the
+  sensor blame the gateway.
+- **Across a restart.** The ports an alert names are saved with it, so a port that
+  went down during a restart is announced, and the ones already announced are not
+  announced again. An alert raised by an earlier version names no ports, so it is
+  raised once more after the update if it is still out.
 
 ## 0.131.1
 
@@ -411,86 +437,3 @@ alert into a recovery.**
 - **Documentation.** The cordless page said a dial plan changed on the handset
   after it matched shows within the hour. It can take an hour plus one poll. The
   voice-operator page says when a spoken number is not an extension.
-
-## 0.130.0
-
-**Rooms and feature codes can ring on their last digit: the add-on prints the
-dial plan the gateway and the cordless need, and the reference numbering has no
-number that begins a longer one.**
-
-- **Why every number waited.** A Grandstream device (the GXW gateway, the WP826
-  cordless) sends the dialled digits as soon as they fully match a dial-plan
-  entry that no other entry could still extend. A number that could still grow
-  waits for the No Key Entry Timeout (4 s by default) or `#`, which a rotary
-  phone cannot dial. Both reference devices were running Grandstream's factory
-  plan, `{ x+ | \+x+ | *x+ | *xx*x+ }`, whose `x+` can always take another
-  digit, so every number waited for the timer. A dial plan and a 3-second
-  timeout written from the gateway's SSH shell were not in effect.
-- **The add-on prints the plan its numbering needs.** At start it logs a
-  `device dial plan` line for the gateway (Profile 1 Dial Plan, `P4200`) and
-  the cordless (Account 1 Dial Plan, `P290`), and writes the same plan to
-  `/run/switchboard/device-dialplan.txt`. The plan lists exactly what the
-  dialplan answers: `0`, every room, every feature code in use, `911` and
-  `933`, and with the trunk on the outside numbers. In direct-dial mode one
-  more entry, a 10-digit number beginning with a digit nothing else uses, lets
-  a number dialled without the `1` still reach the "needs a one in front"
-  prompt. A WARNING names every room or code that waits because a longer
-  number begins with it, and a plan longer than the 1,024 characters the
-  cordless's setting holds. A change to the rooms, the codes or the trunk
-  changes the plan. The Asterisk dialplan generated for
-  the same options is unchanged apart from comments.
-- **The cordless check compares its dial plan.** While that file holds a
-  plan, the device-health monitor reads the handset's `P290` first on a poll's
-  own login and compares it with the plan, ignoring whitespace.
-  `sensor.switchboard_cordless_health` gains a `dial_plan` attribute:
-  `matches`, `differs` or `unknown`. The first `differs` logs one
-  WARNING, logged again only after a `matches`. It never changes the health
-  level and raises no alert.
-- **A cordless call-quality alert that only aged out says so.** A poor-call
-  alert that cleared because its call left the 15-minute window could be
-  posted as "Cordless recovered — back to normal." instead of "alert lapsed"
-  when a request to the handset or the Home Assistant publish on that poll was
-  slow. The monitor now tells one call from the next by the handset's own end
-  time for the call, so the same call is never taken for a newer one.
-- **New reference numbering and defaults.** The reference home moves to numbers
-  that nothing longer begins with: rooms `71`–`78` on the gateway,
-  the cordless on `79`, a softphone on `80`, and the feature codes clock
-  `31`, wake-up `32`, lights `33`, page `34`, status `35`, announce `36` and
-  voice assistant `37` (still off by default). `0`, `411`, `911` and `933` are
-  unchanged. The option defaults follow: `clock_ext` to `assistant_ext` are
-  `31`–`37` (were `41`–`47`), `gateway_ports` is `71`–`78` (was `11`–`18`) and
-  `cordless_ext` is `79` (was `19`). Values already stored in an install's
-  options are kept, so an existing install keeps its numbers. Under the old
-  numbering `41` (the start of `411`) and, with direct dial on, rooms `12`–`19`
-  (the start of `1` + an area code) still wait, and the start log names them.
-- **The operator and directory assistance understand spoken tens.**
-  "Seventy-one", "seventy one", "seventyone" and "extension seventy two" reach
-  rooms `71` and `72`, as "seven one" does, and "eighty" reaches `80`. A tens
-  word followed by a unit is one number, never 70 then 1, when a space, a
-  hyphen or a dash joins them. Across sentence or clause punctuation (`.` `,`
-  `?` `!` `;` `:` or an ellipsis) a tens word never takes the unit, so
-  "Seventy. Seven one." reaches `71` and "Eighty, eight-zero." `80`, as on
-  0.129.0. Extensions of three to six digits said digit by digit ("one zero
-  one") resolve too. Digits said one after another are read together wherever
-  they fall: "Three, or seven one?" reaches `71`, where 0.129.0 joined the
-  first two digits of the reply (`37`). A digit before a tens or teen word
-  reads as one three-digit number when that number is a room ("one twenty"
-  reaches `120`). A spoken number that is not a room still never routes. When
-  two spoken numbers are both rooms, the first one said wins, even when a later
-  one is repeated or said another way ("Eleven, eleven. Or twelve." connects
-  `11`); the choice used to vary from run to run.
-- **A number that is not a room re-prompts.** A reply made only of number
-  words that names no room is no longer scored against the room names:
-  "Seventy." used to reach a room named "Basement", "forty" one named "Foyer",
-  and "twenty one" with a room `20` and no room `21` connected `20`. Such a
-  reply now re-prompts. A room whose name or synonym holds every word said
-  still connects ("two" for "Bedroom Two"), and a room name said with the
-  number decides ("seventy kitchen" reaches the Kitchen).
-- **The dashboard's wake-up hint names the configured code.** The empty
-  wake-up list said "dial 42" whatever the options said. It now names the code
-  the dialplan answers (`wakeup_code` in `/api/status`), and no code when
-  wake-up calls are off or the code was refused at start.
-- **Documentation.** The new numbering throughout; the gateway page explains why
-  numbers wait and gives the reference-home and prefix-mode plans. It no longer calls the gateway's SSH shell
-  authoritative: a `set` + `commit` there has been seen not to take effect, so
-  settings are written in the web UI or the HTTP API and read back after a reboot.

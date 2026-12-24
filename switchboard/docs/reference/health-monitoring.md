@@ -474,7 +474,12 @@ Covers the two blind spots the above can't see:
   began, even one sample before, or one whose drop the monitor did not see (it
   was down at the monitor's first reading), keeps the gateway wording, as does
   a port still answering on the outage's second sample. The cause is decided
-  when the alert fires; the wording says "ports down", not "unregistered",
+  when the alert fires. Once it has named the host or the network, it goes on
+  doing so for the rest of that outage while the cordless is down too, also
+  across an add-on restart if its card was shown (v0.131.2). A port that answers
+  for a sample and drops again does not change the cause to the gateway. With
+  the cordless back, ports that are all still down read as the gateway. The
+  wording says "ports down", not "unregistered",
   because the rollup's down list also holds ports that are still registered
   but fail their qualify.
 
@@ -491,6 +496,18 @@ recovery comes on the first new sample that reads `ok`. A rollup with no
 before. A cycle with no usable rollup restarts the count, so the samples on
 either side of it are not consecutive, and an alert already out stays out until
 a fresh sample clears it. The sensor is published every cycle either way.
+
+**Another port down while an alert is out** (v0.131.2) alerts again, once two
+consecutive samples show that port down. The new card replaces the first and
+names every port down then. One port down and seven down are both `degraded`,
+and through v0.131.1 only a rise to `critical` alerted again: with one port's
+alert out, the next was not announced until all eight were down, or until half
+of the phones were (the fleet-outage alert above). The sensor's `down_exts`
+listed it all along. The samples are counted for each port, so one that takes
+the place of the port alerted, with the number down unchanged, is announced as
+well. A port that comes back while others stay down sends nothing, and is
+announced again if it goes down again. A single sample with every port down
+raises nothing, as before: the sample after it decides what the card says.
 
 No reading inside the 360 s startup grace counts toward the alert. An all-down
 reading there is published as `degraded` ("normal while the GXW
@@ -544,7 +561,8 @@ blank and no live `contact_ip`, the case for an unregistered handset);
 The cordless uses a 2-cycle hysteresis so a transient blip doesn't alert, apart
 from its registration; the gateway alert and the cordless's registration count
 two link-health samples instead. On both devices a worsening from degraded to
-critical alerts again. Both post a recovery notice when they return
+critical alerts again, and on the gateway so does another port going down. Both
+post a recovery notice when they return
 to normal, again under that device's shared `notification_id`, so the recovery
 replaces the alert rather than removing it. For the cordless, a clear is
 "recovered" unless the alert rested on a poor call alone. That is the only
@@ -593,15 +611,18 @@ and one if the cause changes. Through v0.130.1 every failure was reported as a
 wrong password or certificate.
 
 **The alerts survive an add-on restart** (v0.119.1). Each device's alert is
-kept in `/data/state/devhealth-alerts.json`: its level and reasons, when it was
-raised, the host boot it was raised on (the kernel's boot id), and whether its
+kept in `/data/state/devhealth-alerts.json`: its level and reasons, the gateway
+ports it names and whether its outage was put down to the host or the network
+(v0.131.2), when it was raised, the host boot it was raised on (the kernel's boot id), and whether its
 card was shown (accepted by Home Assistant, or posted later by its retry). It
 used to be kept in memory only, so a device that recovered while the add-on
 restarted got no recovery notice, and its card stayed. A restored alert is
 cleared by the first reading that would have cleared it before the restart,
 and the recovery replaces the card. For an alert whose card was shown, the
-same condition, or a milder one, raises no second card; a worsening alerts as
-before. The cordless's holds above work
+same condition, or a milder one, raises no second card; a worsening, or a gateway
+port the alert does not name, alerts as before. A gateway alert saved by v0.131.1
+or earlier names no ports, so it is raised once more if it is still out after the
+update. The cordless's holds above work
 from the restored reasons, and a restored poor-call alert whose call ages out
 is still titled "alert lapsed". The startup grace is unchanged. With the device
 already back at the restart, at the default cadences, a restored gateway alert
