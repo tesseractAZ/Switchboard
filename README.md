@@ -9,7 +9,7 @@ and handset announcement, which it tracks until a ledger records whether it
 arrived.
 
 > **Scale:** ten supervised services and about 28,000 lines of service code.
-> **Verification:** 2,349 tests, mutation testing on selected releases, and CodeQL
+> **Verification:** 2,365 tests, mutation testing on selected releases, and CodeQL
 > `security-extended` full scans on every pull request.
 > **Runtime:** a narrowed AppArmor profile; G.711 µ-law is the only codec on the
 > wire, so calls are never converted between codecs; speech recognition and
@@ -190,7 +190,8 @@ in [Health monitoring & sensors](switchboard/docs/reference/health-monitoring.md
   ports down reads as the gateway losing power or its uplink, or, when the
   cordless dropped with them, as the Switchboard host or the network. It alerts
   on two link-health samples in a row, so a GXW reboot caught by one sample
-  raises no gateway alert.
+  raises no gateway alert. A port that goes down while an alert is out is
+  announced too, once two samples in a row show it down.
 - **WP826 cordless.** The monitor reads the handset's battery, WiFi signal and its
   own MOS for the last call, and its SIP registration: a cordless unregistered on
   two link-health samples in a row cannot ring and reads critical, so a reboot
@@ -291,7 +292,7 @@ reporting process are in [SECURITY.md](switchboard/SECURITY.md).
 
 ## How it's verified
 
-- **2,349 tests** (about 54,000 lines) run in CI on pull requests and pushes to
+- **2,365 tests** (about 55,000 lines) run in CI on pull requests and pushes to
   `main`.
 - **Mutation testing on selected releases.** Releases 0.77–0.80 and 0.96–0.100
   applied 130 deliberate defects to the source, and their release records count
