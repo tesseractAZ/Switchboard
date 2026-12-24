@@ -475,10 +475,11 @@ Covers the two blind spots the above can't see:
   was down at the monitor's first reading), keeps the gateway wording, as does
   a port still answering on the outage's second sample. The cause is decided
   when the alert fires. Once it has named the host or the network, it goes on
-  doing so for the rest of that outage for as long as the cordless is down too,
-  also across an add-on restart (v0.131.2): a port that answers for a sample and
-  drops again does not turn it on the gateway. With the cordless back, ports
-  that are all still down read as the gateway. The wording says "ports down", not "unregistered",
+  doing so for the rest of that outage while the cordless is down too, also
+  across an add-on restart if its card was shown (v0.131.2). A port that answers
+  for a sample and drops again does not change the cause to the gateway. With
+  the cordless back, ports that are all still down read as the gateway. The
+  wording says "ports down", not "unregistered",
   because the rollup's down list also holds ports that are still registered
   but fail their qualify.
 

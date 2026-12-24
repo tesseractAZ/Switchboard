@@ -22,12 +22,12 @@ still out.**
   and a port that comes back while others stay down.
 - **An outage keeps its cause.** A gateway alert that named the Switchboard host or
   the network goes on naming it for the rest of that outage, while the cordless is
-  down too. One port that answered for a sample and dropped again made the sensor
-  blame the gateway.
-- **Across a restart.** The ports an alert names are saved with it, so a restart does
-  not repeat an alert whose card was shown, and a port that went down during it is
-  announced. An alert left out by an earlier version names none, and is raised once
-  more after the update if it is still out.
+  down too. Before, one port that answered for a sample and dropped again made the
+  sensor blame the gateway.
+- **Across a restart.** The ports an alert names are saved with it, so a port that
+  went down during a restart is announced, and the ones already announced are not
+  announced again. An alert raised by an earlier version names no ports, so it is
+  raised once more after the update if it is still out.
 
 ## 0.131.1
 

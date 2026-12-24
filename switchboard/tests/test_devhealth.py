@@ -7385,6 +7385,16 @@ def test_the_cause_an_alert_names_survives_a_restart() -> None:
               _causes(r1[1]) == [(8, True)] and _HOST in gw["reasons"][0] and "host" not in gw)
         check(f"cause, restart after the outage, unchecked first {first}: ({_causes(r2[1])})",
               _causes(r2[1]) == [(5, False)])
+    # An alert an earlier version saved has neither key. It is raised once more,
+    # on the cause its reasons give, unless the outage has ended since.
+    for reasons, want in (([f"... and the cordless too — likely {_HOST} ..."], True),
+                          (["all 8 gateway ports down"], False)):
+        for back, cards in ((False, [(5, want)]), (True, [(10, False)])):
+            state = _planted(json.dumps({"gateway": _gw_latch(reasons=reasons)}))
+            (r1,), _s = _lives(_run(lambda k, b=back: ["11"] if b and k < 3 else True, cycles=11,
+                                    cordless_in=always), state=state)
+            check(f"cause, saved by an earlier version, {want}, outage over {back}: "
+                  f"({_causes(r1[1])})", _causes(r1[1]) == cards)
     # An alert raised again as not shown, or as too old, is of the same outage.
     why = f"all 8 gateway ports down, and the cordless too — likely {_HOST}"
     for name, change in _HOLDS_NOTHING:

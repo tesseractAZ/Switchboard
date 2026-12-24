@@ -1753,8 +1753,8 @@ def dropped_together(cordless_run: dict, ports_run: dict, fleet_run: dict,
 def host_outage(st: dict, readings: dict, runs: dict, interval_s: float) -> bool:
     """Whether an all-down sample names the Switchboard host or the network:
     dropped_together, or the latest CRITICAL of this same fleet outage named
-    them (st["host"], saved with the latch) and the cordless has not come back.
-    One not checked yet has not, as in down_run_readings.
+    them (st["host"], saved with the latch) and this sample does not show the
+    cordless up. One not checked yet is no reading, as in down_run_readings.
 
     ★ THE CAUSE ANNOUNCED STANDS FOR ITS OUTAGE (v0.131.2), as rtpmon's does.
     One port that answers for a sample and drops again starts the ports' run
@@ -2404,7 +2404,11 @@ def restore_latch(st: dict, rec: dict, now: float) -> None:
     # in a damaged file, is none named: it is raised once more if still out.
     if isinstance(rec.get("ports"), list):
         st["ports"] = [e for e in rec["ports"] if isinstance(e, str)]
-    if rec.get("host") is True:
+    # The cause of its outage. An earlier version saved neither key, and the
+    # reasons it saved are all that says so: raised once more, that alert would
+    # otherwise put the gateway in place of the host.
+    if rec.get("host") is True or ("ports" not in rec and any(
+            "the Switchboard host or the network" in r for r in rec["reasons"])):
         st["host"] = True
 
 
