@@ -138,56 +138,63 @@ def test_no_personal_email_is_committed():
     assert not hits, "email addresses in a public repo:\n  " + "\n  ".join(hits)
 
 
-# A wake-up, a dialled call or a power cut happened to PEOPLE. With a calendar date
-# and a clock time beside it, a comment about one publishes when somebody in the
-# house sleeps, wakes or is away. The lesson never needs either: "seen live" says it.
-# Equipment is different (a gateway's scheduled reboot, a restart), so only passages
-# about a household event are held to this.
+# A wake-up, a dialled call or a power cut happened to PEOPLE. With its date and
+# clock time beside it, a comment about one publishes when somebody in the house
+# sleeps, wakes or is away. The lesson never needs either: "seen live" says it.
+# Equipment is different (a gateway's scheduled reboot, a restart), so only
+# passages about a household event are held to this.
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
+_NTH = r"\d{1,2}(?:st|nd|rd|th)?"
 EVENT_DATE = re.compile(
-    r"\b20\d\d-(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])(?!\d)"          # also before a "T"
+    r"\b20\d\d-(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])(?!\d)"        # also before a "T"
     r"|(?<![\d-])(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])\b(?!-)"
-    r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}\b"
-    r"|\b\d{1,2} (?:January|February|March|April|May|June|July|August|September"
-    r"|October|November|December)\b"
-    r"|\b(?:that|same|one) (?:morning|night|evening)\b")
+    rf"|\b{_MONTH} {_NTH}\b|\b{_NTH}(?: of)? {_MONTH}\b"
+    r"|\b(?:that|same|one) (?:morning|night|evening)\b"
+    r"|\b(?:morning|night|evening) of the \d{1,2}(?:st|nd|rd|th)\b")
 EVENT_TIME = re.compile(
-    r"(?<![\d:.])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d|:)"
-    r"|\b\d{1,2} ?[ap]\.?m\b")
-# "Live at 03:15:21Z": no date needed, the word already says it happened.
+    r"(?<![\d:.])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d|:\d)"
+    r"|(?i:\b\d{1,2} ?[ap]\.?m\b)")
+# "Live at 03:15:21Z": no date needed, the word already says it happened. The
+# phrase may wrap, in a docstring or across the markers of a comment.
 LIVE_TIME = re.compile(
-    r"(?i)\b(?:seen )?live\b(?: at| on|:|,)?\s+(?:20\d\d-\d\d-\d\dT?\s*)?(?:at )?\d\d:\d\d")
-# A real moment also hides in epoch seconds. Invented fixture clocks here are round.
+    r"(?i)\blive\b(?: at| on|:|,)?[\s#*]+(?:20\d\d-\d\d-\d\d[T\s#*]*)?(?:at )?"
+    r"\d{1,2}(?::\d\d| ?[ap]\.?m\b)")
+# A real moment also hides in epoch seconds. Invented clocks here are round.
 EVENT_EPOCH = re.compile(r"(?<![\d.])1[78]\d{8}(?!\d)")
 HOUSEHOLD_EVENT = re.compile(
-    r"(?i)wake-?up|\bwoke|\bsleeper\b|\bsnooz|\balarm clock\b|\bpower cut\b|\bdialled\b"
-    r"|\bannouncement|\broom-to-room\b|\ba wired room\b")
-# How far apart, in lines, a date, a time and the event may sit and still be one passage.
+    r"(?i)wake-?up|\bwoke|\bsleeper\b|\basleep\b|\bsnooz|\balarm clock\b|\bpower cut\b"
+    r"|\bdialled\b|\bannounc|\broom-to-room\b|\ba wired room\b")
+# Asterisk's own stamp, `[2026-10-01 01:00:17.289 -0700]`: a pasted log line.
+LOG_STAMP = re.compile(r"\[(?:20\d\d-\d\d-\d\d|[A-Z][a-z][a-z] [ \d]\d) \d\d:")
+# How many lines away the date and the event may sit from the time.
 EVENT_REACH = 4
 
 
 def _dated_household_events(text):
     """(line number, line) for each clock time that sits with a date and a household
-    event, each one called live, and each unrounded epoch beside such an event. It
-    reads digits: an hour written in words, or a date further off, needs a reader."""
+    event, each one called live, and each unrounded epoch beside such an event.
+
+    It reads digits, and skips lines with an Asterisk log stamp. An hour written
+    in words, a date further off, or a pasted log line needs a reader."""
     lines = text.split("\n")
     out = []
     for i, line in enumerate(lines):
-        # An Asterisk log stamp, `[2026-10-01 01:00:17.289 -0700]`, is a format sample.
-        if re.search(r"\[(?:20\d\d-\d\d-\d\d|[A-Z][a-z][a-z] [ \d]\d) \d\d:", line):
+        if LOG_STAMP.search(line):
             continue
         epoch = any(not e.endswith("00") for e in EVENT_EPOCH.findall(line))
         if not (epoch or EVENT_TIME.search(line)):
             continue
-        live = LIVE_TIME.search("\n".join(lines[max(0, i - 1):i + 1]))
         near = "\n".join(lines[max(0, i - EVENT_REACH):i + EVENT_REACH + 1])
-        if HOUSEHOLD_EVENT.search(near) and (epoch or live or EVENT_DATE.search(near)):
+        if HOUSEHOLD_EVENT.search(near) and (
+                epoch or EVENT_DATE.search(near)
+                or LIVE_TIME.search("\n".join(lines[max(0, i - 1):i + 1]))):
             out.append((i + 1, line.strip()))
     return out
 
 
 def test_no_household_event_is_dated_to_the_minute():
     """Release notes, comments and tests describe live failures; none may say when
-    somebody in the house was woken, asleep or on the phone."""
+    somebody in the house was woken, called or asleep."""
     # This file holds the invented samples below, which the scan is meant to catch.
     hits = [f"{p.relative_to(ROOT)}:{n}: {line[:100]}"
             for p, t in _text_files() if p.name != Path(__file__).name
@@ -195,27 +202,58 @@ def test_no_household_event_is_dated_to_the_minute():
     assert not hits, "a household event with its date and time:\n  " + "\n  ".join(hits)
 
 
-@pytest.mark.parametrize("text,caught", [
-    ("On 2026-01-05 at 03:15:21 a wake-up was answered.", True),
-    ("Jan 5, 03:15:21. The cordless answered a wake-up call.", True),
-    ("the 03:10 wake-up on 5 January rang out", True),
-    ("Ext 14 snoozed.\n\nThat was 2026-01-05,\n03:15 local.", True),
-    ("a wake-up rang twice that morning (11:42:13Z)", True),
-    ("A power cut took the host down from 01:20 to 06:30 on 2026-01-05.", True),
-    ("Live 2026-01-05T03:15:21Z: a wake-up to the cordless.", True),
-    ("2026-01-05: a 3 a.m. wake-up was missed.", True),
-    ("Live at 03:15:21Z, seconds after a restart, an announcement was lost.", True),
-    ("  1767597321  greeting   59   woken by the greeting", True),
-    ("Seen live: a wake-up was answered and dropped a second later.", False),
-    ("NOW = 1767597300.0   # a round clock for the wake-up tests", False),
-    ("A wake-up set for 07:15 rings at 07:15.", False),
-    ("★ 2026-01-05. A wake-up that is snoozed is not failed.", False),
-    ("On 2026-01-05 at 01:00:07 all eight wired ports went unreachable.", False),
-    ("wake-up: [2026-01-05 01:00:17.289 -0700] VERBOSE[322]", False),
+@pytest.mark.parametrize("text", [
+    # Each way of writing the date.
+    "On 2026-01-05 at 03:15:21 a wake-up was answered.",
+    "2026-01-05T03:15:21Z, a wake-up was answered.",
+    "On 01-05 at 03:15 a wake-up rang out.",
+    "Jan 5, 03:15:21. The cordless answered a wake-up call.",
+    "January 5th, 03:15: a wake-up rang out.",
+    "the 03:10 wake-up on 5 January rang out",
+    "a wake-up rang at 03:15 on 5 Jan 2026",
+    "a wake-up rang at 03:15, the evening of the 5th",
+    "a wake-up rang twice that morning (11:42:13Z)",
+    # Each way of writing the time.
+    "2026-01-05 03:15: a wake-up was missed.",
+    "2026-01-05: a 3 a.m. wake-up was missed.",
+    "2026-01-05: a 3 AM wake-up was missed.",
+    # Called live, with no date; the phrase may wrap.
+    "Live at 03:15:21Z, seconds after a restart, an announcement was lost.",
+    "Live at 3:15, a wake-up was lost.",
+    "Live at 3 a.m., a wake-up was lost.",
+    "# an announcement was lost. Live\n# at 03:15:21Z, seconds after a restart",
+    # Epoch seconds.
+    "  1767597321  greeting   59   woken by the greeting",
+    # Each kind of event.
+    "2026-01-05 03:15, the sleeper heard nothing",
+    "2026-01-05 03:15, somebody was asleep",
+    "2026-01-05 03:15, a snooze",
+    "2026-01-05 03:15, a missed alarm clock",
+    "2026-01-05 03:15, ext 14 dialled 15",
+    "2026-01-05 03:15, a room-to-room call",
+    "2026-01-05 03:15, the cordless calling a wired room",
+    "A power cut took the host down from 01:20 to 06:30 on 2026-01-05.",
+    # As far apart as one passage gets.
+    "A wake-up.\n\n\n\n03:15, 2026-01-05",
+    "2026-01-05\n\n\n\n03:15, a wake-up",
 ])
-def test_the_dated_event_scan_sees_what_it_should(text, caught):
-    """A scan that matches nothing passes for ever, so its reach is pinned too."""
-    assert bool(_dated_household_events(text)) is caught
+def test_the_dated_event_scan_sees(text):
+    """A scan that matches nothing passes for ever, so what it sees is pinned."""
+    assert _dated_household_events(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Seen live: a wake-up was answered and dropped a second later.",
+    "A wake-up set for 07:15 rings at 07:15.",
+    "★ 2026-01-05. A wake-up that is snoozed is not failed.",
+    "NOW = 1767597300.0   # a round clock for the wake-up tests",
+    "On 2026-01-05 at 01:00:07 all eight wired ports went unreachable.",
+    "wake-up: [2026-01-05 01:00:17.289 -0700] VERBOSE[322]",
+    "wake-up: [Jan 15 01:00:17] VERBOSE[322]",
+    "A wake-up.\n\n\n\n\n03:15, 2026-01-05",
+])
+def test_the_dated_event_scan_leaves_alone(text):
+    assert not _dated_household_events(text)
 
 
 # --------------------------------------------------------------------------- #

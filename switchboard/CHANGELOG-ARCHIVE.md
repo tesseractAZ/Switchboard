@@ -1343,7 +1343,7 @@ Bounded at two attempts by default (`announce_retry_attempts` accepts 0 to 3), a
 - Each attempt is recorded as `announce-retry-attempted` with the clip, the attempt number and the handset state that cleared it. The row is written **before** the call is placed and the call is abandoned if it could not be written: an attempt that cannot be counted cannot be limited, and the count lives on disk so a restart cannot hand a clip a fresh budget.
 - When the retry gives up it records `announce-retry-skipped` once, saying why: `too-old`, `budget-exhausted`, `ext-superseded` or `clip-gone`. Neither row is a verdict — `announce-undelivered` / `announce-unsettled` still land, now carrying how many retries there were.
 - The undelivered deadline is now measured from the newest attempt, so a replay that is still ringing or playing is not reported as never delivered.
-- A refused announcement no longer starts the duplicate-suppression window when the registration check **could not judge**. That night the window was armed by an announcement nobody heard, so an identical re-send would have been answered "duplicate" for audio that never existed.
+- A refused announcement no longer starts the duplicate-suppression window when the registration check **could not judge**. In the live case the window was armed by an announcement nobody heard, so an identical re-send would have been answered "duplicate" for audio that never existed.
 - Clip storage and what a legal clip name is now live in one module shared by the web UI and the scheduler, and a replayed clip is re-validated against it: the right name for the right room, a real file inside the announce directory, never a link, and still short enough to play.
 - A restart inside the retry window abandons the retry, deliberately: the clip lives under `/run`, in the container layer the Supervisor discards when it recreates the container at the restart, and a run that may not judge an announcement may certainly not replay one.
 
@@ -1794,7 +1794,7 @@ moment it was installed, and it was wrong.**
 An announcement went out to the cordless and played perfectly — the
 call-quality log scored that call `excellent`. It had been sent by the previous
 version, which did not yet record that an announcement had arrived. When 0.98.0
-was installed nine minutes later, its new reconciler looked back over the
+was installed soon after, its new reconciler looked back over the
 preceding hour, found a request with no matching delivery, and filed "never
 arrived" against an announcement that had worked.
 
@@ -2950,9 +2950,10 @@ Four smaller dialplan repairs, and a guard that would have caught the last one.
 **A long misdial now explains itself.** Dialling a bare 10-digit number matches
 no outbound pattern (direct mode routes only `_1NXXNXXXXXX`), so it fell to the
 room test, failed, and produced a fast busy identical to a trunk failure or a
-dead network. A real caller hit this and redialled, having learned nothing. Dials of seven digits or more now hear "that
-number needs a one in front"; a short misdial still gets a plain busy, because a
-mis-typed extension is a different mistake.
+dead network. A real caller hit this and redialled, having learned nothing.
+Dials of seven digits or more now hear "that number needs a one in front"; a
+short misdial still gets a plain busy, because a mis-typed extension is a
+different mistake.
 
 **Inbound calls take one path instead of two.** `[from-trunk]` carried two
 byte-identical `Dial` blocks — one for a call with a DID, one without — so a

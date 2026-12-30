@@ -228,7 +228,7 @@ def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> No
     stopped: a re-ring the handset was not available for, a re-ring the PBX
     refused, and an originate refused before the phone ever rang. All three are
     a missed alarm clock, and all three were silent — the row is in a file
-    nobody reads at 6am.
+    nobody reads when an alarm fails.
 
     The give-away was in the code itself. The wording below for "the second
     attempt was not made" was UNREACHABLE: `retried` is set True only in the
@@ -395,11 +395,11 @@ def _reconcile_rings(now: float) -> None:
         # ★ 2026-09-14 — THE ROOM ANSWERED BY SNOOZING.
         #
         # Seen live: ext 19 dialled 42 during three of its own rings and each
-        # time spoke a later time into the handset. Nothing here looked. The join above reads only the delivery
-        # milestones, so this function rang the phone again after two of those
-        # snoozes and sent three critical, Do-Not-Disturb-bypassing pushes saying
-        # nobody had picked up — to the person who had just picked it up to say
-        # when to call back.
+        # time spoke a later time into the handset. Nothing here looked. The
+        # join above reads only the delivery milestones, so this function rang
+        # the phone again after two of those snoozes and sent three critical,
+        # Do-Not-Disturb-bypassing pushes saying nobody had picked up — to the
+        # person who had just picked it up to say when to call back.
         #
         # A set or cancel dialled on THIS room's own phone at or after this ring
         # started proves somebody is at that phone and awake. Standing down loses
@@ -750,7 +750,7 @@ def _retire_announcement(cand: dict, reason: str, seen: dict | None,
 def _retry_announcements(now: float, recs: list | None = None) -> None:
     """Replay an announcement whose audio never played, while that still helps.
 
-    ★ THE OWNER'S DECISION (2026-09-15), after the third occurrence of one shape:
+    ★ THE RULE, adopted after the third occurrence of one shape:
     an announcement was queued to the cordless 8.4 s after an add-on restart,
     before that handset had re-registered; Asterisk logged `Could not create
     dialog to invalid URI '19'`, no channel existed, no audio played, and the only
@@ -763,8 +763,8 @@ def _retry_announcements(now: float, recs: list | None = None) -> None:
     `not_before=_STARTED`, already owns the settling window, already reads
     endpoint states and already originates. Decisively, it SURVIVES the restart
     that causes this defect: a retry held in the webui's own process would be
-    killed by the next deploy, and the evidence for this one is a deploy storm —
-    four releases in 29 minutes, plus a restart eight minutes later.
+    killed by the next deploy, and the evidence for this one is several
+    releases and restarts close together.
 
     ★ WHAT MAKES A REPLAY SAFE, in order, because the ORDER is the guarantee:
       1. the ledger, alone: a clip with any ANNOUNCE_TERMINAL row — above all the

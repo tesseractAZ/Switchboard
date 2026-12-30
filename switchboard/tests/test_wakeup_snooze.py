@@ -3,10 +3,10 @@
     python3 -m pytest switchboard/tests/test_wakeup_snooze.py
 
 ★ v0.101.0. A handset dialled 42 during three of its own ringing wake-ups and
-each time spoke a later time into it. The reconciler joined only on the delivery milestones, so
-it rang the phone a second time after two of those snoozes and sent three
-critical, Do-Not-Disturb-bypassing pushes saying nobody had picked up — to the
-person who had just picked the phone up to say when to call back.
+each time spoke a later time into it. The reconciler joined only on the delivery
+milestones, so it rang the phone a second time after two of those snoozes and sent
+three critical, Do-Not-Disturb-bypassing pushes saying nobody had picked up — to
+the person who had just picked the phone up to say when to call back.
 
 THE RULE: a wake-up SET or CANCEL dialled on the ringing
 room's OWN phone, at or after the judged ring started, means somebody there is
@@ -53,7 +53,8 @@ def mst():
     """One fixed zone: MST, UTC-7, no daylight saving.
 
     store.next_epoch() turns "05:00" into the NEXT local 05:00, so the replay's
-    spoken times only land on the epochs below in one zone. A POSIX TZ string rather than a zone name, so no tz database is needed.
+    spoken times only land on the epochs below in one zone. A POSIX TZ string
+    rather than a zone name, so no tz database is needed.
     """
     saved = os.environ.get("TZ")
     os.environ["TZ"] = "MST7"
@@ -428,7 +429,8 @@ def test_a_phone_set_before_the_ring_is_not_a_snooze(tmp_path, mst, set_at):
     ring". Widening the cut to catch a slow snooze would excuse every wake-up set
     on its own phone shortly before it rang. In review `int(since_ts) - 240`
     passed every wake-up test; the replay above only reaches lookbacks of 257 s
-    or more. Both times here are ones the AGI accepts: a time already past sets tomorrow's.
+    or more. Both times here are ones the AGI accepts: a time already past sets
+    tomorrow's.
     """
     w = _World(tmp_path)
     w.at(Z(set_at)).dial_42("19", "04:50")
@@ -848,7 +850,7 @@ def test_an_unanswered_ring_still_says_nobody_picked_up(tmp_path, mst):
 
 
 def test_a_cancel_is_not_hidden_by_a_later_set_for_tomorrow(tmp_path, mst):
-    """★ Fallback path. "Cancel", then "six" (already past, so tomorrow), in
+    """★ Fallback path. "Cancel", then "four forty" (already past, so tomorrow), in
     the same ring: the set for tomorrow is not a snooze, but the cancel before
     it is still somebody at the phone and awake."""
     w = _World(tmp_path)

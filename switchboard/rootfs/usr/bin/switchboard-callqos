@@ -161,7 +161,7 @@ JITTER_PEAK_ALERT_MS = 60.0
 # The stages [wakeup-deliver] sets, IN THE ORDER THE DIALPLAN SETS THEM.
 # switchboard-config's render_wakeup_context() is the definition; this is a copy,
 # and test_wakeup_delivery_verdict keeps the two identical. A stage added there
-# and not here scores as a failed delivery — silently, at six in the morning.
+# and not here scores as a failed delivery — silently.
 WAKEUP_STAGES = ("answering", "scene", "greeting", "time", "extras", "repeat",
                  "complete")
 # ...and the stage from which audio has demonstrably played. The dialplan sets
@@ -1375,7 +1375,7 @@ def _parse_args(argv):
 def record_delivery(rec: dict) -> None:
     """Tell the wake-up reconciler that audio reached the handset.
 
-    ★ THE OTHER HALF OF THE 6AM PUSH, and the reason this lives here rather than
+    ★ THE OTHER HALF OF THE FALSE PUSH, and the reason this lives here rather than
     in a second script.
 
     scheduler._reconcile_rings() joins on a `spoken` record, written by the

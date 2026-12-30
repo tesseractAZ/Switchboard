@@ -506,13 +506,13 @@ def _fresh_latch_json(now: float) -> str:
 
 def test_outage_latch_read_positive_control(tmp_path):
     p = _state(tmp_path) / "link-outage.json"
-    now = 1794103912.0
+    now = 1794103900.0
     p.write_text(_fresh_latch_json(now))
     assert pm.load_outage_alerted(str(p), now=now) is True
 
 
 def test_outage_latch_read_refuses_a_link_a_fifo_and_an_oversized_file(tmp_path):
-    now = 1794103912.0
+    now = 1794103900.0
     d = _state(tmp_path)
     target = tmp_path / "outside-latch.json"
     target.write_text(_fresh_latch_json(now))

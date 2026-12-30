@@ -884,10 +884,11 @@ def test_a_console_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path):
     """★ v0.101.0, through the real keys.
 
     Every console set and cancel writes a delivery-ledger row marked `console`,
-    so a wake-up that escalates can be traced to whoever set it. And because an operator setting a
-    wake-up during a ring may be setting it for somebody still asleep, that change
-    must NOT stand the ring down the way the room's own phone does. The control
-    makes the same change as a phone row, to show the set-up can see a snooze.
+    so a wake-up that escalates can be traced to whoever set it. And because an
+    operator setting a wake-up during a ring may be setting it for somebody still
+    asleep, that change must NOT stand the ring down the way the room's own phone
+    does. The control makes the same change as a phone row, to show the set-up can
+    see a snooze.
     """
     import json as _json
     import sys as _sys

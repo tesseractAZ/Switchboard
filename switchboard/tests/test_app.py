@@ -1462,9 +1462,9 @@ def test_a_judged_announcement_still_arms_the_duplicate_window(tmp_path) -> None
 
 
 def test_an_unjudged_announcement_does_not_arm_the_duplicate_window(tmp_path) -> None:
-    """★ THE v0.85.0 LOCKOUT IN A NEW DRESS, and the 2026-09-15 incident armed it.
+    """★ THE v0.85.0 LOCKOUT IN A NEW DRESS, and a live incident armed it.
 
-    _mark_announce_played() was called on AMI ACCEPTANCE. That night the
+    _mark_announce_played() was called on AMI ACCEPTANCE. In that incident the
     reachability pre-flight read "" because AMI was not answering 8 s after a
     restart, the Originate was accepted, `originate-queued` was written — and
     nothing played, because ext 19 had no contact. The window was armed anyway, so

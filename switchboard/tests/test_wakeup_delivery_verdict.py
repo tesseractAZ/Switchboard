@@ -96,7 +96,7 @@ def test_the_stage_ladder_matches_the_dialplan_that_sets_it():
     assert from_dialplan == cq.WAKEUP_STAGES, (
         f"the dialplan sets {from_dialplan} but callqos scores against "
         f"{cq.WAKEUP_STAGES}. A stage the scorer has never heard of is scored as "
-        f"a failed delivery — silently, at six in the morning.")
+        f"a failed delivery — silently.")
     assert cq.WAKEUP_DELIVERED_FROM in from_dialplan
 
 
@@ -324,8 +324,9 @@ def _reconcile_with(tmp_path, outcome):
 
 
 def test_the_reconciler_accepts_the_measured_delivery(tmp_path):
-    """★ The live leg that hung up during the greeting (59 packets). `spoken` is absent — the AGI that writes it never ran,
-    because the sleeper hung up during the greeting that was waking them."""
+    """★ The live leg that hung up during the greeting (59 packets). `spoken` is
+    absent: the AGI that writes it never ran, because the sleeper hung up during
+    the greeting that was waking them."""
     rang, outcomes, logged = _reconcile_with(tmp_path, AUDIO_DELIVERED)
     assert rang == [], "the phone was rung a second time for a delivered wake-up"
     assert "no-answer" not in outcomes and "answered-silent" not in outcomes
@@ -361,7 +362,7 @@ def test_main_actually_writes_it(tmp_path, monkeypatch):
     `record_delivery` can be perfect and unreachable. main() is the only caller,
     and it swallows every exception by design (a hangup handler must never fail
     loudly) — so a missing call, a typo'd name and a raised import all look
-    identical from outside: a silent no-op that re-rings the phone at 6am.
+    identical from outside: a silent no-op that re-rings the phone.
     """
     mod = _delivery_module(tmp_path)
     monkeypatch.setitem(sys.modules, "delivery", mod)

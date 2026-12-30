@@ -510,8 +510,8 @@ def test_nothing_queued_before_this_process_started_is_judged(tmp_path):
     An announcement was queued to ext 19 under v0.97.0,
     whose hangup extension did not name the clip and whose sink wrote no delivery
     record. It PLAYED — the call-quality ledger scored that leg `excellent`.
-    v0.98.0 was deployed nine minutes later, its reconciler looked back an hour, found a
-    queued record with no resolving half, and filed `announce-undelivered`
+    v0.98.0 was deployed soon after, its reconciler looked back an hour,
+    found a queued record with no resolving half, and filed `announce-undelivered`
     against an announcement that had worked.
 
     A longer horizon does not fix that; nothing would have appeared however long
@@ -593,7 +593,7 @@ def test_the_live_mangled_pair_still_joins(tmp_path):
     """★ THE INCIDENT.
 
     t=0     originate-queued      sound=ann-19-1b411fcd...
-    t=9 s   audio-delivered       sound=ann191b411fcd...     stage=complete, 389 packets
+    t=9 s   audio-delivered       sound=ann191b411fcd...     stage=complete
     t=197 s announce-undelivered  sound=ann-19-1b411fcd...
 
     The announcement played in full and was reported as never delivered 197
@@ -733,9 +733,10 @@ def test_the_announce_charset_reaches_asterisk_escaped():
 def test_an_announcement_queued_while_the_pbx_restarts_is_not_called_a_failure(tmp_path):
     """★ THE INCIDENT.
 
-    An announcement was queued 18 seconds after Asterisk booted, and failed with `Could not create dialog to invalid URI '19'`
-    because the handset had not re-registered yet. Three minutes later the reconciler
-    filed `announce-undelivered`.
+    An announcement was queued 18 seconds after Asterisk booted, and failed with
+    `Could not create dialog to invalid URI '19'` because the handset had not
+    re-registered yet. Three minutes later the reconciler filed
+    `announce-undelivered`.
 
     That record is TRUE and useless: the cause is a restart the operator just
     performed. Over the same ledger the handset was unreachable in 2 of 1,714
@@ -906,10 +907,11 @@ def test_inside_the_settling_window_unsettled_still_wins(tmp_path):
     """★ THE LIVE SEQUENCE, END TO END, THROUGH THE SCHEDULER.
 
     guard-unjudged + originate-queued 8 s after the add-on came up; the
-    reconciler's verdict about three minutes later. That verdict was `announce-unsettled`
-    and it must stay `announce-unsettled`: the cause was a restart the operator
-    had just performed, and `announce-undelivered` would be true and useless.
-    The new row sits in the same join and must not change which branch wins.
+    reconciler's verdict about three minutes later. That verdict was
+    `announce-unsettled` and it must stay `announce-unsettled`: the cause was a
+    restart the operator had just performed, and `announce-undelivered` would be
+    true and useless. The new row sits in the same join and must not change which
+    branch wins.
     """
     mod = _delivery(tmp_path)
     sched = _load_scheduler(mod)

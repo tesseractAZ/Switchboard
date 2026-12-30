@@ -699,7 +699,7 @@ def test_undelivered_wake_up_card_is_kept_and_posted_by_tick():
     sched.ha_client, sched.notify_retry, sched.PUSH_TARGET = ha, nr, "mobile_app_test"
     nr.clear()
     try:
-        sched._escalate("19", "06:18", "The phone rang out twice.", "no-answer", 2)
+        sched._escalate("19", "07:05", "The phone rang out twice.", "no-answer", 2)
         check("wake-up: the card was refused and kept", len(nr.pending()) == 1)
         ha.accept = True
         sched._ringing.clear()

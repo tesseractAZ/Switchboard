@@ -300,7 +300,7 @@ A turn that worked looks like this (wrapped for print):
 | `fatal` | The assistant crashed. `detail` carries the exception. |
 | `goodbye` | The caller ended it themselves. |
 | `ha-unavailable` | Home Assistant could not be reached, or did not answer the opening check within 5 seconds; the call was apologised out. |
-| `no-speech` | The turn produced no text. `reason` says which: `silence` (the recogniser returned no words), `timeout`, `spawn-error` or `error`. `silence` usually means nothing was said, but a speech server that accepted the recording and then failed is logged the same way; its `stt_err` then holds a `whisper-server` failure line, where after ordinary silence it holds only `transcribe heard=<0 chars>`. |
+| `no-speech` | The turn produced no text. `reason` says which: `silence` (the recogniser returned no words), `timeout`, `spawn-error` or `error`. `silence` usually means nothing was said, but a speech server that accepted the recording and then failed is logged the same way; its `stt_err` then holds `whisper-server post-connect failure` or `whisper-server HTTP <status>`, neither of which ordinary silence writes. |
 | `tts-failed` | The voice failed twice on one call, so it apologised and hung up rather than continuing in silence. `tts_fails` carries the count. One failure is tolerated: a long answer can outrun the synthesiser's time limit while it is perfectly healthy, so one is a slow sentence and two is a broken voice. |
 
 `no_reply: true` marks a turn sent to Home Assistant that got no answer within

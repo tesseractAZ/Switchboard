@@ -462,10 +462,11 @@ def leg_carries_no_measurement(leg: dict | None) -> bool:
     read 'unmeasured' and a genuinely degraded score was quietly dropped —
     suppressed by a call that never happened.
 
-    Live shape: ext 19 dialled an invalid room three times. Each was written `quality: "unreachable"`,
-    `hcause: 34`, `billsec: 0`, and every score null — Congestion() rejected the
-    dial, no channel was ever created, no RTP flowed. There is nothing in such a
-    record for `ledger_tx_judgement` to read and there never will be.
+    Live shape: ext 19 dialled an invalid room three times. Each was written
+    `quality: "unreachable"`, `hcause: 34`, `billsec: 0`, and every score null —
+    Congestion() rejected the dial, no channel was ever created, no RTP flowed.
+    There is nothing in such a record for `ledger_tx_judgement` to read and there
+    never will be.
 
     The test is DELIBERATELY NARROW: the leg must both be unable to have carried
     audio (zero duration, or `unreachable`) AND have no transmit figure. An

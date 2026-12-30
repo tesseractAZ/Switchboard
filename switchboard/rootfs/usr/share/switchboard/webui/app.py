@@ -1418,10 +1418,10 @@ async def api_announce(ext: str, request: Request) -> JSONResponse:
         # producer that re-sends an identical payload is an alerting one.
         #
         # `ok` means AMI ACCEPTED the Originate, which on an endpoint with no
-        # contact is exactly as much as it meant that night. When the guard could
-        # not judge, acceptance is not evidence of audio, so the window stays
-        # shut and the producer's retry is answered on its merits. The scheduler's
-        # own retry covers the same clip from the other side.
+        # contact is exactly as much as it meant in that incident. When the
+        # guard could not judge, acceptance is not evidence of audio, so the
+        # window stays shut and the producer's retry is answered on its merits.
+        # The scheduler's own retry covers the same clip from the other side.
         if not guard_unjudged:
             _mark_announce_played(ext, digest)
     return JSONResponse({"ok": ok, "sound": os.path.basename(sound)})

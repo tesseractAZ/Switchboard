@@ -34,7 +34,7 @@ MAX_BYTES = 2 * 1024 * 1024
 # push a critical alert. They are separate programs in separate directories, and
 # a literal in each is a silent single-character failure: the reconciler simply
 # stops seeing the record, every test stays green, and the symptom is a
-# DND-bypassing push at six in the morning to somebody who is already awake.
+# DND-bypassing push to somebody who is already awake.
 # Both import this module already.
 #
 # These are also a DURABLE ON-DISK FORMAT. Renaming one orphans every historical
@@ -131,7 +131,7 @@ ANNOUNCE_GUARD_UNJUDGED = "announce-guard-unjudged"
 
 # ★ THE AUTOMATIC RETRY (2026-09-16), and why it needs two names of its own.
 #
-# The owner's decision after the third occurrence of the shape above: an
+# The rule adopted after the third occurrence of the shape above: an
 # announcement whose audio never played must be RETRIED, not merely recorded.
 # wakeup/scheduler.py's _retry_announcements() does it, and these are the only
 # two rows it writes itself.
@@ -322,8 +322,8 @@ ANNOUNCE_RETRY_CLEAN_TICKS = int(os.environ.get("ANNOUNCE_RETRY_CLEAN_TICKS", "2
 # clip-gone check to defence in depth against a forged or stale ledger name.
 # Pinned by test, both ways (see tests/test_announce_retry.py, §invariants).
 #
-# In household terms it is 2.5 minutes — the same moment in a house. The owner's
-# "20 minutes late is worse than never" is eight times further away.
+# In household terms it is 2.5 minutes — the same moment in a house. A
+# replay many minutes late would be worse than none; this is far inside that.
 ANNOUNCE_RETRY_MAX_AGE = float(os.environ.get("ANNOUNCE_RETRY_MAX_AGE", "150") or 150)
 
 # ★ THE SAME WORDS TWICE (v0.106.0). Identical content repeated inside this window
@@ -797,12 +797,12 @@ def unresolved_announcements(now: float | None = None, horizon: float | None = N
     see the warning below. Records queued before it are left alone.
 
     ★ v0.98.1 — WHAT THE CALLER COULD NOT HAVE SEEN IS UNKNOWN, NOT FAILED.
-    Caught live within ten minutes of shipping v0.98.0, by this very function:
+    Caught live soon after v0.98.0 shipped, by this very function:
     it filed `announce-undelivered` against an announcement that had played
     perfectly. The announcement was queued under v0.98.0's
     PREDECESSOR, whose hangup extension did not name the clip and whose sink did
     not write a delivery record — so the resolving half could not exist, and the
-    upgrade nine minutes later then looked back an hour and judged it.
+    upgrade that followed then looked back an hour and judged it.
 
     The rule that fixes it is not a longer horizon. It is that a window the
     caller was not running for is unknowable: the resolving record is written by
@@ -877,7 +877,7 @@ def retryable_announcements(now: float | None = None,
                             max_age: float | None = None) -> list:
     """Announcements whose audio never played and which may still be REPLAYED.
 
-    ★ THE OWNER'S DECISION, 2026-09-15, after the third occurrence. An
+    ★ THE RULE, adopted after the third occurrence. An
     announcement whose audio never played must be retried automatically. This is
     the ledger half of it: which clip, how many attempts it has already had, and
     — when it is past helping — why it is being retired. The scheduler decides

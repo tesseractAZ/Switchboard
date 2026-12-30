@@ -3505,7 +3505,7 @@ def test_the_alert_latches_round_trip_and_degrade_safely() -> None:
     import tempfile
     d = tempfile.mkdtemp(prefix="sb-devhealth-")
     p = os.path.join(d, "sub", "devhealth-alerts.json")
-    now = 1794103912.0
+    now = 1794103900.0
     err, real_err = io.StringIO(), sys.stderr
     try:
         sys.stderr = err
@@ -3626,7 +3626,7 @@ def test_the_boot_id_is_read_safely_and_a_latch_is_restored_only_on_its_own_boot
     check("boot id: no such file is unknown, never raises",
           dh.read_boot_id(str(tmp_path / "missing")) is None)
     check("boot id: a directory is unknown, never raises", dh.read_boot_id(str(tmp_path)) is None)
-    now = 1794103912.0
+    now = 1794103900.0
     p = str(tmp_path / "devhealth-alerts.json")
     gw = {"alerted": "critical", "reasons": ["all 8 gateway ports down"], "at": int(now) - 60,
           "announced": True, "call_end": None, "boot": _BOOT_A}
@@ -3887,7 +3887,7 @@ def test_a_saved_latch_needs_finite_times() -> None:
     import io
     import tempfile
     p = os.path.join(tempfile.mkdtemp(prefix="sb-devhealth-"), "devhealth-alerts.json")
-    now = 1794103912.0
+    now = 1794103900.0
     gw = {"alerted": "critical", "reasons": ["all 8 gateway ports down"], "at": int(now) - 60,
           "announced": True, "call_end": None, "boot": None}
     cl = {"alerted": "degraded", "reasons": [f"{dh.MOS_REASON} (MOS 2.2, 30s ago)"],

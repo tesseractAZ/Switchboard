@@ -250,7 +250,7 @@ def test_the_milestone_fires_before_the_time_not_after() -> None:
     is proven to have played. After the greeting, a sleeper who hangs up the
     moment they hear "Good morning" is correctly counted as woken. After
     SayUnixTime, that same person is counted as undelivered and earns a re-ring
-    plus a Do-Not-Disturb-bypassing push at six in the morning.
+    plus a Do-Not-Disturb-bypassing push.
 
     A source scan of the AGI cannot see this; it is a property of the generated
     dialplan, which is where the ordering actually lives.

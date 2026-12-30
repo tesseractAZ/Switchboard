@@ -963,7 +963,7 @@ def render_wakeup_context() -> list[str]:
         # was picked up in silence was filed as delivered (seen live,
         # txcount=0). Putting it after SayUnixTime instead would make
         # the ordinary "pick up, hear the greeting, hang up" look undelivered and
-        # earn a DND-bypassing push at six in the morning.
+        # earn a DND-bypassing push.
         " same = n,AGI(switchboard-wakeup-deliver.agi,heard)",
         " same = n,Set(SW_STAGE=time)",
         " same = n,SayUnixTime(,,IMp)",
@@ -1877,8 +1877,9 @@ def render_extensions(opts: dict) -> str:
             # A bare 10-digit dial matches no outbound pattern (direct mode
             # routes only _1NXXNXXXXXX), so it lands here and gets a fast busy
             # identical to a trunk failure or a dead network. A real caller hit
-            # this and redialled, having learned nothing. Split by LENGTH so a genuine mis-dialled extension still
-            # gets a plain busy, and a number-shaped dial gets an explanation.
+            # this and redialled, having learned nothing. Split by LENGTH so a
+            # genuine mis-dialled extension still gets a plain busy, and a
+            # number-shaped dial gets an explanation.
             " same = n(invalid),GotoIf($[${LEN(${EXTEN})} >= 7]?longnum)",
             " same = n,Congestion(5)",
             " same = n,Hangup()",
@@ -1983,8 +1984,8 @@ def render_extensions(opts: dict) -> str:
         # transfer codes (##/*2). 'T' would arm them for the *outside* caller — a
         # toll-fraud / dialplan-injection path (an inbound caller could ## then
         # dial a '9' outbound number) — and 't' let the answering cordless
-        # accidentally ##-transfer the caller into the operator mid-call (the
-        # reported "doesn't fully connect" bug). SIP phones still transfer
+        # accidentally ##-transfer the caller into the operator mid-call (which
+        # looked like a call that never fully connected). SIP phones still transfer
         # intentionally via their own Transfer button (SIP REFER, handled
         # natively by chan_pjsip, independent of these flags).
         #

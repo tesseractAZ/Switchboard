@@ -226,7 +226,7 @@ def main() -> None:
     # greeting played to a live channel. Putting it any later would make a
     # perfectly ordinary wake-up — pick up, hear the greeting, hang up — look
     # undelivered, and the escalation for an undelivered wake-up is a re-ring and
-    # a Do-Not-Disturb-bypassing push at six in the morning. The rule is that a
+    # a Do-Not-Disturb-bypassing push. The rule is that a
     # false alarm here costs more than the extra precision would buy.
     if do_heard and delivery is not None and ext:
         try:

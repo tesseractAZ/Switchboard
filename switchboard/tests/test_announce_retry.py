@@ -11,9 +11,9 @@ no delivery record. ext 19's contact came back 37.9 s later.
 The ledger held `originate-queued` and, about three minutes on, `announce-unsettled
 (pbx-restarting)`, and nobody was told anything.
 
-v0.104.0 shipped the RECORD half of that (`announce-guard-unjudged`). The owner's
-decision after it: an announcement whose audio never played must be retried
-automatically. This file is the guard rail around that decision, and the rail that
+v0.104.0 shipped the RECORD half of that (`announce-guard-unjudged`). The
+rule adopted after it: an announcement whose audio never played must be retried
+automatically. This file is the guard rail around that rule, and the rail that
 matters most is the one pointing the other way — a duplicate announcement in a
 quiet house at 03:00 is worse than the original miss, so §1 is about never
 replaying audio that played.
@@ -497,7 +497,7 @@ def test_a_playback_too_short_to_be_recorded_IS_replayed(tmp_path):
     unresolved announcement and replays it — audio that DID partly reach the
     handset is spoken again, up to twice.
 
-    That is the owner's decision applied literally ("whose audio never played"),
+    That is the rule applied literally (audio that never played is replayed),
     and a sub-second burst is not a delivered announcement. It is also a genuine
     disagreement with test_announce_reconcile's "a truncated announcement still
     counts as arrived", which is about a leg ABOVE that floor. Two readers, one
@@ -1100,7 +1100,8 @@ def test_the_live_incident_now_ends_in_audio(tmp_path):
 
     The scheduler started at t=-6.5 and ticks every 20 s. The announcement was
     queued at t=0 and its Originate failed within a second with `Could not
-    create dialog to invalid URI '19'`. ext 19's contact returned at t=37.9.
+    create dialog to invalid URI '19'`. ext 19's contact returned
+    at t=38.9, 37.9 s after the failure.
 
       t=13.5  younger than the minimum age — not a candidate
       t=33.5  candidate; ext 19 still Unavailable → deferred
@@ -1117,7 +1118,7 @@ def test_the_live_incident_now_ends_in_audio(tmp_path):
     assert b.originated == [] and b.outcomes().count("announce-retry-attempted") == 0
     b.tick(NOW + 33.5)
     assert b.originated == []
-    b.state = "Not in use"                        # 37.9 s in, the contact is back
+    b.state = "Not in use"                        # 38.9 s in, the contact is back
     b.tick(NOW + 53.5)
     assert b.originated == [], "replayed on one observation"
     b.tick(NOW + 73.5)
