@@ -48,7 +48,7 @@ NOW = 1789050000.0
 POLL = 20.0                      # WAKEUP_POLL_SECONDS; asserted against the real one
 HEX = "0123456789abcdef" * 2     # a 32-char lowercase hex tail
 SOUND = "ann-19-" + HEX
-# The live pair from 2026-09-11: what app.py wrote, and what came back through the
+# The pair as seen live: what app.py wrote, and what came back through the
 # dialplan's FILTER() with both hyphens eaten.
 LIVE_QUEUED = "ann-19-1b411fcd0c42455d9816c29ae1f581e4"
 LIVE_ARRIVED = "ann191b411fcd0c42455d9816c29ae1f581e4"
@@ -258,7 +258,7 @@ def test_a_delivered_row_that_lands_after_an_attempt_still_stops_the_next_one(tm
 
 
 def test_the_filter_mangled_spelling_still_stops_a_replay(tmp_path):
-    """★ THE 2026-09-11 INCIDENT, reused as the strongest form of this test.
+    """★ THE LIVE INCIDENT, reused as the strongest form of this test.
 
     The clip name crosses the dialplan through a FILTER() charset that once ate
     both its hyphens, so the delivered row can legitimately name the same clip
@@ -615,7 +615,7 @@ def test_a_not_green_tick_resets_the_count(tmp_path):
 def test_only_an_idle_endpoint_is_a_green_light(tmp_path):
     """★ THE INVERSION THAT MATTERS. The announce pre-flight fails OPEN — refusing
     to announce because it could not ask would silence an alarm — and that open
-    door is exactly what put an announcement into a void on 2026-09-15. A REPLAY
+    door is exactly what put an announcement into a void once. A REPLAY
     inverts it: anything that is not positively "registered, idle, nothing in
     progress" defers."""
     for state in ("", "Unavailable", "Invalid", "Unknown", "Ringing", "In use",

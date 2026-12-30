@@ -385,8 +385,8 @@ def test_trunk_sensor_carries_its_own_freshness_stamp() -> None:
     A pushed HA sensor never expires. devhealth's rollup_is_stale() covers one
     poller dying while another survives to notice — but when the WHOLE add-on
     dies, nothing is left running to publish "unknown", so every sensor freezes
-    at its last value and keeps asserting it. Through the 60-minute whole-host
-    outage of 2026-08-25 this sensor read "Registered" for the entire hour while
+    at its last value and keeps asserting it. Through one 60-minute whole-host
+    outage this sensor read "Registered" for the entire hour while
     the PBX did not exist: HA history shows exactly two rows, both "Registered",
     with no 'unavailable' and no gap marker. Only a consumer comparing the stamp
     against now can catch that, so the stamp has to be there to compare."""

@@ -786,7 +786,7 @@ def test_announce_handler_suppresses_an_identical_repeat(tmp_path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# ★ 2026-09-15 — AN ANNOUNCEMENT THAT FAILED TO ORIGINATE, AND A GUARD THAT
+# ★ AN ANNOUNCEMENT THAT FAILED TO ORIGINATE, AND A GUARD THAT
 #   COULD NOT JUDGE.
 #
 # Seen live, 8.4 s after an add-on restart. The webui queued an announcement to

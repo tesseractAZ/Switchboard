@@ -101,7 +101,7 @@ those two, not on the pickup:
 
 **Every way an attempted wake-up can fail now raises that alert** (v0.100.0). There are four, and
 until then only the last one did; the other three wrote a line to the ledger and
-stopped, which is not what wakes anyone at six in the morning:
+stopped, which wakes nobody:
 
 | what happened | recorded | the alert says |
 | --- | --- | --- |

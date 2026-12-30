@@ -651,7 +651,7 @@ def _reconcile_announcements(now: float, recs: list | None = None) -> None:
         # minutes to re-register. An announcement originated into that gap really
         # does not arrive — so `announce-undelivered` is TRUE, and useless: the
         # cause is a restart the operator already performed, and nothing about it
-        # is actionable. Live 2026-09-11, an announcement queued 18 s after a
+        # is actionable. Live, an announcement queued 18 s after a
         # restart failed with `Could not create dialog to invalid URI '19'` while
         # the same handset was unreachable in 2 of 1,714 steady-state polls.
         #

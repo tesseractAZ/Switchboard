@@ -249,7 +249,7 @@ def test_one_way_audio() -> None:
 
 
 def test_short_leg_never_one_way() -> None:
-    # REGRESSION (2 live false alarms, Aug 7-8): a sub-second abandoned call to the
+    # REGRESSION (2 live false alarms): a sub-second abandoned call to the
     # operator — the dialplan does Answer -> Wait(1), the caller hangs up during the
     # greeting — has a LEGITIMATELY silent transmit side (hcause 16, billsec <= 1).
     # PACKET COUNTS ARE THE REAL ONES from those two production records

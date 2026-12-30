@@ -501,8 +501,8 @@ def test_a_raising_reconciler_cannot_stop_wake_up_calls():
 
 
 # --------------------------------------------------------------------------- #
-# 6. ★ The upgrade boundary. v0.98.0 shipped without this and was wrong in ten
-#    minutes, on a live box, about a real announcement.
+# 6. ★ The upgrade boundary. v0.98.0 shipped without this and was wrong
+#    once, on a live box, about a real announcement.
 # --------------------------------------------------------------------------- #
 def test_nothing_queued_before_this_process_started_is_judged(tmp_path):
     """★ THE REGRESSION, from the live incident that produced it.
@@ -570,7 +570,7 @@ def test_the_process_start_is_actually_stamped():
     none of them can tell whether the module stamps it at all. Setting it to 0.0
     — or forgetting it — makes the boundary inert in production while the whole
     suite stays green, and the first upgrade files a false failure for every
-    announcement in the preceding hour. Which is what happened."""
+    announcement in the look-back. Which is what happened."""
     import time as _time
     mod = SourceFileLoader("delivery_start", str(WEBUI / "delivery.py")).load_module()
     before = _time.time()

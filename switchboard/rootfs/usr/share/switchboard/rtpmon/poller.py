@@ -1549,8 +1549,8 @@ def _trunk_check(st: dict, settled: bool, alerts_on: bool,
              "last_kick_sent": kicked or None,
              # Freshness stamp. A pushed HA sensor never expires, so if the
              # WHOLE add-on dies this sensor keeps saying "Registered" forever —
-             # which is exactly what happened through the 60-minute outage of
-             # 2026-08-25: the PBX did not exist and trunk_health read
+             # which is exactly what happened through one 60-minute
+             # outage: the PBX did not exist and trunk_health read
              # "Registered" for the entire hour, with no 'unavailable' and no
              # gap marker. rollup_is_stale() in devhealth covers one poller
              # dying while another survives to notice; nothing INSIDE the add-on

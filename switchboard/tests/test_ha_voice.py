@@ -85,7 +85,7 @@ def test_num_rejects_non_finite() -> None:
 
 
 def test_the_topic_named_to_the_operator() -> None:
-    """2026-12-20: "Weather." to the operator reached the status menu, which asked
+    """"Weather." to the operator reached the status menu, which asked
     for a topic the caller had already named. topic_named() is what the operator
     hands over: a topic only when the words name exactly one, else the menu."""
     for text, want in (
@@ -466,7 +466,7 @@ def test_grid_url_is_cached_ON_DISK_so_a_wakeup_makes_one_request(tmp_path) -> N
     was a module-level dict — and the wake-up runs as a FRESH AGI PROCESS every
     morning, so it was always cold. Every wake-up therefore made TWO network
     requests where one would do, doubling both the latency and the odds of the
-    timeout that actually cost the 2026-08-21 readout."""
+    timeout that actually cost one live readout."""
     import weather as _w
     real_get, real_path, real_mem = _w._get, _w.GRID_CACHE_PATH, dict(_w._grid_cache)
     hits = []
@@ -501,7 +501,7 @@ def test_grid_url_is_cached_ON_DISK_so_a_wakeup_makes_one_request(tmp_path) -> N
 
 def test_forecast_is_retried_because_a_wakeup_gets_one_shot() -> None:
     # api.weather.gov intermittently stalls, and the wake-up has exactly one
-    # chance each morning. A single 6 s timeout cost the 2026-08-21 readout.
+    # chance each morning. A single 6 s timeout cost one live readout.
     import weather as _w
     calls = {"n": 0}
 

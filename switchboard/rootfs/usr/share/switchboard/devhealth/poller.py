@@ -512,7 +512,7 @@ def judge_rtp_records(rtp_status: dict, ledger: list[dict] | None,
 
     HA "announce" playback to the handset leaves phone-side RTP records with low
     moscq (2.2-2.9 observed) — three false 'degraded' episodes fired
-    2026-08-05/06 — so a record may drive health only when its NEAREST leg is a
+    live — so a record may drive health only when its NEAREST leg is a
     call. Nearest, not merely near: see load_callqos_legs for the playback leg a
     neighbouring call used to confirm. An exact tie goes to the playback leg,
     because when the ledger cannot say which leg a score belongs to the MOS is
@@ -1205,8 +1205,8 @@ def health_transition(level: str, st: dict, min_cycles: int = 2,
     'ok' on its own once the bad call is old enough — with nothing new observed.
     Reporting that as "recovered — back to normal" is an affirmative claim about
     the present made on no present evidence, and an operator who sees a recovery
-    notification reasonably believes something was re-checked. Live on
-    2026-09-01, a "cordless degraded: last call quality poor" was followed
+    notification reasonably believes something was re-checked. Seen
+    live: a "cordless degraded: last call quality poor" was followed
     immediately by "cordless recovered: recovered" with no call in between.
     Silence would have been more honest; saying which of the two happened is
     better still.
@@ -1810,8 +1810,8 @@ def _freshness() -> dict:
     the ADD-ON ITSELF is gone: no code is left running to publish anything, so
     every sensor simply freezes at its last value and keeps asserting it.
 
-    That is not hypothetical. Through the 60-minute whole-host outage of
-    2026-08-25 the PBX did not exist, yet `cordless_health` read "ok" and
+    That is not hypothetical. Through one 60-minute whole-host
+    outage the PBX did not exist, yet `cordless_health` read "ok" and
     `trunk_health` read "Registered" for the entire hour — no 'unavailable', no
     'unknown', no gap marker. Anything reading those sensors during the outage
     got positive confirmation that a dead phone system was healthy.

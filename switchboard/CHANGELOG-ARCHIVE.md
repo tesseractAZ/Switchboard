@@ -986,8 +986,8 @@ second wave locks the Asterisk configuration, its spool and the s6 init trees.**
 ## 0.108.2
 
 **A wake-up missed while Switchboard was down is now recorded and reported.**
-An overnight power cut took the host down, and a wake-up due before it came back
-did not ring. When Switchboard started again it dropped the wake-up as
+A power cut took the host down, and a wake-up due before it came back did
+not ring. When Switchboard started again it dropped the wake-up as
 too late, which is right, but it left no record except one log line. Its single
 notification attempt was made while Home Assistant was still starting, and went
 nowhere.
@@ -1354,8 +1354,7 @@ No new notifications. 68 new tests (802 → 870).
 **An announcement that sounded terrible used to tell you nothing, and two
 deliveries that went missing left no trace. All three are recorded now.**
 
-Found in a review of the first day's logs from the four releases of 14-15
-September.
+Found in a review of the logs from four recent releases.
 
 **A bad-sounding announcement raised nothing.** When the phone system plays
 something at a handset — a wake-up call, a page, an announcement — it has always
@@ -1398,7 +1397,7 @@ its place, whether it was set from a phone, the dashboard or the console.
 form alongside the raw number, because the two spellings across the shared folder
 made one review report "no calls" for a stretch that held eighteen. And a
 misdialled room number can no longer be mistaken for the call that judges how the
-cordless sounded — three of those went in on the 15th, and a call that never
+cordless sounded — three of those were in one log, and a call that never
 happened has nothing to say about one that did.
 
 None of this rings anything, retries anything or sends anything new, apart from
@@ -1625,7 +1624,7 @@ reported as never arriving. True, and useless.**
 The add-on restarts Asterisk with it, and the handsets take up to two minutes to
 register again. An announcement sent into that gap really does not arrive — but
 saying so tells you nothing you did not already know, because the cause is the
-restart you just performed. It happened on 2026-09-11: an announcement sent
+restart you just performed. It happened live: an announcement sent
 eighteen seconds after a restart failed because the cordless had not come back
 yet, and three minutes later it was filed as undelivered.
 
@@ -1677,8 +1676,7 @@ No behaviour changes.
 and only one of them raised the alert. The phone system refusing to place the
 call, the second attempt being skipped because the handset was not idle (busy,
 offline or unreadable), and the second attempt failing when it was tried — all
-three wrote a line to a log file and stopped. The log is not what wakes you at
-six in the morning.
+three wrote a line to a log file and stopped. The log is not what wakes you.
 
 The give-away was sitting in the code. A carefully worded sentence for "the
 second attempt was not made" had been written, reviewed and corrected once, for
@@ -1788,14 +1786,14 @@ account of what the software did.
 
 ## 0.98.1
 
-**The announcement reconciler shipped in 0.98.0 reported its first failure the
-moment it was installed, and it was wrong.**
+**The announcement reconciler shipped in 0.98.0 reported a failure that
+had not happened.**
 
 An announcement went out to the cordless and played perfectly — the
 call-quality log scored that call `excellent`. It had been sent by the previous
 version, which did not yet record that an announcement had arrived. When 0.98.0
-was installed soon after, its new reconciler looked back over the
-preceding hour, found a request with no matching delivery, and filed "never
+was installed, its new reconciler looked back to before its own start,
+found a request with no matching delivery, and filed "never
 arrived" against an announcement that had worked.
 
 Waiting longer would not have helped; nothing was ever going to appear. The
@@ -2846,7 +2844,7 @@ scheduler joins on it instead.
 It sits after the greeting and *before* the time is read, deliberately. A
 sleeper who picks up, hears "Good morning" and hangs up is awake, and the
 penalty for calling that a failure is a second ring and a Do-Not-Disturb-
-bypassing push at six in the morning. A false alarm there costs more than the
+bypassing push. A false alarm there costs more than the
 extra precision would buy.
 
 **And the ledger scores it honestly.** That same call reached the quality ledger
@@ -3400,7 +3398,7 @@ An alert that lapses is no longer reported as a recovery.
 `classify_cordless` flags a poor call only while it sits inside `mos_window`, so
 the level returns to `ok` on its own once the bad call is old enough — with
 nothing new observed. That was being announced as **"Cordless recovered — back to
-normal."** Live on 2026-09-01, a `cordless degraded: last call quality poor` was
+normal."** Live, a `cordless degraded: last call quality poor` was
 followed immediately by `cordless recovered: recovered`, with no call in between.
 
 A recovery notification is an affirmative claim about the present, and an
@@ -3573,7 +3571,7 @@ anything an operator would read — nothing distinguished *"the phone never rang
 from *"the user ignored it."*
 
 That matters most for the alarm clock. A wake-up that silently fails is the
-defect most likely to be noticed at 7 a.m., by which point the record that would
+defect most likely to be noticed too late, by which point the record that would
 explain it does not exist.
 
 **Announcements now pre-flight the contact.** An Originate to an endpoint with no
@@ -3770,8 +3768,8 @@ the PBX stops waiting on Home Assistant to boot.
 **A playback leg can no longer confirm a call.** `last_call_mos()` only trusts a
 handset-side RTP record if a call-ledger leg lands within 90 s of it. That gate
 exists for one reason, stated in its own docstring: HA announce playback leaves
-handset records scoring 2.2–2.9, and three false `degraded` episodes fired on
-2026-08-05/06 because of them. It worked because playback legs were *absent*
+handset records scoring 2.2–2.9, and three false `degraded` episodes fired
+live because of them. It worked because playback legs were *absent*
 from the ledger — not because it excluded them.
 
 v0.55.0 then added the hangup hook to `wakeup-deliver`, `page` and `announce`.
@@ -3803,7 +3801,7 @@ and whitespace barred) rather than only screened for CR/LF.
 
 **`startup: services`.** The Supervisor default, `application`, held the whole
 PBX until Home Assistant Core reported RUNNING — 66.4 s behind the first
-services-phase add-on on the 2026-08-25 boot, and unbounded if Core stalls on a
+services-phase add-on on one measured boot, and unbounded if Core stalls on a
 recorder migration over a dirty database. Asterisk, the gateway and the trunk
 have no dependency on Core, and dial tone — including the 911 path — should not
 queue behind a home-automation server. Safe because the HA-facing pollers
@@ -3947,7 +3945,7 @@ rollup's icon with it.
 
 ## 0.53.0
 
-Three fixes from the 2026-08-22 audit — the first found by watching a real
+Three fixes from a log audit — the first found by watching a real
 person fail to use the system.
 
 **"Cancel" now works at the wake-up prompt.**
@@ -4012,7 +4010,7 @@ production — including one in v0.51.0 itself.
 
 - The gate required a leg to be ≥ 5 s by `billsec` — the very field this
   release corrects elsewhere, because a CDR reset can report 2 s for a leg
-  whose packet counters show 75 s (both shapes seen live on 2026-08-08). A
+  whose packet counters show 75 s (both shapes seen live). A
   genuinely long one-way call with a mangled `billsec` was therefore exempt
   from the check that exists to catch it. The gate now takes the max of
   `billsec` and the RTP-derived duration. The two real abandoned-call false
@@ -4418,7 +4416,7 @@ Per-room wake-up scenes.
   installs keep their current behavior unchanged.
 - Rows are validated against the configured rooms: an unknown extension is
   logged and dropped, and a non-`scene.` entity is dropped, rather than staged
-  into a wake-up that would silently fail at 6 a.m.
+  into a wake-up that would silently fail.
 - The delivering AGI derives its room from the channel it is running on
   (`PJSIP/<ext>-…`) and falls back to the whole-house scene when the channel is
   not a room endpoint.
