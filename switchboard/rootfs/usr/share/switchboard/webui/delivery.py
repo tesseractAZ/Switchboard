@@ -240,7 +240,7 @@ ANNOUNCE_HORIZON = max(180.0, ANNOUNCE_MAX_SECONDS + ANNOUNCE_RING_SECONDS + 60.
 # with the add-on; its endpoints do not come back instantly, and an announcement
 # originated into that gap genuinely does not arrive — the record would be true
 # and useless, because the cause is a restart the operator already knows about.
-# Live on 2026-09-11: an announcement queued 18 s after a restart failed with
+# Seen live: an announcement queued 18 s after a restart failed with
 # `Could not create dialog to invalid URI '19'`, and another was refused
 # pre-flight 24 s after the next one. Over the same ledger the cordless was
 # unreachable in 2 of 1,714 STEADY-state polls (0.12 %) — so the failures belong
@@ -270,9 +270,9 @@ ANNOUNCE_LOOKBACK = 3600.0
 # ANNOUNCE_RETRY_ATTEMPTED rows ON DISK.
 #
 # ★ TWO, FROM THE MEASURED RE-REGISTRATION BAND. Every handset was back inside
-# ~46 s of the scheduler starting on the build that produced the 2026-09-15
+# ~46 s of the scheduler starting on the build that produced the live
 # incident: ext 19's contact returned 37.9 s after the failed Originate, ext 14
-# last at 45.6 s, the other seven between 0.1 s and 30 s; the 09-15 review
+# last at 45.6 s, the other seven between 0.1 s and 30 s; a later review
 # measures the cordless at 30-45 s on this build. Two attempts spaced at least
 # one poll apart straddle that band from either side. A third buys nothing —
 # past ~110 s the cause is no longer the restart, and steady-state

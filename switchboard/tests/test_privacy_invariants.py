@@ -159,6 +159,10 @@ EVENT_TIME = re.compile(
 LIVE_TIME = re.compile(
     r"(?i)\blive\b(?: at| on|:|,)?[\s#*]+(?:20\d\d-\d\d-\d\d[T\s#*]*)?(?:at )?"
     r"\d{1,2}(?::\d\d| ?[ap]\.?m\b)")
+# "Live on 2026-01-05": the day alone, when the passage says that it happened.
+# A date that only marks a change ("★ 2026-01-05. A wake-up that ...") is no event.
+LIVE_DAY = re.compile(
+    r"(?i:\b(?:live|happened))\b[\s#*:,(]*(?:on\b)?[\s#*]*(?:" + EVENT_DATE.pattern + ")")
 # A real moment also hides in epoch seconds. Invented clocks here are round.
 EVENT_EPOCH = re.compile(r"(?<![\d.])1[78]\d{8}(?!\d)")
 HOUSEHOLD_EVENT = re.compile(
@@ -172,7 +176,8 @@ EVENT_REACH = 4
 
 def _dated_household_events(text):
     """(line number, line) for each clock time that sits with a date and a household
-    event, each one called live, and each unrounded epoch beside such an event.
+    event, each one called live, each unrounded epoch beside such an event, and each
+    day on which one is said to have happened.
 
     It reads digits, and skips lines with an Asterisk log stamp. An hour written
     in words, a date further off, or a pasted log line needs a reader."""
@@ -180,6 +185,11 @@ def _dated_household_events(text):
     out = []
     for i, line in enumerate(lines):
         if LOG_STAMP.search(line):
+            continue
+        day = LIVE_DAY.search("\n".join(lines[i:i + 2]))       # the phrase may wrap
+        if (day and day.start() < len(line)
+                and HOUSEHOLD_EVENT.search("\n".join(lines[max(0, i - 1):i + 3]))):
+            out.append((i + 1, line.strip()))
             continue
         epoch = any(not e.endswith("00") for e in EVENT_EPOCH.findall(line))
         if not (epoch or EVENT_TIME.search(line)):
@@ -222,6 +232,13 @@ def test_no_household_event_is_dated_to_the_minute():
     "Live at 3:15, a wake-up was lost.",
     "Live at 3 a.m., a wake-up was lost.",
     "# an announcement was lost. Live\n# at 03:15:21Z, seconds after a restart",
+    # Called live, with the day alone; the phrase may wrap.
+    "Live on 2026-01-05: an announcement failed.",
+    "It happened on 2026-01-05: a wake-up was lost.",
+    "A wake-up was lost.\nLive on 2026-01-05, seconds after a restart.",
+    "Live on 2026-01-05,\nseconds after a restart,\nan announcement failed.",
+    "an announcement failed live on\n2026-01-05, seconds after a restart",
+    "# a wake-up was lost. Live\n# 2026-01-05, seconds after a restart",
     # Epoch seconds.
     "  1767597321  greeting   59   woken by the greeting",
     # Each kind of event.
@@ -246,6 +263,7 @@ def test_the_dated_event_scan_sees(text):
     "Seen live: a wake-up was answered and dropped a second later.",
     "A wake-up set for 07:15 rings at 07:15.",
     "★ 2026-01-05. A wake-up that is snoozed is not failed.",
+    "A wake-up.\n\nLive on 2026-01-05: the gateway restarted by itself.",
     "NOW = 1767597300.0   # a round clock for the wake-up tests",
     "On 2026-01-05 at 01:00:07 all eight wired ports went unreachable.",
     "wake-up: [2026-01-05 01:00:17.289 -0700] VERBOSE[322]",

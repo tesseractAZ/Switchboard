@@ -47,7 +47,7 @@ ls = SourceFileLoader("logscrub_under_test", str(WEBUI / "logscrub.py")).load_mo
 
 AT = "@"
 PROVIDER = "pop0.example.org"       # a trunk host no option names: the positional rule
-VERBOSE_LINE = ("[Sep  9 19:50:47] VERBOSE[2232][C-01] pbx.c: Executing [s@rooms:1] "
+VERBOSE_LINE = ("[Jan  5 03:15:21] VERBOSE[2232][C-01] pbx.c: Executing [s@rooms:1] "
                 "Dial(\"PJSIP/12-0000\", \"PJSIP/16025551234@trunk\")\n")
 ACCT_LINE = ("[Sep  7 18:39:35] WARNING[309] res_pjsip_outbound_registration.c: No "
              "response received from 'sip:" + PROVIDER + ":5060' on registration "
@@ -60,7 +60,7 @@ KEPT_ADDRESSES = ("[Sep 10 20:42:34] NOTICE[108] manager.c: 127.0.0.1 192.0.2.10
                   "172.32.0.1 172.15.255.254 build 10.10.0.0.1 Asterisk 20.11.1\n")
 CLEAN = ("[Sep 10 20:42:34] NOTICE[108] cel_custom.c: No mappings found.\n"
          "[Sep 11 15:49:20] ERROR[309] chan_pjsip.c: Failed to create outgoing session\n"
-         "[Sep  9 19:50:48] Asterisk 20.11.1 built by buildozer @ builder\n")
+         "[Jan  5 03:15:22] Asterisk 20.11.1 built by buildozer @ builder\n")
 
 BOTH_MODES = pytest.mark.parametrize("writer_stopped", [False, True],
                                      ids=["in-place", "boot-rewrite"])
@@ -141,7 +141,7 @@ def test_the_v0107_timestamp_keeps_every_scrub_rule_working(tmp_path, writer_sto
     VERBOSE rule keys on the "[<date>] LEVEL[" shape and the masks on content, so
     both must still fire — and the offset, which is neither, must survive."""
     stamp = "[2026-10-02 19:47:53.381 -0700]"
-    verbose = VERBOSE_LINE.replace("[Sep  9 19:50:47]", stamp)
+    verbose = VERBOSE_LINE.replace("[Jan  5 03:15:21]", stamp)
     acct = ACCT_LINE.replace("[Sep  7 18:39:35]", stamp)
     qualify = QUALIFY_LINE.replace("[Sep  7 04:06:41]", stamp)
     clean = f"{stamp} NOTICE[108] cel_custom.c: No mappings found.\n"
@@ -184,7 +184,7 @@ def test_while_asterisk_runs_every_mask_is_the_same_length_and_nothing_moves(tmp
     assert [len(x) for x in out.split("\n")] == [len(x) for x in original.split("\n")]
 
     # VERBOSE: the timestamp stays, every byte after it is masked.
-    blanked = "[Sep  9 19:50:47] " + "*" * (len(VERBOSE_LINE) - 1 - 18)
+    blanked = "[Jan  5 03:15:21] " + "*" * (len(VERBOSE_LINE) - 1 - 18)
     assert out.split("\n")[0] == blanked
     assert "16025551234" not in out and "VERBOSE" not in out
 

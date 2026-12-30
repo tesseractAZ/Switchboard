@@ -769,7 +769,7 @@ def device_idle(state: str) -> bool:
     (wakeup/scheduler.py) asks the opposite question — may a clip be REPLAYED? —
     where the safe answer to "we could not ask" is no: a replay nobody needed,
     into a quiet house, is worse than one more silent minute. A fail-OPEN read is
-    exactly what put an announcement into a void on 2026-09-15.
+    exactly what put an announcement into a void once.
 
     Written here, beside _IDLE_DEVICE_STATES, rather than hand-rolled in the
     scheduler: _norm_device_state() folds two Asterisk spellings into one, and a

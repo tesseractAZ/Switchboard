@@ -131,7 +131,7 @@ def test_the_four_false_alarms_no_longer_wake_anybody():
         rec = _leg(stage, txc)
         assert rec["notify"] is False, (
             f"stage={stage} txcount={txc} ({txc / 50.0:.1f}s of audio) still "
-            f"raises a critical 6am push: {rec['reasons']}")
+            f"raises a critical push: {rec['reasons']}")
 
 
 def test_the_silent_pickup_is_still_the_loudest_thing_in_the_ledger():
@@ -422,7 +422,7 @@ def test_both_programs_read_the_outcome_name_from_the_ledger_module():
     in scheduler.py were two independent strings that had to match forever. A
     one-character drift in either would not fail a single test — the writer would
     keep writing, the reader would keep reading nothing, and the symptom would be
-    a critical 6am push to someone already awake.
+    a critical push to someone already awake.
     """
     mod = SourceFileLoader("delivery_name", str(WEBUI / "delivery.py")).load_module()
     assert mod.AUDIO_DELIVERED == AUDIO_DELIVERED, (

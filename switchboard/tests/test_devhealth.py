@@ -905,7 +905,7 @@ def test_playback_legs_never_confirm_a_call_for_last_call_mos(tmp_path) -> None:
     A phone-side RTP record is accepted only if its nearest ledger leg lands
     within CALLQOS_MATCH_WINDOW_S of it. That gate exists for exactly one reason:
     HA announce playback leaves phone-side records with moscq 2.2-2.9 that fired
-    three false 'degraded' episodes on 2026-08-05/06.
+    three false 'degraded' episodes seen live.
 
     It originally worked because playback legs were simply ABSENT from the
     ledger. v0.55.0 then added the rtpqos hook to wakeup-deliver, page and
@@ -953,7 +953,7 @@ def test_a_clear_driven_by_staleness_is_not_reported_as_recovery() -> None:
     nothing new observed. Reporting that as "recovered - back to normal" is an
     affirmative claim about the present made on no present evidence, and an
     operator who sees a recovery notification reasonably believes something was
-    re-checked. Live on 2026-09-01: "cordless degraded: last call quality poor"
+    re-checked. Seen live: "cordless degraded: last call quality poor"
     was followed immediately by "cordless recovered: recovered" with no call in
     between.
 
@@ -1133,7 +1133,7 @@ def test_the_corroboration_lines_are_pinned_and_judged_at_their_edges() -> None:
         assert j({"loss_tx_pct": 0.0, "mes_rx": mes, "jitter_tx_last_ms": jit}) == "clean"
     assert j({"loss_tx_pct": 0.99, "mes_rx": 88.0}) == "clean"
     assert j({"loss_tx_pct": 1.0, "mes_rx": 88.0}) == "impaired"
-    # The 2026-08-25 wake-up leg's 1.339 % (since rotated out of the ledger).
+    # One live wake-up leg's 1.339 % (since rotated out of the ledger).
     # Its handset-bound MES was not kept; loss alone decides, so the MES here
     # is illustrative and deliberately above the line.
     assert j({"loss_tx_pct": 1.339, "mes_rx": 85.8}) == "impaired"

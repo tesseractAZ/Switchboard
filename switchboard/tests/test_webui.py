@@ -1214,7 +1214,7 @@ def test_device_idle_is_the_only_positive_green_light() -> None:
     announce because the state could not be read would silence an alarm. A REPLAY
     asks the opposite question, where "we could not ask" must mean no — a duplicate
     announcement in a quiet house is worse than one more silent minute, and the
-    fail-open read is exactly what sent an announcement into a void on 2026-09-15.
+    fail-open read is exactly what sent an announcement into a void once.
 
     It lives here, beside _IDLE_DEVICE_STATES, rather than being hand-rolled in the
     scheduler: three predicates already classify the same string through

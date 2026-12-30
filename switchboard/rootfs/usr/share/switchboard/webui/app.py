@@ -1360,7 +1360,7 @@ async def api_announce(ext: str, request: Request) -> JSONResponse:
     # '19'` and that ERROR line was the whole trace: the ledger showed a queued
     # announcement and, three minutes later, `announce-unsettled`, with nothing
     # to say the check had been SKIPPED rather than passed. Third occurrence of
-    # that shape (see delivery.py's ANNOUNCE_SETTLE_SECONDS for the 09-11 one).
+    # that shape (see delivery.py's ANNOUNCE_SETTLE_SECONDS for an earlier one).
     #
     # Carries the clip, so this row sits in the same join as every other row
     # about this announcement. No return: the announcement goes out exactly as
@@ -1409,7 +1409,7 @@ async def api_announce(ext: str, request: Request) -> JSONResponse:
         # something that never played.
         #
         # ★ ...AND NOT WHEN THE PRE-FLIGHT COULD NOT JUDGE (v0.105.0). This is
-        # the v0.85.0 lockout in a new dress, and the 2026-09-15 incident armed
+        # the v0.85.0 lockout in a new dress, and a live incident armed
         # it: the reachability guard read "" because AMI was not answering yet,
         # the Originate was ACCEPTED, `originate-queued` was written — and this
         # line then declared the payload played. Nothing played. An identical
