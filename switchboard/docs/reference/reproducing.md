@@ -11,8 +11,10 @@ machine) is straightforward.
    `https://github.com/tesseractAZ/Switchboard`. (Before Home Assistant 2026.2,
    apps were called add-ons: **Settings → Add-ons → Add-on Store → ⋮ →
    Repositories**.)
-3. Install **Switchboard**. The add-on builds from source in the repo (Asterisk,
-   whisper.cpp, espeak-ng, everything) — no external image to host.
+3. Install **Switchboard**. The Supervisor builds the image on the device from
+   the Dockerfile in the repo: Asterisk and espeak-ng come from Alpine packages,
+   and whisper.cpp is compiled from its upstream source. There is no external
+   image to host.
 4. To pin an exact prior version, check out that release's tag first: versions
    are tagged (`v0.1.0` … the current release) and published as a **GitHub
    Release** with the changelog, and each release after v0.81.0 carries a

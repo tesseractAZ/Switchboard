@@ -1167,8 +1167,8 @@ def _record_wakeup_change(ext: str, entry: dict | None = None,
     ★ 2026-09-14. Recorded as `web` so the wake-up reconciler can tell it from
     the same change dialled on the room's own phone: only the phone proves the
     sleeper is awake, and a dashboard set during a ring may be somebody setting
-    it FOR them. It also answers a question nothing could that morning — ext
-    14's 05:50 wake-up escalated, and no ledger said who had set it or how.
+    it FOR them. It also answers a question nothing could before — a live
+    wake-up escalated, and no ledger said who had set it or how.
 
     Best-effort: the request has already succeeded, and its telemetry must not
     turn it into an error.
@@ -1389,7 +1389,7 @@ async def api_announce(ext: str, request: Request) -> JSONResponse:
     else:
         # v0.77.0 — the announce path recorded SIX failure outcomes and no
         # success one, so an announcement that rang out left nothing in any
-        # ledger at all. Live, 2026-09-01 19:05:15: `Called 19` -> `is ringing`
+        # ledger at all. Seen live: `Called 19` -> `is ringing`
         # -> AMI hung the channel up four seconds later, never answered. No
         # [switchboard-announce-play] ran, so no h-extension, so no callqos row
         # either. The announcement is absent from BOTH ledgers, and absence in a

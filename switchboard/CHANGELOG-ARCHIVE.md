@@ -986,8 +986,8 @@ second wave locks the Asterisk configuration, its spool and the s6 init trees.**
 ## 0.108.2
 
 **A wake-up missed while Switchboard was down is now recorded and reported.**
-On 2026-10-04 a power cut took the host down from 01:46 to 08:15, and an 08:00
-wake-up did not ring. When Switchboard started again it dropped the wake-up as
+An overnight power cut took the host down, and a wake-up due before it came back
+did not ring. When Switchboard started again it dropped the wake-up as
 too late, which is right, but it left no record except one log line. Its single
 notification attempt was made while Home Assistant was still starting, and went
 nowhere.
@@ -1386,9 +1386,9 @@ could tell" used to look identical in the record; they no longer do. An
 announcement the phone system refuses outright is also recorded properly now,
 naming the clip it was about.
 
-**A wake-up that quietly replaced another.** The next morning, a 06:20 wake-up was
-replaced by a 04:00 one less than five minutes before the first was due, and the
-record showed the 06:20 being set and then nothing at all — no ring, no cancel —
+**A wake-up that quietly replaced another.** A wake-up was
+replaced by another less than five minutes before the first was due, and the
+record showed the first being set and then nothing at all — no ring, no cancel —
 which is also exactly what a wake-up the system had lost would look like. A room
 only ever holds one wake-up, so setting a second one quietly discards the first;
 from now on that entry names the time that went away as well as the one that took
@@ -1476,9 +1476,9 @@ The cordless's own call record is now preferred unless another phone's call ende
 
 **Snoozing a ringing wake-up from its own phone no longer brings a second ring and a critical alert, even when the snooze is still being dialled. The wake-up call no longer opens with seconds of silence. And the record now says who set each wake-up.**
 
-All of this was found in a review of the live system's logs from the morning of 14 September.
+All of this was found in a review of a live system's logs.
 
-**Snoozing counted as sleeping through it.** That morning one handset dialled the wake-up code during three of its own ringing wake-ups and set a later time each time. The phone system only asked whether the wake-up call had been heard. So it rang that handset a second time twice, and sent three critical alerts (the kind that sound through Do Not Disturb) saying nobody had picked up. The person getting them had just picked up.
+**Snoozing counted as sleeping through it.** A handset that dialled the wake-up code during its own ringing wake-up and set a later time was treated as unanswered. The phone system only asked whether the wake-up call had been heard. So it rang that handset a second time, and sent critical alerts (the kind that sound through Do Not Disturb) saying nobody had picked up. The person getting them had just picked up.
 
 Now a wake-up set or cancelled on the ringing room's own phone counts as proof somebody is up. The phone is not rung again, no alert is sent, and the ring is recorded as `snoozed` with the new time. The new time then rings and escalates like any other wake-up.
 
@@ -1486,9 +1486,9 @@ A snooze takes about ten seconds to register, because the phone has to hear the 
 
 Changing a wake-up from the dashboard or the operator console does not count, because whoever does that may be setting it for somebody still asleep. Nor does a change made before the ring started. If the record cannot be read, the ring is judged exactly as before.
 
-**Nothing said who had set a wake-up.** The same morning another room's wake-up rang out and raised an alert. Nothing anywhere recorded whether a person had set it, from where, or when. Every set and cancel now writes a line to the delivery record saying where it came from: a phone, the dashboard or the console. A set also records the time it will ring.
+**Nothing said who had set a wake-up.** When a wake-up rang out and raised an alert, nothing anywhere recorded whether a person had set it, from where, or when. Every set and cancel now writes a line to the delivery record saying where it came from: a phone, the dashboard or the console. A set also records the time it will ring.
 
-**Nearly four seconds of silence before the greeting.** When a wake-up call was answered, the phone system fired the room's Home Assistant scene first. It then waited for Home Assistant to reply before saying a word. That was between 1.7 and 3.8 seconds of silence that morning, and longer whenever Home Assistant is slow. One pickup hung up two seconds into it. The scene is now fired in the background the moment the call is answered, and the greeting follows within about a second. The scene still fires if the call is hung up a moment after answering. Before, hanging up during the silence could cut the scene off in the middle of its request.
+**Nearly four seconds of silence before the greeting.** When a wake-up call was answered, the phone system fired the room's Home Assistant scene first. It then waited for Home Assistant to reply before saying a word. That was between 1.7 and 3.8 seconds of silence in the calls measured, and longer whenever Home Assistant is slow. One pickup hung up two seconds into it. The scene is now fired in the background the moment the call is answered, and the greeting follows within about a second. The scene still fires if the call is hung up a moment after answering. Before, hanging up during the silence could cut the scene off in the middle of its request.
 
 **Nobody could tell whether a missed-alarm card had posted.** The helper that posts the "picked up but nothing played" card runs detached from the call, with nowhere to report an error, and it threw away the result. Each call-quality record now says what became of its card: `posted`, `failed`, `disabled` or `skipped`. The copy in the shared folder carries it too. When cards are sent has not changed. The record that a wake-up was heard is now written before the card is attempted, so it never waits on Home Assistant.
 
@@ -1818,7 +1818,7 @@ The announce path recorded that Asterisk had *accepted* the request, and six
 different ways for it to be refused, and nothing at all about what happened
 after that. When a handset rings and nobody picks up, no dialplan runs, so
 there is no hangup handler, no call-quality record, and no ledger entry — the
-announcement simply is not there. That happened on 2026-09-01 at 19:05:15: the
+announcement simply is not there. That happened live: the
 cordless rang, was never answered, and the alert vanished without a trace.
 Absence in a delivery log reads as "we never tried", which was the one thing
 that was not true.
@@ -2787,7 +2787,7 @@ exactly the same silence.
 **Every phone in the house dropped at once, and every monitor read healthy.** On
 2026-09-01 at 01:00:07 all eight wired ports on the gateway went unreachable
 within fifty seconds, each reporting a round-trip of zero. They came back
-between 01:01:13 and 01:02:06, the first ones at nearly a second and a half of
+within the next two minutes, the first ones at nearly a second and a half of
 latency. For 119 seconds not one antique phone in the house could be reached: an
 incoming call, a wake-up, or a 911 dial would have failed.
 
@@ -2828,10 +2828,10 @@ only a test that reads both files can see them drift.
 The alarm clock. A wake-up call is the only feature here with a hard deadline,
 and the audit found the system was quietest about its worst failure.
 
-**A wake-up that was picked up in silence counted as delivered.** On 2026-09-02
-at 06:15:21 the cordless answered a wake-up and the far end dropped one second
+**A wake-up that was picked up in silence counted as delivered.** In a live
+call, the cordless answered a wake-up and the far end dropped one second
 later, during the pause before the greeting. Asterisk transmitted zero audio
-packets: somebody reached for a ringing phone at six in the morning and heard
+packets: somebody reached for a ringing phone and heard
 nothing at all. The scheduler filed it as ANSWERED and consumed the alarm, and
 every ledger, sensor and notification path read healthy.
 
@@ -3177,11 +3177,10 @@ Closes five audit findings. Log text only; no service behaviour changes.
 A wake-up call that nobody answers now rings again, and then makes a sound
 somewhere else.
 
-A six-day log audit found the alarm clock failed three times: on 2026-09-02 it
-answered and played **zero audio**, and on 09-03 06:18 and 09-04 06:12 it rang
+A six-day log audit found the alarm clock failed three times: once it
+answered and played **zero audio**, and twice it rang
 out unanswered. Every ledger, sensor and notification path read healthy through
-all three. On one of those mornings the user noticed and hand-set a replacement
-alarm thirteen seconds later; on the other, nothing followed at all.
+all three.
 
 The cause was a mistaken definition of delivery. `originate_wakeup` returns true
 the instant the PBX *accepts* the request — not when the phone rings, and
@@ -3368,7 +3367,7 @@ through still carries it.
 A wake-up that rings out no longer vanishes.
 
 The QoS ledger is written from the dialplan's hangup extension, so it can only
-ever describe a leg that **answered**. The 06:18 wake-up on 2026-09-03 rang
+ever describe a leg that **answered**. One live wake-up rang
 extension 19 and produced no record of any kind — `ring queued=True`,
 `Called 19`, `is ringing`, and then nothing at all for 98 minutes. Nothing
 distinguished *"the phone never rang"* from *"the user ignored it"*, on an alarm
@@ -3890,7 +3889,7 @@ from.
 
 ## 0.54.0
 
-The 06:00 wake-up on 2026-08-21 played its greeting and the time, then said
+A live wake-up played its greeting and the time, then said
 nothing about the weather — and the logs recorded nothing about why.
 
 **Why it went quiet.** `api.weather.gov` stalled, the fetch hit its 6-second
@@ -3956,7 +3955,7 @@ person fail to use the system.
 - The wake-up flow tells the caller "say a new time, **or say cancel**", and the
   parser accepts cancel/clear/remove/delete/never mind/stop/forget — but the
   recognizer was primed with time vocabulary only, so it had no prior for those
-  words. On 2026-08-21 at 05:58 someone tried to call off a 06:00 wake-up and
+  words. A caller tried to call off a wake-up and
   the transcripts came back **"Campbell."** then **"Campful."** Neither matched,
   both attempts were spent, and the wake-up they were cancelling stayed set.
   The prior now names the word the caller is invited to say. This is the same

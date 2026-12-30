@@ -236,7 +236,7 @@ def test_wakeup_ui_formatting() -> None:
 
 
 def test_a_pending_wakeup_can_be_cancelled_from_its_room_card() -> None:
-    # 2026-09-21, owner report: "no way to cancel a wakeup call on the GUI". The
+    # v0.105.1: a wake-up could not be cancelled where it was set. The
     # only Cancel lived in the list below the room grid; the card where the
     # wake-up was SET offered Set alone. The card now carries its own Cancel,
     # shown only when that room has one pending, and every cancel is a checked
@@ -1102,7 +1102,7 @@ def test_the_room_grid_is_not_rebuilt_while_a_field_is_focused() -> None:
     `refresh()` replaces every room card wholesale, and each card carries a
     wake-up `<input type="time">`. Type the hour, and four seconds later the node
     you were typing into no longer existed and the box had snapped back to the
-    server's value. Reported from live use: "the numbers keep overwriting."
+    server's value.
 
     Save-and-restore is not available as a fix: a partially-entered
     `<input type="time">` reports `value === ""` until every segment is filled,
@@ -1249,9 +1249,9 @@ def test_the_card_cancel_button_gets_a_line_of_its_own() -> None:
 
 
 def test_a_dashboard_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path) -> None:
-    """★ 2026-09-14, through the real handlers.
+    """★ v0.101.0, through the real handlers.
 
-    Two gaps from one morning. Ext 14's 05:50 wake-up escalated and no ledger
+    Two gaps. A wake-up escalated and no ledger
     could say who had set it; every dashboard set and cancel now writes a row,
     marked `web`. And ext 19 snoozed three ringing wake-ups from its own phone and
     was pushed anyway — the fix stands a ring down for the room's PHONE only, so a

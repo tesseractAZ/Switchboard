@@ -69,10 +69,10 @@ wake-up that rang out and one that woke you were recorded identically.
 v0.70.0 had the delivery leg record that it was answered, and joined on that.
 That turned out to be the wrong fact. The record was written the instant the
 handset was picked up, before a word had played — so a wake-up that was answered
-in **silence** counted as delivered. It happened: on 2026-09-02 at 06:15:21 a
-handset answered and the far end dropped a second later, before the greeting,
-with zero audio packets transmitted. Somebody reached for a ringing phone at six
-in the morning, heard nothing, and every ledger read healthy.
+in **silence** counted as delivered. It happened on a
+live system: a handset answered and the far end dropped a second later, before
+the greeting, with zero audio packets transmitted. Somebody reached for a ringing
+phone, heard nothing, and every ledger read healthy.
 
 The delivery leg records a `spoken` milestone written immediately **after the
 greeting has played** — Asterisk abandons the script the moment the channel
@@ -166,8 +166,8 @@ greeting writes `spoken`, so the ring counts as delivered: no second ring and no
 alert. The question writes `audio-delivered` as it starts, before anything can be
 set. The ledger records `dialled-in` (with `stopped`, the rings it hung up).
 Through v0.130.2 such a call found nothing set, because a ringing wake-up's entry
-is already used up, and asked for a time. On 2026-12-12 a handset dialled `32`
-69 seconds into its 07:15 ring, said nothing and hung up, and the room was rung
+is already used up, and asked for a time. On a live system a handset dialled `32`
+69 seconds into its ring, said nothing and hung up, and the room was rung
 again a minute later.
 
 A caller who hangs up before the greeting has heard nothing: the ring is judged
@@ -239,8 +239,7 @@ A room holds **one** pending wake-up, so setting a second one replaces the
 first. Since v0.104.0 the `set` row for a replacement also names the time it
 displaced, as `replaced_hhmm` and `replaced_target_epoch` — one row, not two,
 and a first-ever set is unchanged. Before that a replacement left no trace at
-all: on 2026-09-15 a 06:20 wake-up set at 13:10:35Z was replaced at 13:15:09Z by
-a 04:00 one, and the ledger showed the 06:20 being set, then no ring and no
+all: the ledger showed the first wake-up being set, then no ring and no
 cancel — which is also exactly what a wake-up the system had lost would look
 like. One more is worth knowing:
 `unjudgeable` means the scheduler found the ledger unwritable when it came to

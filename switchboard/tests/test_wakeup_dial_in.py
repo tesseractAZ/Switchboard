@@ -2,10 +2,10 @@
 
     python3 -m pytest switchboard/tests/test_wakeup_dial_in.py
 
-★ 2026-12-12. Ext 79's 07:15 wake-up was ringing when that handset dialled the
+★ v0.130.3. A wake-up was ringing when that handset dialled the
 wake-up code. The call asked for a time, the room was rung again a minute later,
 and nothing recorded how the first ring ended. test_wakeup_snooze.py replays the
-morning through the real scheduler; this file pins each part on its own:
+sequence through the real scheduler; this file pins each part on its own:
 
   * which channels the dial-32 AGI hangs up, and which it never touches;
   * the ledger reader that says a ring is still open;
@@ -66,7 +66,7 @@ class _Parts:
     """The real store, ledger and dial-32 AGI on one clock."""
 
     def __init__(self, tmp_path):
-        self.clock = [L(2026, 12, 12, 7, 15, 19)]
+        self.clock = [L(2026, 3, 12, 7, 15, 19)]
         self.store = SourceFileLoader("store_dial_in", str(SHARE / "wakeup" / "store.py")).load_module()
         self.store.PATH = str(tmp_path / "wakeups.json")
         self.store.datetime = _clocked(self.clock)
@@ -305,7 +305,7 @@ def test_the_offer_records_the_delivery_witness_before_it_asks(parts):
     writes `audio-delivered`, the witness that does not depend on the delivery
     AGI's own `spoken`. The offer runs only after [wakeup-deliver] walked past
     the greeting on a live channel, so the witness is written there, first."""
-    parts.at(L(2026, 12, 12, 7, 16, 50))
+    parts.at(L(2026, 3, 12, 7, 16, 50))
     v, sent, _ = _run(parts, "07:30", mode="offer", pbx=_staged("complete"))
     outs = [(r["outcome"], r.get("stage"), r.get("witness")) for r in parts.rows()]
     assert outs[0] == ("audio-delivered", "complete", "offer"), outs
@@ -337,7 +337,7 @@ def test_a_failed_witness_never_reaches_the_agi_channel(parts, tmp_path, capsys)
 
 
 def test_a_time_at_the_offer_is_set_from_the_phone(parts):
-    parts.at(L(2026, 12, 12, 7, 16, 50))
+    parts.at(L(2026, 3, 12, 7, 16, 50))
     v, _, _ = _run(parts, "07:30", mode="offer")
     assert (v["WAKEUP_RESULT"], v["WAKEUP_DAY"]) == ("set", "today")
     assert parts.store.get("79")["hhmm"] == "07:30"
@@ -353,10 +353,10 @@ def test_an_ordinary_call_with_no_ring_open_is_unchanged(parts):
 # 4. "Tomorrow".
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("target, at, want", [
-    ((2026, 12, 13, 7, 10), (2026, 12, 12, 7, 16), True),    # the live case
-    ((2026, 12, 12, 7, 30), (2026, 12, 12, 7, 16), False),   # later today
-    ((2026, 12, 13, 0, 5), (2026, 12, 12, 23, 50), True),    # just past midnight
-    ((2026, 12, 12, 23, 59), (2026, 12, 12, 0, 0), False),
+    ((2026, 3, 13, 7, 10), (2026, 3, 12, 7, 16), True),    # already past today
+    ((2026, 3, 12, 7, 30), (2026, 3, 12, 7, 16), False),   # later today
+    ((2026, 3, 13, 0, 5), (2026, 3, 12, 23, 50), True),    # just past midnight
+    ((2026, 3, 12, 23, 59), (2026, 3, 12, 0, 0), False),
 ])
 def test_is_another_day_compares_local_dates(parts, target, at, want):
     assert parts.store.is_another_day(L(*target), L(*at)) is want
@@ -365,23 +365,23 @@ def test_is_another_day_compares_local_dates(parts, target, at, want):
 @pytest.mark.parametrize("junk", [None, 0, -5, "1797127013", True, float("nan"),
                                   float("inf"), 1e20])
 def test_is_another_day_never_places_junk_on_a_date(parts, junk):
-    assert parts.store.is_another_day(junk, L(2026, 12, 12, 7, 16)) is False
+    assert parts.store.is_another_day(junk, L(2026, 3, 12, 7, 16)) is False
 
 
 def test_a_time_already_past_is_read_back_as_tomorrow(parts):
-    parts.at(L(2026, 12, 12, 7, 16, 28))
+    parts.at(L(2026, 3, 12, 7, 16, 28))
     v, _, _ = _run(parts, "07:10")
     assert (v["WAKEUP_RESULT"], v["WAKEUP_DAY"]) == ("set", "tomorrow")
-    assert int(v["WAKEUP_EPOCH"]) == int(L(2026, 12, 13, 7, 10))
+    assert int(v["WAKEUP_EPOCH"]) == int(L(2026, 3, 13, 7, 10))
 
 
 def test_the_opening_read_back_says_tomorrow_too(parts):
-    parts.at(L(2026, 12, 11, 19, 46)).store.set_wakeup("79", "07:15")
+    parts.at(L(2026, 3, 11, 19, 46)).store.set_wakeup("79", "07:15")
     epoch = parts.store.get("79")["target_epoch"]
-    _, sent, _ = _run(parts.at(L(2026, 12, 11, 22, 0)), "")
+    _, sent, _ = _run(parts.at(L(2026, 3, 11, 22, 0)), "")
     i = sent.index(f"EXEC SayUnixTime {epoch},,IMp")
     assert sent[i + 1] == 'STREAM FILE digits/tomorrow ""'
-    _, sent, _ = _run(parts.at(L(2026, 12, 12, 2, 0)), "")
+    _, sent, _ = _run(parts.at(L(2026, 3, 12, 2, 0)), "")
     i = sent.index(f"EXEC SayUnixTime {epoch},,IMp")
     assert not sent[i + 1].startswith("STREAM FILE digits/tomorrow")
 

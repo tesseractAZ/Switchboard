@@ -855,8 +855,8 @@ def test_the_two_attempts_are_a_poll_apart(tmp_path):
 
 def test_nothing_is_replayed_before_the_minimum_age(tmp_path):
     """★ THE RACE THIS CLOSES. The resolving row lands essentially AT hangup — the
-    journal has the `h` extension at 04:45:21.897 and the detached sink spawned at
-    .898 — but record() stamps whole seconds, and the sink is a separate process on
+    journal has the `h` extension and the detached sink spawned one millisecond
+    apart — but record() stamps whole seconds, and the sink is a separate process on
     a Pi. One poll before the first attempt is four orders of magnitude of headroom
     over that, and it is the smallest spacing at which this loop can produce two
     independent observations at all."""

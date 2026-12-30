@@ -5,7 +5,7 @@ ever describe legs that ANSWERED. Everything upstream is invisible to it: an
 Originate refused for want of a contact, a handset that rang and was never
 picked up, an AMI error.
 
-That gap is not theoretical. The 06:18 wake-up on 2026-09-03 rang ext 19 and
+That gap is not theoretical. One live wake-up rang ext 19 and
 produced no record of any kind -- `ring queued=True`, `Called 19`, `is ringing`,
 and then nothing at all for 98 minutes. No `h` extension ran, so no rtpqos, so no
 callqos row, so no sensor. Nothing distinguished "the phone never rang" from
@@ -164,8 +164,8 @@ ANNOUNCE_RETRY_SKIPPED = "announce-retry-skipped"
 
 # ★ WHO CHANGED A WAKE-UP, AND FROM WHERE (2026-09-14).
 #
-# A wake-up's history in this file used to begin at the ring. That morning ext
-# 14's 05:50 wake-up rang twice unanswered and escalated with a critical push,
+# A wake-up's history in this file used to begin at the ring. One live
+# wake-up rang twice unanswered and escalated with a critical push,
 # and no ledger anywhere could say whether a person had set it, from which
 # screen, or when. Every setter now writes one of these once its store write has
 # succeeded — see record_wakeup_change().
@@ -180,15 +180,15 @@ SOURCE_PHONE = "phone"
 SOURCE_WEB = "web"
 SOURCE_CONSOLE = "console"
 # ...and the verdict for a ring the room answered by changing its wake-up instead
-# of picking up. Live the same morning: ext 19 dialled 42 during three rings and
+# of picking up. Seen live: ext 19 dialled 42 during three rings and
 # set a later time each time, and the reconciler rang it again twice and sent
 # three Do-Not-Disturb-bypassing pushes saying nobody had picked up — to the
 # person who had just spoken a new time into that handset.
 WAKEUP_SNOOZED = "snoozed"
 # ...and a wake-up that never rang because its time passed beyond the grace
 # window: the phone stayed busy or offline, or Switchboard itself was not running
-# (a power cut took the host down from 01:46 to 08:15 on 2026-10-04 and an 08:00
-# wake-up left no record anywhere but one log line). `reason` says which.
+# (after an overnight power cut, a wake-up due while the host was down left no
+# record anywhere but one log line). `reason` says which.
 WAKEUP_MISSED = "missed"
 MISSED_NOT_RUNNING = "not-running"
 MISSED_GRACE_EXPIRED = "grace-expired"
@@ -285,8 +285,8 @@ ANNOUNCE_RETRY_MAX_ATTEMPTS = int(os.environ.get("ANNOUNCE_RETRY_MAX_ATTEMPTS", 
 #
 # ★ ONE POLL (WAKEUP_POLL_SECONDS is 20). Two things make this the floor rather
 # than a preference. The resolving row lands essentially AT hangup — the journal
-# has the `h` extension at 04:45:21.897 and the detached callqos spawned at
-# .898, and record() stamps whole seconds — so 20 s is four orders of magnitude
+# has the `h` extension and the detached callqos spawned one millisecond
+# apart, and record() stamps whole seconds — so 20 s is four orders of magnitude
 # of headroom over the race between "it played" and "we decided it had not". And
 # as the inter-attempt spacing it guarantees attempt 1 is visible before attempt
 # 2 is considered: 20 s in, attempt 1 is either still ringing (not idle, see
@@ -494,7 +494,7 @@ def outcomes_since(ext: str, kind: str, outcome: str, since_ts: float) -> bool:
     with no matching call record IS the no-answer signal, and both now live in
     /share where they can be read together." Nothing ever read them together.
     `grep -rn delivery-outcomes` found only writers, so the join was defined in
-    prose and computed by nobody -- which is why the 2026-09-04 06:12 ring-out
+    prose and computed by nobody -- which is why a live ring-out
     sat in this file, correctly recorded, and raised nothing.
 
     Scans from the END backwards and stops at the first record older than
@@ -541,8 +541,8 @@ def record_wakeup_change(ext: str, source: str, entry: dict | None = None,
 
     ★ A SET THAT REPLACED ONE IS STILL ONE ROW (2026-09-15). store.set_wakeup
     keeps one entry per extension, so setting a second wake-up for a room
-    silently overwrites the first. Live that day: a 06:20 set at 13:10:35Z was
-    replaced by a 04:00 one at 13:15:09Z, and the ledger held `set 06:20`, then
+    silently overwrites the first. Seen live: a wake-up was replaced minutes
+    before it was due, and the ledger held its `set` row, then
     no ring and no cancel — indistinguishable from a wake-up the system LOST.
     When the store reports an entry it displaced, the row it already writes names
     the time that went away as well as the one that replaced it.
@@ -615,7 +615,7 @@ def pending_wakeup_ring(ext: str):
     """The ring row of a wake-up still ringing `ext`, or waiting on its verdict,
     or None.
 
-    ★ 2026-12-12, 07:16:28. Ext 79's 07:15 wake-up had been ringing for 69 s
+    ★ v0.130.3. Seen live: a wake-up had been ringing for 69 s
     when that handset dialled the wake-up code. The scheduler consumes the stored
     entry the moment it queues the ring, so the call found nothing set and asked
     "What time would you like your wake-up call?"; the caller said nothing and
@@ -659,7 +659,7 @@ def clip_key(sound) -> str:
 
     ★ v0.98.2 — WHY THIS IS NOT JUST `sound`. The name is written here by app.py
     as `ann-19-1b411fcd...` and travels to the other half of the join through an
-    Asterisk channel variable and a `FILTER()` charset. On 2026-09-11 at 02:00:36
+    Asterisk channel variable and a `FILTER()` charset. Seen live,
     it arrived as `ann191b411fcd...` — BOTH HYPHENS GONE — because FILTER reads a
     hyphen as a range separator and the charset spelled it in a position where it
     was consumed rather than admitted. The reconciler compares for equality, so
@@ -780,7 +780,7 @@ def unresolved_announcements(now: float | None = None, horizon: float | None = N
     for it to be REFUSED. It has never had a way to record success or silence.
     So when an announcement rings a handset that is never answered, the dialplan
     never runs, there is no `h` extension, no QoS record, and no ledger entry of
-    any kind. Live on 2026-09-01 at 19:05:15: `Called 19` -> `is ringing` -> AMI
+    any kind. Seen live: `Called 19` -> `is ringing` -> AMI
     hung it up four seconds later, and the announcement is absent from BOTH
     ledgers. Absence in a delivery ledger reads as "we never tried".
 

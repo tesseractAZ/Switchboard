@@ -379,8 +379,10 @@ def listen(tag: str, attempt: int, bias: str = "") -> tuple:
         except OSError:
             pass
     if not text and "stt" not in meta:
-        # Nothing went wrong and nothing was said. That IS a distinct outcome and
-        # the only one of the five that means the recogniser is healthy.
+        # No words, and nothing raised here. Usually nothing was said. A speech
+        # server that took the recording and then failed also ends up here:
+        # switchboard-stt reports that as an empty transcript with exit code 0,
+        # and `stt_err` holds its message when there is one.
         meta["stt"] = "silence"
     return text, meta
 

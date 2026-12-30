@@ -423,12 +423,12 @@ def test_a_calendar_that_could_not_be_read_is_not_an_empty_one() -> None:
 def test_weather_line_is_truth_valued_not_prose() -> None:
     """The wake-up must decide from a VALUE, not by sniffing a sentence.
 
-    On 2026-08-21 the 06:00 wake-up played its greeting and time and then said
+    A live wake-up played its greeting and time and then said
     nothing about the weather. The NWS fetch had timed out, weather_report()
     returned the human fallback "Weather is unavailable right now.", and the AGI
     detected that by testing `"unavailable" not in w.lower()` — so a control
     decision hung on the exact wording of a spoken sentence. Reword the fallback
-    and the caller gets read the failure message at 6 a.m."""
+    and the caller gets read the failure message."""
     import weather as _w
     real_fetch, real_loc = _w.fetch_forecast, ha_client.ha_location
     try:

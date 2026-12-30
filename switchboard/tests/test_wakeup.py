@@ -193,7 +193,7 @@ def test_every_wakeup_attempt_leaves_a_record(tmp_path) -> None:
     """A wake-up that rings out must not vanish.
 
     The QoS ledger is written from the dialplan's hangup extension, so it can
-    only ever describe a leg that ANSWERED. The 06:18 wake-up on 2026-09-03 rang
+    only ever describe a leg that ANSWERED. One live wake-up rang
     ext 19 and produced no record of any kind -- "ring queued=True", "Called 19",
     "is ringing", then silence for 98 minutes. Nothing distinguished "the phone
     never rang" from "the user ignored it", on an alarm clock.
@@ -355,8 +355,8 @@ def test_tick_records_the_attempt_it_actually_made(tmp_path) -> None:
 # THE FAILURE THIS PINS. `ami.originate_wakeup` returns True the moment AMI
 # accepts the request. The scheduler treated that as delivery — it wrote
 # `ring-queued` and consumed the wake-up — so a ring-out and a wake-up that
-# actually woke somebody produced byte-identical records. Measured on the live
-# system: 2026-09-03 06:18 and 2026-09-04 06:12 both rang ext 19 unanswered and
+# actually woke somebody produced byte-identical records. Measured on a live
+# system: two wake-ups rang ext 19 unanswered and
 # every ledger read healthy.
 #
 # [wakeup-deliver] runs ONLY on answer and now records `answered`, so the two
@@ -457,8 +457,8 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
     v0.77.0 — this used to record only `answered` and assert no escalation. That
     made it the control for the WRONG claim: `answered` is written the instant
     the leg is picked up, before a word is played, so the test was asserting
-    that a pickup is a delivery. It is not, and the difference was live on
-    2026-09-02 at 06:15:21. The control now records the milestone that means the
+    that a pickup is a delivery. It is not, and the difference was seen
+    live. The control now records the milestone that means the
     time was actually spoken; `test_a_wakeup_answered_in_silence_escalates`
     covers the case this one used to swallow.
     """
@@ -501,7 +501,7 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
 def test_a_wakeup_answered_in_silence_escalates(tmp_path):
     """The single worst outcome this feature has, and it read as a success.
 
-    2026-09-02 06:15:21 MST. asterisk.log: `PJSIP/19-00000002 answered` ->
+    Seen live. asterisk.log: `PJSIP/19-00000002 answered` ->
     `Set(SW_STAGE=scene)` -> `Wait("1")` -> `Spawn extension (wakeup-deliver, s,
     7) exited non-zero`. The far end dropped one second after answering, during
     the Wait that precedes the greeting. Telemetry on that leg: `billsec=0
@@ -864,8 +864,8 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
 
 
 def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
-    """2026-10-04: a power cut took the host down from 01:46 to 08:15. At 08:15 the
-    scheduler found the 08:00 wake-up already missed, logged one line, and made ONE
+    """After an overnight power cut the
+    scheduler found a wake-up already missed, logged one line, and made ONE
     notify attempt while Home Assistant Core was still booting — so the miss left
     no ledger row and no notification. Now: a `missed` row with the cause, and a
     notification retried every tick until Home Assistant accepts it."""
@@ -1237,7 +1237,7 @@ def test_a_take_back_before_any_time_is_a_lead_in():
 def test_a_comma_inside_one_time_does_not_split_it():
     """whisper puts commas and stops inside one time. Each of these reads as it
     did on 0.130.1."""
-    eq("Six, ten, eight a.m.", "06:10")         # live 2026-12-09: 6:10 was meant
+    eq("Six, ten, eight a.m.", "06:10")         # live: 6:10 was meant
     eq("Six thirty-five, eight, seven.", "06:35")
     eq("Six, thirty a.m.", "06:30")
     eq("Six. Thirty a.m.", "06:30")

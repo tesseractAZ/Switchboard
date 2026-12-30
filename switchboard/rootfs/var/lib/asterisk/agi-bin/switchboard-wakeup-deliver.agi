@@ -37,7 +37,7 @@ def _in_background(fn) -> None:
 
     ★ 2026-09-14 — THE SCENE WAS DEAD AIR. The scene pass called Home Assistant
     and waited for it before the dialplan could play a word: 1.7 to 3.8 s of
-    silence after every pickup that morning, and one pickup hung up 2.0 s into it
+    silence after every pickup measured, and one pickup hung up 2.0 s into it
     with the AGI still inside the HTTP call — so the scene the ordering existed to
     protect may not have fired either.
 
@@ -159,9 +159,8 @@ def main() -> None:
     # the leg is answered. So reaching this line IS the answer, and it is the one
     # fact the scheduler could never observe: an Async Originate reports "queued"
     # the instant AMI accepts it, which is why a wake-up that rang out and one
-    # that woke somebody were recorded identically as `ring-queued`. Both the
-    # 2026-09-03 06:18 and 2026-09-04 06:12 wake-ups rang unanswered and left no
-    # record saying so.
+    # that woke somebody were recorded identically as `ring-queued`. Two
+    # live wake-ups rang unanswered and left no record saying so.
     #
     # Written on the "scene" pass only — the dialplan invokes this AGI twice per
     # delivery (scene on answer, speak after the time) and one answer must not
@@ -215,7 +214,7 @@ def main() -> None:
     # `answered` above is written on the SCENE pass, which the dialplan reaches
     # immediately after Answer() and before a single word is played. That made it
     # proof of a pickup and nothing more, and the scheduler was treating it as
-    # proof of delivery. Live, on 2026-09-02 at 06:15:21, the difference was the
+    # proof of delivery. Live, the difference was the
     # whole story: the cordless answered, the far end dropped one second later
     # during the Wait before the greeting, Asterisk transmitted ZERO audio
     # packets — and the wake-up was filed as answered and consumed. Nobody was
@@ -239,7 +238,7 @@ def main() -> None:
         return
 
     if wk.get("weather", True) and ha_reports:
-        # Every branch here LOGS. The 2026-08-21 06:00 wake-up delivered its
+        # Every branch here LOGS. One live wake-up delivered its
         # greeting and time and then said nothing about the weather, and the
         # logs recorded absolutely nothing about why — the fetch had timed out,
         # the report became the "unavailable" sentence, and the old string

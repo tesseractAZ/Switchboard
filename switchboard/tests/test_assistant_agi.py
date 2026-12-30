@@ -510,7 +510,7 @@ def test_the_word_sets_do_not_overlap() -> None:
 
 
 def test_a_bare_decline_ends_the_call() -> None:
-    """Measured on a live call, 2026-09-06 10:32:58.
+    """Measured on a live call.
 
     The assistant asks "Anything else?"; the caller answered "no"; the ledger
     recorded `reply: "Sorry, I couldn't understand that"` and the call carried

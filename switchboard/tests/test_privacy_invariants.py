@@ -138,6 +138,67 @@ def test_no_personal_email_is_committed():
     assert not hits, "email addresses in a public repo:\n  " + "\n  ".join(hits)
 
 
+# A wake-up, a dialled call or a power cut happened to PEOPLE. With a calendar date
+# and a clock time beside it, a comment about one publishes when somebody in the
+# house sleeps, wakes or is away. The lesson never needs either: "seen live" says it.
+# Equipment is different (a gateway's scheduled reboot, a restart), so only passages
+# about a household event are held to this.
+EVENT_DATE = re.compile(
+    r"\b20\d\d-(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])\b"
+    r"|(?<![\d-])(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])\b(?!-)"
+    r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}\b"
+    r"|\b\d{1,2} (?:January|February|March|April|May|June|July|August|September"
+    r"|October|November|December)\b"
+    r"|\b(?:that|same|one) (?:morning|night|evening)\b")
+EVENT_TIME = re.compile(r"(?<![\d:.])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d|:)")
+HOUSEHOLD_EVENT = re.compile(
+    r"(?i)wake-?up|\bwoke\b|\bsleeper\b|\bsnooz|\balarm clock\b|\bpower cut\b|\bdialled\b")
+# How far apart, in lines, a date, a time and the event may sit and still be one passage.
+EVENT_REACH = 3
+
+
+def _dated_household_events(text):
+    """(line number, line) for each clock time that sits with a date and a household event."""
+    lines = text.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        # An Asterisk log stamp, `[2026-10-01 01:00:17.289 -0700]`, is a format sample.
+        if not EVENT_TIME.search(line) or re.search(r"\[20\d\d-\d\d-\d\d \d\d:", line):
+            continue
+        near = "\n".join(lines[max(0, i - EVENT_REACH):i + EVENT_REACH + 1])
+        if EVENT_DATE.search(near) and HOUSEHOLD_EVENT.search(near):
+            out.append((i + 1, line.strip()))
+    return out
+
+
+def test_no_household_event_is_dated_to_the_minute():
+    """Release notes, comments and tests describe live failures; none may say when
+    somebody in the house was woken, asleep or on the phone."""
+    # This file holds the invented samples below, which the scan is meant to catch.
+    hits = [f"{p.relative_to(ROOT)}:{n}: {line[:100]}"
+            for p, t in _text_files() if p.name != Path(__file__).name
+            for n, line in _dated_household_events(t)]
+    assert not hits, "a household event with its date and time:\n  " + "\n  ".join(hits)
+
+
+@pytest.mark.parametrize("text,caught", [
+    ("On 2026-01-05 at 03:15:21 a wake-up was answered.", True),
+    ("Jan 5, 03:15:21. The cordless answered a wake-up call.", True),
+    ("the 03:10 wake-up on 5 January rang out", True),
+    ("Ext 14 snoozed.\n\nThat was 2026-01-05,\n03:15 local.", True),
+    ("a wake-up rang twice that morning (11:42:13Z)", True),
+    ("A power cut took the host down from 01:20 to 06:30 on 2026-01-05.", True),
+    ("Seen live: a wake-up was answered and dropped a second later.", False),
+    ("A wake-up set for 07:15 rings at 07:15.", False),
+    ("★ 2026-01-05. A wake-up that is snoozed is not failed.", False),
+    ("On 2026-01-05 at 01:00:07 all eight wired ports went unreachable.", False),
+    ("wake-up: [2026-01-05 01:00:17.289 -0700] VERBOSE[322]", False),
+])
+def test_the_dated_event_scan_sees_what_it_should(text, caught):
+    """A scan that matches nothing passes for ever, so its reach is pinned too."""
+    assert bool(_dated_household_events(text)) is caught
+
+
 # --------------------------------------------------------------------------- #
 # 2. Speech stays out of anything readable from outside the container.
 # --------------------------------------------------------------------------- #

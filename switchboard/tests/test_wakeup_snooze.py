@@ -2,9 +2,8 @@
 
     python3 -m pytest switchboard/tests/test_wakeup_snooze.py
 
-★ 2026-09-14, 05:40 to 06:25 MST. Ext 19 dialled 42 during three of its own
-ringing wake-ups and each time spoke a later time into the handset (12:42:13Z,
-13:10:20Z, 13:20:35Z). The reconciler joined only on the delivery milestones, so
+★ v0.101.0. A handset dialled 42 during three of its own ringing wake-ups and
+each time spoke a later time into it. The reconciler joined only on the delivery milestones, so
 it rang the phone a second time after two of those snoozes and sent three
 critical, Do-Not-Disturb-bypassing pushes saying nobody had picked up — to the
 person who had just picked the phone up to say when to call back.
@@ -17,7 +16,7 @@ it for a sleeper — and neither does a change dialled before the ring began.
 
 These tests drive the real dial-42 AGI (the only thing that writes `phone`) into
 the real scheduler tick, against a real store and a real ledger, on a clock that
-replays the morning. The dashboard and console setters are driven through their
+replays the sequence. The dashboard and console setters are driven through their
 own callers in test_app.py and test_console.py.
 
 ★ v0.130.3 — A CALL FROM THE RINGING ROOM NOW TAKES THE WAKE-UP ITSELF. The AGI
@@ -43,19 +42,18 @@ AGI = ROOT / "rootfs" / "var" / "lib" / "asterisk" / "agi-bin" / "switchboard-wa
 
 
 def Z(hms: str, day: int = 14) -> float:
-    """An epoch for HH:MM:SS UTC on 2026-09-<day>."""
+    """An epoch for HH:MM:SS UTC on 2026-03-<day>."""
     h, m, s = (int(x) for x in hms.split(":"))
-    return datetime.datetime(2026, 9, day, h, m, s,
+    return datetime.datetime(2026, 3, day, h, m, s,
                              tzinfo=datetime.timezone.utc).timestamp()
 
 
 @pytest.fixture
 def mst():
-    """The live system's zone: MST, UTC-7, no daylight saving.
+    """One fixed zone: MST, UTC-7, no daylight saving.
 
     store.next_epoch() turns "06:20" into the NEXT local 06:20, so the replay's
-    spoken times only land on the incident's epochs in the zone they were spoken
-    in. A POSIX TZ string rather than a zone name, so no tz database is needed.
+    spoken times only land on the epochs below in one zone. A POSIX TZ string rather than a zone name, so no tz database is needed.
     """
     saved = os.environ.get("TZ")
     os.environ["TZ"] = "MST7"
@@ -144,7 +142,7 @@ class _World:
                 else:
                     sys.modules[k] = v
 
-        # The live options on 2026-09-14: wakeup_ring_seconds 90,
+        # Not the defaults: wakeup_ring_seconds 90,
         # wakeup_retry_seconds 120.
         self.sched.RING, self.sched.RETRY_AFTER = 90, 120
         self.sched.time = types.SimpleNamespace(time=lambda: self.clock[0])
@@ -229,9 +227,9 @@ class _World:
 
 
 # --------------------------------------------------------------------------- #
-# 1. The morning itself.
+# 1. The whole sequence.
 # --------------------------------------------------------------------------- #
-def test_the_morning_of_2026_09_14_replayed(tmp_path, mst):
+def test_a_morning_of_three_snoozes_replayed(tmp_path, mst):
     """★ The whole 12:40-13:29Z sequence, through the real tick.
 
     Before the fix this exact replay rings ext 19 at 13:12:03 and 13:22:03 and
@@ -240,11 +238,11 @@ def test_the_morning_of_2026_09_14_replayed(tmp_path, mst):
 
     Each call here is `dial_42`, an AGI that cannot read the ring ledger: the
     path that still reaches this rule. The same morning with the ledger
-    readable is test_the_morning_of_2026_09_14_with_the_dial_in below.
+    readable is test_a_morning_of_three_snoozes_with_the_dial_in below.
     """
     w = _World(tmp_path)
-    # The night before: ext 19 set its 05:40 by phone (21:34 MST), and ext 14's
-    # 05:50 was already in the store with no ledger row, as it was that morning.
+    # The night before: ext 19 set its 05:40 by phone, and ext 14's 05:50 was
+    # already in the store with no ledger row.
     w.at(Z("16:53:40", day=13)).store.set_wakeup("14", "05:50")
     w.at(Z("04:34:25")).dial_42("19", "05:40")
 
@@ -418,7 +416,7 @@ def test_a_failed_ledger_write_never_reaches_the_agi_channel(tmp_path, mst, caps
 
 
 # --------------------------------------------------------------------------- #
-# 4. The edges of the window (review of this fix, 2026-09-14).
+# 4. The edges of the window (review of this fix).
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("set_at", ["13:09:30", "13:09:59"])
 def test_a_phone_set_before_the_ring_is_not_a_snooze(tmp_path, mst, set_at):
@@ -554,9 +552,9 @@ def test_a_state_that_is_not_a_call_never_holds(tmp_path, mst, state):
 # 3. Dialling in while the wake-up rings (v0.130.3).
 # --------------------------------------------------------------------------- #
 def D(hms: str) -> float:
-    """An epoch for HH:MM:SS UTC on 2026-12-12."""
+    """An epoch for HH:MM:SS UTC on 2026-03-12."""
     h, m, s = (int(x) for x in hms.split(":"))
-    return datetime.datetime(2026, 12, 12, h, m, s,
+    return datetime.datetime(2026, 3, 12, h, m, s,
                              tzinfo=datetime.timezone.utc).timestamp()
 
 
@@ -564,11 +562,11 @@ def _delivered(w):
     return [m for m in w.logs if m.endswith(") DELIVERED")]
 
 
-def test_the_morning_of_2026_12_12_replayed(tmp_path, mst):
-    """★ Ext 79's 07:15 wake-up (set from the dashboard the evening before) rang
-    at 14:15:19Z. At 14:16:28Z, 69 s into the ring, that handset dialled 32 and
-    said nothing. Through v0.130.2 the call asked for a time, heard silence, and
-    the room was rung again at 14:17:19Z. Now that call IS the wake-up: one ring,
+def test_a_handset_that_dials_in_during_its_own_ring_replayed(tmp_path, mst):
+    """★ A wake-up set from the dashboard the evening before rings ext 79, and
+    69 s into the ring that handset dials 32 and
+    says nothing. Through v0.130.2 the call asked for a time, heard silence, and
+    the room was rung again a minute later. Now that call IS the wake-up: one ring,
     no push, and the ledger says why the ring ended early."""
     w = _World(tmp_path)
     w.states["79"] = "Not in use"
@@ -703,7 +701,7 @@ def test_a_next_day_set_while_on_the_call_is_noted_once(tmp_path, mst):
     assert len([m for m in w.logs if "for TOMORROW" in m]) == 1
 
 
-def test_the_morning_of_2026_09_14_with_the_dial_in(tmp_path, mst):
+def test_a_morning_of_three_snoozes_with_the_dial_in(tmp_path, mst):
     """The same morning as section 1, with each call able to read the ledger.
     The phone rings at exactly the same moments and ext 14 is still the only
     push, but every call from a ringing room is now a DELIVERED wake-up whose

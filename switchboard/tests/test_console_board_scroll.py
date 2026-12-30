@@ -11,8 +11,8 @@ status message sits, with the key bar just above it, so the first thing an
 operator lost was the message, and a little more overflow cost the list of what
 they could press — on a 24-row window, ten rooms plus one wake-up is already over.
 
-v0.94.4 gave the LIGHTS list a scrolling viewport after exactly this was
-reported from live use ("no way to scroll and truncates at bottom"). The board
+v0.94.4 gave the LIGHTS list a scrolling viewport after exactly this
+showed up in live use. The board
 itself, which is the screen you are on when you arrive, never got one.
 """
 import os

@@ -2,7 +2,7 @@
 
     python3 -m pytest switchboard/tests/test_ha_no_reply.py
 
-The 04:00 wake-up scene on 2026-12-15 ran (every light came on within 5.7 s),
+One live wake-up scene ran (every light came on within 5.7 s),
 and the log said "scene ... NOT fired ... could not be reached": the 5 s limit
 counted a slow answer as an unreachable Home Assistant. These tests pin:
   * a service call waits SERVICE_TIMEOUT, a read TIMEOUT;

@@ -376,8 +376,8 @@ def load_callqos_legs(path: str | None = None, max_bytes: int = 65536) -> list[d
 
 # ★★ WHEN A LOW HANDSET SCORE COUNTS (2026-09-14).
 #
-# The WP826 scored moscq 2.2 on three legs in eleven hours — an assistant leg at
-# 02:51:58Z and two dial-42 wake-up legs at 12:42:31Z and 13:10:37Z — and each
+# The WP826 scored moscq 2.2 on three legs in eleven hours — an assistant leg
+# and two dial-42 wake-up legs — and each
 # raised a 'degraded' episode on the alarm handset. For those same legs the PBX
 # ledger recorded loss_tx_pct 0.0 from the handset's OWN RTCP receiver reports,
 # and mes_tx 87.9-88.0 and jitter_tx 2.4-6.5 ms. (Corrected in v0.116.0: mes_tx
@@ -385,7 +385,7 @@ def load_callqos_legs(path: str | None = None, max_bytes: int = 65536) -> list[d
 # handset heard; see LEG_FIELDS. Replayed on mes_rx, the score for what it
 # heard, all 42 low scores captured from 2026-09-15 to 10-28 get the verdict
 # they got on mes_tx; the two scores differ by at most 5.6 points there.) Same-shaped wake-up
-# legs that morning scored 4.4. WHY the handset says 2.2 is NOT known: an earlier
+# legs the same day scored 4.4. WHY the handset says 2.2 is NOT known: an earlier
 # theory (a playback leg) does not cover these, and a tempting `rxmes/40` rule
 # was refuted in August. Nothing here claims a mechanism. What it does is refuse
 # to raise an alert that NO measurement of the same leg supports, and capture
@@ -462,8 +462,7 @@ def leg_carries_no_measurement(leg: dict | None) -> bool:
     read 'unmeasured' and a genuinely degraded score was quietly dropped —
     suppressed by a call that never happened.
 
-    Live shape: ext 19 dialled an invalid room three times on 2026-09-15
-    (12:50:54Z, 13:11:49Z, 13:11:52Z). Each was written `quality: "unreachable"`,
+    Live shape: ext 19 dialled an invalid room three times. Each was written `quality: "unreachable"`,
     `hcause: 34`, `billsec: 0`, and every score null — Congestion() rejected the
     dial, no channel was ever created, no RTP flowed. There is nothing in such a
     record for `ledger_tx_judgement` to read and there never will be.

@@ -939,8 +939,8 @@ def render_wakeup_context() -> list[str]:
         # ★ 2026-09-14 — ...BUT IT MUST NOT HOLD THE GREETING HOSTAGE. The AGI
         # used to CALL Home Assistant and wait for the answer, then Wait(1),
         # before a word was played: 1.7 to 3.8 s of dead air after every pickup
-        # that morning, longer whenever HA is slow (ha_client allows 5 s per
-        # attempt). At 13:25:10Z a pickup hung up 2.0 s into that silence, and
+        # measured, longer whenever HA is slow (ha_client allows 5 s per
+        # attempt). One pickup hung up 2.0 s into that silence, and
         # the AGI was cut off inside the HTTP call — Asterisk SIGHUPs an AGI on
         # hangup — so the ordering above was protecting less than it claimed.
         #
@@ -960,8 +960,8 @@ def render_wakeup_context() -> list[str]:
         # at which audio has demonstrably reached the sleeper. The scheduler
         # joins on the record this writes; before it, the join was on `answered`,
         # which is written on Answer() before a word is played, so a wake-up that
-        # was picked up in silence was filed as delivered (live: 2026-09-02
-        # 06:15:21, txcount=0). Putting it after SayUnixTime instead would make
+        # was picked up in silence was filed as delivered (seen live,
+        # txcount=0). Putting it after SayUnixTime instead would make
         # the ordinary "pick up, hear the greeting, hang up" look undelivered and
         # earn a DND-bypassing push at six in the morning.
         " same = n,AGI(switchboard-wakeup-deliver.agi,heard)",
@@ -1493,7 +1493,7 @@ def rtpqos_h(tag: str) -> list:
     # to start a range from. Spelled `A-Za-z0-9_.-`, where the hyphen follows the
     # single character `.`, the same construct silently DROPPED both hyphens from
     # an announcement's clip name and broke the reconciler that joins on it
-    # (live 2026-09-11 02:00:36). Position decided the outcome, not any rule a
+    # (seen live). Position decided the outcome, not any rule a
     # reader could infer from the charset, so both sites now use the spelling the
     # FILTER documentation actually gives for a literal hyphen.
     return [f"exten = h,1,NoOp(rtpqos {tag})",
@@ -1615,7 +1615,7 @@ def render_rtpqos_context() -> list:
         # correct and stays, but it runs AFTER the reads it exists to avoid.
         #
         # v0.77.0 gated on CHANGELOG(audionativeformat) here and that was WRONG,
-        # proven on a live call (2026-09-06 13:16:57):
+        # proven on a live call:
         #   [s@switchboard-rtpqos:2] GotoIf("PJSIP/19-...", "0?nomedia")
         # It evaluated FALSE. The channel running this h-extension is the CALLING
         # party — it negotiated a format perfectly well when it dialled in. What

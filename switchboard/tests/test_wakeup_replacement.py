@@ -2,10 +2,10 @@
 
     python3 -m pytest switchboard/tests/test_wakeup_replacement.py
 
-★ 2026-09-15. Ext 19's 06:20 wake-up was set at 13:10:35Z and silently replaced
-at 13:15:09Z by a 04:00 one — 4 minutes 51 seconds before the first was due. The
-store keeps ONE entry per extension (`data[str(ext)] = entry`), so the 06:20
-simply ceased to exist, and the delivery ledger showed `set 06:20` and then
+★ v0.104.0. A wake-up was silently replaced by another less than five minutes
+before the first was due. The
+store keeps ONE entry per extension (`data[str(ext)] = entry`), so the first
+simply ceased to exist, and the delivery ledger showed its `set` row and then
 nothing at all: no ring, no cancel, no second set.
 
 That is indistinguishable from a wake-up the system LOST — which is the accusation

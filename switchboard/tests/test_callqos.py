@@ -553,7 +553,7 @@ def test_alert_id_distinguishes_calls_across_a_restart() -> None:
 def test_main_records_what_became_of_the_card(tmp_path) -> None:
     """★ 2026-09-14 — WHETHER A CARD POSTED COULD NOT BE KNOWN.
 
-    The 13:25:12Z wake-up leg was filed `undelivered` with `notify: true`. This
+    One live wake-up leg was filed `undelivered` with `notify: true`. This
     process runs detached with its stdio on /dev/null and threw the post's result
     away, so nothing anywhere could say whether that card reached Home Assistant.
 
@@ -1207,8 +1207,8 @@ def test_rtt_is_scored_on_the_distribution_not_the_last_draw() -> None:
 
     Across 55 measured legs its maximum was 163.62 ms, so the 400 ms threshold
     tested against it was unreachable by construction while `rtt_max_ms` in the
-    same records reached 845.93 ms. The detector could not fire. Ledger record 30
-    (Sep 3 06:00:08, wake-up, 39 s) is the exemplar: classify() saw 1.3% of the
+    same records reached 845.93 ms. The detector could not fire. One ledger record
+    (a 39 s wake-up) is the exemplar: classify() saw 1.3% of the
     peak, a 79.4x understatement.
     """
     a = _Args(chan="PJSIP/19-0000001e", tag="wakeup", billsec="39",
@@ -1301,7 +1301,7 @@ def test_the_no_measurement_mes_constant_is_not_graded_as_excellent() -> None:
 def test_a_demoted_record_always_explains_itself() -> None:
     """F30. Loss between 0.5% and 3.0% moved the label and recorded no reason.
 
-    Sep 1 06:05:49, wake-up to ext 19: rxploss=10 against rxcount=765 = 1.307%
+    A live wake-up to ext 19: rxploss=10 against rxcount=765 = 1.307%
     receive loss, rxmes 87.614 / txmes 84.417. It reached the ledger as
     `quality: "good", reasons: [], notify: false` — the label said something was
     wrong and every field that could say what was empty. Hit twice, both on
@@ -1435,7 +1435,7 @@ def test_codec_reports_the_wire_format_not_the_read_format() -> None:
 def test_a_call_that_carried_no_media_still_reaches_the_ledger() -> None:
     """F31. An abandoned intercom call was indistinguishable from no call.
 
-    Sep 1 23:31, three genuine room-to-room calls: ext 19 dialled 14, then 15,
+    Seen live, three genuine room-to-room calls: ext 19 dialled 14, then 15,
     then 16; each rang and was abandoned before answer. asterisk.log has all
     three (`PJSIP/14-0000000a is ringing`, then `Spawn extension (rooms, 14, 4)
     exited non-zero`, then `has no audio media/RTP session`). The ledger has
@@ -1508,7 +1508,7 @@ def test_a_call_that_carried_no_media_still_reaches_the_ledger() -> None:
 def test_an_answered_wakeup_that_played_nothing_is_not_scored_quietly() -> None:
     """F04/F36/F50/F62. The worst outcome this feature has, scored as the least.
 
-    Sep 2 06:15:21 MST, verbatim from the ledger:
+    Verbatim from the ledger:
 
       {"tag": "wakeup-deliver", "stage": "scene", "ext": "19", "dur": 0,
        "rxcount": 34, "txcount": 0, "quality": "unknown", "notify": false,

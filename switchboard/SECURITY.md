@@ -447,9 +447,10 @@ share that loopback and need no credential to use it.
   heartbeat record that fails this way is logged, and so is a delivery record
   from the web UI, the wake-up scheduler, the operator console or the phone's
   wake-up menu. One from `switchboard-callqos` (detached, its output on
-  `/dev/null`) leaves no line. One from the wake-up delivery AGI is printed to
-  that script's stdout, which Asterisk reads as AGI commands, not to the
-  journal. The wake-up
+  `/dev/null`) leaves no line. An `answered` or `spoken`
+  record from the wake-up delivery AGI is printed to that script's stdout, which
+  Asterisk reads as AGI commands, not to the journal; its record of how a ring
+  ended is logged. The wake-up
   reconciler treats a delivery ledger that is not a regular file as unwritable,
   and declines to judge the ring rather than escalate it. Asterisk's own logger
   is outside this: it opens `asterisk.log` by name, as `asterisk`.

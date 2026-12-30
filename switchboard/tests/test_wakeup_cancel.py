@@ -6,13 +6,13 @@ Every call reaches whisper as G.711 at 8 kHz, where most of an /s/ is gone, so
 "cancel" comes back as a word that only sounds like it. Live, at the change
 prompt ("To set a new time, say it now. To cancel, say cancel."):
 
-  2026-08-21 05:58:35  'Campbell.'         -> nothing matched
-  2026-08-21 05:58:51  'Campful.'          -> nothing matched; the 06:00 rang
-  2026-11-23 06:29:45  "Okay, I'm full."   -> nothing matched
-  2026-11-23 06:30:00  'Campful.'          -> nothing matched; the 06:30 rang
+  first call,  1st try  'Campbell.'         -> nothing matched
+  first call,  2nd try  'Campful.'          -> nothing matched; the wake-up rang
+  second call, 1st try  "Okay, I'm full."   -> nothing matched
+  second call, 2nd try  'Campful.'          -> nothing matched; the wake-up rang
 
 The caller said "cancel" each time. The prompt prime added after the first
-morning was in place for the second. switchboard-stt's time_reply now answers
+call was in place for the second. switchboard-stt's time_reply now answers
 CANCEL-LIKE for a reply shaped like "cancel", and the wake-up AGI acts on it
 only when a wake-up is set, which is when cancel was just offered.
 
@@ -379,8 +379,8 @@ def call(tmp_path):
     return _Call(tmp_path)
 
 
-def test_the_morning_of_2026_11_23_now_cancels(call):
-    """ext 19 had 06:30 set and said "cancel"; the line made it a sound-alike."""
+def test_a_live_sound_alike_now_cancels(call):
+    """A wake-up was set and the caller said "cancel"; the line made it a sound-alike."""
     call.store.set_wakeup("19", "06:30")
     assert call.dial("19", ["CANCEL-LIKE"]) == 1
     assert call.store.get("19") is None

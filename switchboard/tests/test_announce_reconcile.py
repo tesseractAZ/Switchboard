@@ -9,7 +9,7 @@ what happened after acceptance.
 
 That matters because an announcement that rings a handset nobody answers runs no
 dialplan at all: `[switchboard-announce-play]` is never entered, so there is no
-`h` extension, no rtpqos, no QoS row. Live on 2026-09-01 at 19:05:15 — `Called
+`h` extension, no rtpqos, no QoS row. Seen live — `Called
 19`, `is ringing`, AMI hung it up four seconds later. The announcement appears in
 NEITHER ledger, and absence in a delivery ledger reads as "we never tried".
 

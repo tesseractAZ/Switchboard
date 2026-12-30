@@ -10,7 +10,7 @@
 # ── Why the ".agi shim" step exists ──────────────────────────────────────────
 # MEASURED against a real run (not assumed): CodeQL's Python extractor DOES
 # pick up the extensionless scripts in switchboard/rootfs/usr/bin (it reads the
-# `#!` line), so those need no help. It does NOT pick up the 8 `.agi` voice
+# `#!` line), so those need no help. It does NOT pick up the `.agi` voice
 # flows — a non-Python extension wins over the shebang, and they were extracted
 # only via the shim.
 #
@@ -122,6 +122,6 @@ jobs:
           if-no-files-found: warn
 
       - name: Fail on actionable CodeQL findings
-        # Python: the baseline holds deliberate findings in 8 files that any real
+        # Python: the baseline holds deliberate findings that any real
         # analysis reports; one that reproduces none of them extracted nothing.
         run: node .github/scripts/check-sarif.mjs sarif-results/${{ matrix.sarif }} --min-accepted ${{ matrix.language == 'python' && 1 || 0 }}

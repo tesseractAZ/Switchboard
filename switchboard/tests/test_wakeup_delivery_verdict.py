@@ -137,7 +137,7 @@ def test_the_four_false_alarms_no_longer_wake_anybody():
 def test_the_silent_pickup_is_still_the_loudest_thing_in_the_ledger():
     """★ The one failure that matters, and the one this change must not launder.
 
-    2026-09-02 06:15:22: answered, stage `scene`, txcount 0, duration 0. The
+    Seen live: answered, stage `scene`, txcount 0, duration 0. The
     sleeper picked up an alarm clock and heard nothing.
     """
     rec = _leg("scene", 0, rxcount=34, billsec="0", mes="0")
@@ -210,7 +210,7 @@ def test_the_quality_ledger_and_the_delivery_ledger_agree_on_every_live_leg(
         tmp_path, monkeypatch):
     """★ ONE DECISION, TWO LEDGERS.
 
-    They disagreed on 2026-09-08 06:12:22: the reconciler called the leg
+    They disagreed about one live leg: the reconciler called the leg
     undelivered and re-rang the phone, while the quality ledger — looking at the
     same two numbers — could see 59 packets of greeting had reached it. Writing
     both from `delivery_failures` is what makes that structurally impossible;
@@ -324,7 +324,7 @@ def _reconcile_with(tmp_path, outcome):
 
 
 def test_the_reconciler_accepts_the_measured_delivery(tmp_path):
-    """★ The 06:12:22 leg. `spoken` is absent — the AGI that writes it never ran,
+    """★ That same leg. `spoken` is absent — the AGI that writes it never ran,
     because the sleeper hung up during the greeting that was waking them."""
     rang, outcomes, logged = _reconcile_with(tmp_path, AUDIO_DELIVERED)
     assert rang == [], "the phone was rung a second time for a delivered wake-up"
@@ -342,7 +342,7 @@ def test_a_spoken_record_still_works_on_its_own(tmp_path):
 
 
 def test_a_silent_pickup_still_rings_again(tmp_path):
-    """The 06:15:21 shape: `answered` was written on pickup, and nothing else.
+    """The silent-pickup shape: `answered` was written on pickup, and nothing else.
     This is the case the whole reconciler exists for and it must survive."""
     rang, outcomes, _ = _reconcile_with(tmp_path, "answered")
     assert rang == ["19"], "a wake-up that played nothing was not re-rung"

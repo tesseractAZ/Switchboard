@@ -98,7 +98,7 @@ def test_classify_cordless():
     # ...but ONLY when the ledger's own measurement of that leg agrees. Three
     # false 'degraded' episodes on 2026-09-14 rested on a handset 2.2 for legs
     # the ledger measured at 0 % loss on the stream the handset hears
-    # (loss_tx_pct); on the 12:42:31Z leg that stream's score, mes_rx, was 88.0.
+    # (loss_tx_pct); on one live leg that stream's score, mes_rx, was 88.0.
     # A missing judgement is no support either.
     for tx in ("clean", "unmeasured", None):
         snap = {"reachable": True, "api_ok": True, "battery_pct": 80, "charging": True,
@@ -1114,8 +1114,8 @@ def test_run_loop_judges_freshness_before_clearing_the_cordless_alert() -> None:
 
 # ── 2026-09-14: a low handset score needs the ledger's agreement, and is kept ─
 #
-# The WP826 scored moscq 2.2 on an assistant leg (02:51:58Z) and two dial-42
-# wake-up legs (12:42:31Z, 13:10:37Z). The handset's own receiver reports showed
+# The WP826 scored moscq 2.2 on an assistant leg and two dial-42
+# wake-up legs. The handset's own receiver reports showed
 # 0 % loss on all three and the ledger scored them MES 87.9-88.0 (that was
 # mes_tx, the microphone stream; the judgement reads mes_rx since v0.116.0), and
 # three 'degraded' episodes followed. The mechanism is unknown. These pin what
@@ -1195,7 +1195,7 @@ def test_a_playback_leg_beside_a_real_call_cannot_borrow_its_confirmation() -> N
 
 
 def _live_leg(ts, **over):
-    """The 2026-09-14 12:42:31Z dial-42 wake-up leg, as the ledger wrote it."""
+    """One dial-42 wake-up leg, as the ledger wrote it."""
     leg = {"v": 3, "ts": ts, "source": "dialplan", "tag": "wakeup", "ext": "19", "dur": 18,
            "rxcount": 908, "txcount": 458, "loss_rx_pct": 0.0, "loss_tx_pct": 0.0,
            "jitter_rx_last_ms": 19.0, "jitter_tx_last_ms": 5.88, "mes_rx": 88.0,
@@ -1568,9 +1568,9 @@ def test_the_loop_judges_the_cordless_by_its_own_leg(tmp_path) -> None:
 
 
 def _misdial_leg(ts, ext="19"):
-    """A 2026-09-15 misdial, as the ledger wrote it: ext 19 dialled a room number
+    """A live misdial, as the ledger wrote it: ext 19 dialled a room number
     that does not exist, Congestion() rejected it, no channel was ever created.
-    Three of these landed within twenty minutes (12:50:54Z, 13:11:49Z, 13:11:52Z).
+    Three of these once landed within twenty minutes.
     Zero duration, no RTP, no MES in either direction."""
     return {"v": 5, "ts": ts, "source": "dialplan", "tag": "rooms", "ext": ext,
             "dur": 0, "billsec_raw": None, "hcause": 34,

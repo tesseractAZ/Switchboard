@@ -224,7 +224,7 @@ Body:   {"text": "Dinner is ready"}     # spoken on-box (espeak-ng), or
 
   Since v0.104.0 that also writes an `announce-guard-unjudged` row naming the
   clip, so "the handset looked fine" and "nobody could tell" stop looking
-  identical in the ledger. Live on 2026-09-15 at 01:42:12Z, 8.4 seconds after an
+  identical in the ledger. On a live system, 8.4 seconds after an
   add-on restart, an announcement went to the cordless before it had
   re-registered; Asterisk logged one error line, the clip never played, and
   nothing recorded that the check had been skipped. It is **not** a refusal: the
@@ -255,7 +255,6 @@ Body:   {"text": "Dinner is ready"}     # spoken on-box (espeak-ng), or
   for after the deadline below is recorded `announce-undelivered`. Before this, an
   announcement that rang a phone nobody answered ran no dialplan at all and so
   left **no record anywhere** — it looked exactly like one that was never sent.
-  Live on 2026-09-01 at 19:05:15.
 
   The two halves are matched **by the name of the clip**, which the call now
   carries, not by which records happen to sit near each other in time — three
