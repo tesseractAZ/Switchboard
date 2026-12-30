@@ -107,7 +107,7 @@ ANNOUNCE_ORIGINATE_FAILED = "announce-originate-failed"
 
 # ★ THE GUARD THAT COULD NOT JUDGE (2026-09-15).
 #
-# Live at 01:42:12Z, 8.4 s after an add-on restart: the webui queued an
+# Seen live, 8.4 s after an add-on restart: the webui queued an
 # announcement to the cordless before ext 19 had re-registered, Asterisk logged
 # `Could not create dialog to invalid URI '19'`, and the clip never played.
 # app.py HAS a pre-flight guard written for exactly that (device_unreachable),
@@ -615,7 +615,7 @@ def pending_wakeup_ring(ext: str):
     """The ring row of a wake-up still ringing `ext`, or waiting on its verdict,
     or None.
 
-    ★ v0.130.3. Seen live: a wake-up had been ringing for 69 s
+    ★ v0.130.3. Seen live: a handset's wake-up had been ringing for 69 s
     when that handset dialled the wake-up code. The scheduler consumes the stored
     entry the moment it queues the ring, so the call found nothing set and asked
     "What time would you like your wake-up call?"; the caller said nothing and
@@ -799,10 +799,10 @@ def unresolved_announcements(now: float | None = None, horizon: float | None = N
     ★ v0.98.1 — WHAT THE CALLER COULD NOT HAVE SEEN IS UNKNOWN, NOT FAILED.
     Caught live within ten minutes of shipping v0.98.0, by this very function:
     it filed `announce-undelivered` against an announcement that had played
-    perfectly. The announcement was queued at 01:36:24Z under v0.98.0's
+    perfectly. The announcement was queued under v0.98.0's
     PREDECESSOR, whose hangup extension did not name the clip and whose sink did
     not write a delivery record — so the resolving half could not exist, and the
-    upgrade at 01:45 then looked back an hour and judged it.
+    upgrade nine minutes later then looked back an hour and judged it.
 
     The rule that fixes it is not a longer horizon. It is that a window the
     caller was not running for is unknowable: the resolving record is written by

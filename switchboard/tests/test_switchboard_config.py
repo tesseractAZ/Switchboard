@@ -1580,7 +1580,7 @@ def test_rtpqos_telemetry() -> None:
           '("${RXC}" = "" | "${RXC}" = "0") & ("${TXC}" = "" | "${TXC}" = "0")]?nomedia' in e)
     # ...and lands in the ledger anyway. Jumping straight to `done` wrote
     # NOTHING, so an abandoned intercom call was indistinguishable from no call:
-    # three real room-to-room calls (Sep 1 23:31, ext 19 -> 14, 15, 16, each
+    # three real room-to-room calls (each
     # ringing then abandoned) left no trace at all.
     check("rtpqos: a media-less leg still reaches the ledger",
           "--nomedia" in e and "n(nomedia)" in e)

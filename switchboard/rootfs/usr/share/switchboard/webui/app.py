@@ -1353,7 +1353,7 @@ async def api_announce(ext: str, request: Request) -> JSONResponse:
     # Both guards above fail open by design: get_device_state() returns "" on any
     # failure to read, and refusing to announce because we could not ask would
     # silence an alarm. That direction is kept. What is NOT kept is doing it in
-    # silence — live at 01:42:12Z, 8.4 s after an add-on restart, AMI was not
+    # silence — live, 8.4 s after an add-on restart, AMI was not
     # answering yet, the unreachable guard written for exactly that window saw ""
     # and passed, and the Originate went to an endpoint that had not
     # re-registered. Asterisk logged `Could not create dialog to invalid URI

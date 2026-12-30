@@ -596,8 +596,8 @@ def _reconcile_rings(now: float) -> None:
                   # claim the scheduler cannot support. An Async Originate returns
                   # success the moment AMI accepts it; if Asterisk then fails to
                   # create the dialog (five such ERRORs are in the durable log) the
-                  # phone never rang at all, and the person woken by this push at
-                  # 6am was being told something false about their own house.
+                  # phone never rang at all, and the person woken by this push
+                  # was being told something false about their own house.
                   _second_ring_story(answered, dialled, r.get("first_ring")),
                   reason="answered-silent" if answered else "no-answer",
                   attempt=2)

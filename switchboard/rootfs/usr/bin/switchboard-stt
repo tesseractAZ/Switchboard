@@ -331,8 +331,8 @@ _TIME_PROMPT = ("A time of day, for example: seven a.m., six thirty, "
 # WHY CANCEL NEEDS MORE THAN THE WORD. Every call reaches whisper as G.711 at
 # 8 kHz, so nothing above 4 kHz survives — where most of an /s/ lives. "Cancel"
 # arrives with its middle consonant smeared or gone and its vowels intact, and
-# whisper fills the gap with a word it knows: 'Campbell.', 'Campful.' (2026-08-21
-# and 2026-11-23, live), "Okay, I'm full." (2026-11-23, live: the /k/ swallowed
+# whisper fills the gap with a word it knows: 'Campbell.', 'Campful.' (live,
+# twice), "Okay, I'm full." (live: the /k/ swallowed
 # by "okay"), 'Pencil.' and 'Cancellate.' (synthetic voices through the same
 # channel and recogniser, 2026-11-23). The prompt prime above does not stop it.
 #

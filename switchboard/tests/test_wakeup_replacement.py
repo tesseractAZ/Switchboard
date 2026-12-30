@@ -165,9 +165,9 @@ def setters(tmp_path):
 # 1. The incident, through each setter in turn.
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("source, first, second", [
-    ("phone", "06:20", "04:00"),
-    ("web", "06:20", "04:00"),
-    ("console", "06:20", "04:00"),
+    ("phone", "07:20", "05:10"),
+    ("web", "07:20", "05:10"),
+    ("console", "07:20", "05:10"),
 ])
 def test_a_replacement_names_the_time_it_displaced(setters, source, first, second):
     """★ THE INCIDENT. Two sets, one room, and the ledger has to show the first
@@ -179,8 +179,8 @@ def test_a_replacement_names_the_time_it_displaced(setters, source, first, secon
         setters.by_web("19", first)
         setters.by_web("19", second)
     else:
-        setters.by_console("19", "Bedroom", "620")
-        setters.by_console("19", "Bedroom", "400")
+        setters.by_console("19", "Bedroom", "720")
+        setters.by_console("19", "Bedroom", "510")
 
     rows = setters.rows(ext="19", kind="wakeup")
     assert len(rows) == 2, rows
@@ -205,7 +205,7 @@ def test_a_first_ever_set_is_byte_for_byte_the_row_it_always_was(setters):
     "no previous wake-up" from "a previous wake-up with no time" has lost the
     distinction the omission exists to keep — and every historical row in the
     live ledger has this exact shape."""
-    setters.by_phone("19", "06:20")
+    setters.by_phone("19", "07:20")
     row, = setters.rows(ext="19", kind="wakeup")
     assert set(row) == {"ts", "ext", "kind", "outcome", "source", "hhmm",
                         "target_epoch"}, row
@@ -216,8 +216,8 @@ def test_the_replacement_is_one_row_and_not_two(setters):
     doubles every replacement, and it falls outside room_changed_wakeup()'s
     match — so a replacement dialled on the ringing room's own phone, which is
     what a snooze is, would stop being seen as a change at all."""
-    setters.by_phone("19", "06:20")
-    setters.by_phone("19", "04:00")
+    setters.by_phone("19", "07:20")
+    setters.by_phone("19", "05:10")
     rows = setters.rows(ext="19", kind="wakeup")
     assert [r["outcome"] for r in rows] == ["set", "set"], rows
 
@@ -225,7 +225,7 @@ def test_the_replacement_is_one_row_and_not_two(setters):
     # room's own phone. This is the assertion a separate outcome would break.
     since = min(r["target_epoch"] for r in rows) - 86400
     seen = setters.delivery.room_changed_wakeup("19", since)
-    assert seen is not None and seen["hhmm"] == "04:00", seen
+    assert seen is not None and seen["hhmm"] == "05:10", seen
 
 
 # --------------------------------------------------------------------------- #
@@ -239,21 +239,21 @@ def test_nothing_named_replaced_is_ever_written_to_the_store(setters):
     file that is rewritten whole on every write grows the room's entire wake-up
     history. It also has to survive a THIRD set to prove the chain never starts.
     """
-    setters.by_phone("19", "06:20")
-    setters.by_phone("19", "04:00")
+    setters.by_phone("19", "07:20")
+    setters.by_phone("19", "05:10")
     setters.by_phone("19", "07:15")
     entry = setters.stored()["19"]
     assert set(entry) == {"hhmm", "target_epoch", "set_at"}, entry
     assert entry["hhmm"] == "07:15"
     # ...and the third row names the second time, not the first.
-    assert setters.rows(ext="19", kind="wakeup")[-1]["replaced_hhmm"] == "04:00"
+    assert setters.rows(ext="19", kind="wakeup")[-1]["replaced_hhmm"] == "05:10"
 
 
 def test_a_set_for_another_room_replaces_nothing(setters):
     """One entry per EXTENSION. Ext 14 setting a wake-up must not be recorded as
     having displaced ext 19's — the store is keyed by room and the row has to
     agree with it."""
-    setters.by_phone("19", "06:20")
+    setters.by_phone("19", "07:20")
     setters.by_phone("14", "05:50")
     row, = setters.rows(ext="14", kind="wakeup")
     assert "replaced_hhmm" not in row, row
@@ -262,7 +262,7 @@ def test_a_set_for_another_room_replaces_nothing(setters):
 def test_a_cancel_row_is_unchanged(setters):
     """The replacement lives on the SET row. A cancel displaces nothing — it
     removes — and its row must keep the shape the reconciler already reads."""
-    setters.by_phone("19", "06:20")
+    setters.by_phone("19", "07:20")
     setters.by_phone("19", "CANCEL")
     cancel = setters.rows(ext="19", kind="wakeup")[-1]
     assert set(cancel) == {"ts", "ext", "kind", "outcome", "source", "removed"}
@@ -270,9 +270,9 @@ def test_a_cancel_row_is_unchanged(setters):
 
 
 def test_setting_the_same_time_again_is_still_a_replacement(setters):
-    """Re-setting 06:20 over 06:20 moves the target a day forward if the first
+    """Re-setting 07:20 over 07:20 moves the target a day forward if the first
     has passed, and in any case it is a person touching the alarm. Recording it
     as a first-ever set would say the room had no wake-up, which is false."""
-    setters.by_phone("19", "06:20")
-    setters.by_phone("19", "06:20")
-    assert setters.rows(ext="19", kind="wakeup")[-1]["replaced_hhmm"] == "06:20"
+    setters.by_phone("19", "07:20")
+    setters.by_phone("19", "07:20")
+    assert setters.rows(ext="19", kind="wakeup")[-1]["replaced_hhmm"] == "07:20"

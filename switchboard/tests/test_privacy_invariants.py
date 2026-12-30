@@ -144,29 +144,43 @@ def test_no_personal_email_is_committed():
 # Equipment is different (a gateway's scheduled reboot, a restart), so only passages
 # about a household event are held to this.
 EVENT_DATE = re.compile(
-    r"\b20\d\d-(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])\b"
+    r"\b20\d\d-(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])(?!\d)"          # also before a "T"
     r"|(?<![\d-])(?:0[1-9]|1[0-2])-(?:[0-2]\d|3[01])\b(?!-)"
     r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}\b"
     r"|\b\d{1,2} (?:January|February|March|April|May|June|July|August|September"
     r"|October|November|December)\b"
     r"|\b(?:that|same|one) (?:morning|night|evening)\b")
-EVENT_TIME = re.compile(r"(?<![\d:.])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d|:)")
+EVENT_TIME = re.compile(
+    r"(?<![\d:.])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d|:)"
+    r"|\b\d{1,2} ?[ap]\.?m\b")
+# "Live at 03:15:21Z": no date needed, the word already says it happened.
+LIVE_TIME = re.compile(
+    r"(?i)\b(?:seen )?live\b(?: at| on|:|,)?\s+(?:20\d\d-\d\d-\d\dT?\s*)?(?:at )?\d\d:\d\d")
+# A real moment also hides in epoch seconds. Invented fixture clocks here are round.
+EVENT_EPOCH = re.compile(r"(?<![\d.])1[78]\d{8}(?!\d)")
 HOUSEHOLD_EVENT = re.compile(
-    r"(?i)wake-?up|\bwoke\b|\bsleeper\b|\bsnooz|\balarm clock\b|\bpower cut\b|\bdialled\b")
+    r"(?i)wake-?up|\bwoke|\bsleeper\b|\bsnooz|\balarm clock\b|\bpower cut\b|\bdialled\b"
+    r"|\bannouncement|\broom-to-room\b|\ba wired room\b")
 # How far apart, in lines, a date, a time and the event may sit and still be one passage.
-EVENT_REACH = 3
+EVENT_REACH = 4
 
 
 def _dated_household_events(text):
-    """(line number, line) for each clock time that sits with a date and a household event."""
+    """(line number, line) for each clock time that sits with a date and a household
+    event, each one called live, and each unrounded epoch beside such an event. It
+    reads digits: an hour written in words, or a date further off, needs a reader."""
     lines = text.split("\n")
     out = []
     for i, line in enumerate(lines):
         # An Asterisk log stamp, `[2026-10-01 01:00:17.289 -0700]`, is a format sample.
-        if not EVENT_TIME.search(line) or re.search(r"\[20\d\d-\d\d-\d\d \d\d:", line):
+        if re.search(r"\[(?:20\d\d-\d\d-\d\d|[A-Z][a-z][a-z] [ \d]\d) \d\d:", line):
             continue
+        epoch = any(not e.endswith("00") for e in EVENT_EPOCH.findall(line))
+        if not (epoch or EVENT_TIME.search(line)):
+            continue
+        live = LIVE_TIME.search("\n".join(lines[max(0, i - 1):i + 1]))
         near = "\n".join(lines[max(0, i - EVENT_REACH):i + EVENT_REACH + 1])
-        if EVENT_DATE.search(near) and HOUSEHOLD_EVENT.search(near):
+        if HOUSEHOLD_EVENT.search(near) and (epoch or live or EVENT_DATE.search(near)):
             out.append((i + 1, line.strip()))
     return out
 
@@ -188,7 +202,12 @@ def test_no_household_event_is_dated_to_the_minute():
     ("Ext 14 snoozed.\n\nThat was 2026-01-05,\n03:15 local.", True),
     ("a wake-up rang twice that morning (11:42:13Z)", True),
     ("A power cut took the host down from 01:20 to 06:30 on 2026-01-05.", True),
+    ("Live 2026-01-05T03:15:21Z: a wake-up to the cordless.", True),
+    ("2026-01-05: a 3 a.m. wake-up was missed.", True),
+    ("Live at 03:15:21Z, seconds after a restart, an announcement was lost.", True),
+    ("  1767597321  greeting   59   woken by the greeting", True),
     ("Seen live: a wake-up was answered and dropped a second later.", False),
+    ("NOW = 1767597300.0   # a round clock for the wake-up tests", False),
     ("A wake-up set for 07:15 rings at 07:15.", False),
     ("★ 2026-01-05. A wake-up that is snoozed is not failed.", False),
     ("On 2026-01-05 at 01:00:07 all eight wired ports went unreachable.", False),

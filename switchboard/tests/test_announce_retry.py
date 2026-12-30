@@ -2,14 +2,14 @@
 
     python3 -m pytest switchboard/tests/test_announce_retry.py
 
-★ THE INCIDENT, for the third time in a fortnight. 2026-09-15T01:42:12Z, 8.4 s
+★ THE INCIDENT, for the third time in a fortnight. 8.4 s
 after the add-on restarted for a deploy, an announcement was queued to ext 19
 before that handset had re-registered. Asterisk logged
 `ast_sip_create_dialog_uac: Endpoint 19: Could not create dialog to invalid URI
 19` and gave up; no channel, so no dialplan, so no `h` extension, so no audio and
-no delivery record. ext 19's contact came back 37.9 s later, at 01:42:50.875Z.
-The ledger held `originate-queued` at 01:42:12Z and `announce-unsettled
-(pbx-restarting)` at 01:45:25Z, and nobody was told anything.
+no delivery record. ext 19's contact came back 37.9 s later.
+The ledger held `originate-queued` and, about three minutes on, `announce-unsettled
+(pbx-restarting)`, and nobody was told anything.
 
 v0.104.0 shipped the RECORD half of that (`announce-guard-unjudged`). The owner's
 decision after it: an announcement whose audio never played must be retried
@@ -1095,13 +1095,12 @@ def test_the_attempt_row_carries_the_join_and_the_evidence(tmp_path):
 # --------------------------------------------------------------------------- #
 # 7. ★ The live incident, replayed end to end.
 # --------------------------------------------------------------------------- #
-def test_the_2026_09_15_incident_now_ends_in_audio(tmp_path):
-    """★ ALL TIMINGS FROM host/addon-journal-boot0.txt.
+def test_the_live_incident_now_ends_in_audio(tmp_path):
+    """★ ALL INTERVALS FROM A LIVE JOURNAL, counted from the queueing.
 
-    scheduler start 01:42:05.536 → ticks at :25.5, :45.5, 01:43:05.5, :25.5.
-    The announcement was queued at 01:42:12 (t=0 below) and its Originate failed
-    at 01:42:12.979 with `Could not create dialog to invalid URI '19'`. ext 19's
-    contact returned at 01:42:50.875, 37.9 s later.
+    The scheduler started at t=-6.5 and ticks every 20 s. The announcement was
+    queued at t=0 and its Originate failed within a second with `Could not
+    create dialog to invalid URI '19'`. ext 19's contact returned at t=37.9.
 
       t=13.5  younger than the minimum age — not a candidate
       t=33.5  candidate; ext 19 still Unavailable → deferred

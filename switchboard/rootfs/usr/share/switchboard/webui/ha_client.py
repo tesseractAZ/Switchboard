@@ -534,7 +534,7 @@ def push(message: str, title: str = "Switchboard", target: str = "", critical: b
 
     Deliberately separate from `notify()` above. That one posts to
     `persistent_notification.create`, which is a badge in Home Assistant's bell
-    menu: durable, and completely silent. For a missed alarm clock at 06:18 a
+    menu: durable, and completely silent. For a missed alarm clock a
     badge on a web page nobody is looking at is not a notification at all, and an
     audit of six days of logs found the phone system had no audible alert path of
     any kind (`grep -rn mobile_app` over this repo returned nothing).

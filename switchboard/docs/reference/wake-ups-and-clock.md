@@ -81,7 +81,7 @@ the hangup handler also records `audio-delivered` when it measures at least a
 second of audio actually transmitted at or after the greeting. Both are read and
 either is enough: `spoken` cannot be written by a sleeper who is woken **by** the
 greeting and hangs up during it, because the line that writes it never runs, and
-that was a real source of six-in-the-morning false alarms. The scheduler joins on
+that was a real source of false alarms. The scheduler joins on
 those two, not on the pickup:
 
 1. The phone rings for `wakeup_ring_seconds` (default 60).
@@ -213,7 +213,7 @@ starts the 90 seconds again from that call (v0.130.3), so its greeting can land
 first. A room the phone system cannot report on never waits, and
 a phone that is merely ringing does not count as on a call.
 
-This is a fix for a real morning. On 2026-09-14 one handset snoozed three of its
+This is a fix for something seen live: one handset snoozed three of its
 own wake-ups this way, and was rung a second time twice and sent three critical
 alerts saying nobody had picked up.
 

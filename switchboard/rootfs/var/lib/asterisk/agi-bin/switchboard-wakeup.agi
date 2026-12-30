@@ -163,7 +163,7 @@ def recognize(attempt: int) -> str:
     wav = rec + ".wav"
     # The WAV is deleted after transcription, so this line is the only evidence
     # afterwards of how long a recording was and why it ended (sizes, never
-    # words). On 2026-11-23 two misses left nothing to say how long either
+    # words). Two live misses left nothing to say how long either
     # recording was or why it ended.
     summary = _rec_summary(reply, wav)
     sys.stderr.write(f"[wakeup] rec attempt={attempt} {summary}\n")
@@ -306,7 +306,7 @@ def take_over_ring(ext: str, own: str, ring: dict) -> None:
     """This room's wake-up is ringing, or waiting on its verdict, and the room
     has dialled the wake-up code: deliver the wake-up on THIS call.
 
-    ★ v0.130.3. Seen live: a wake-up had been ringing for 69 s
+    ★ v0.130.3. Seen live: a handset's wake-up had been ringing for 69 s
     when that handset dialled the code. The entry was already consumed, so the
     call asked "What time would you like your wake-up call?", heard nothing, and
     the room was rung again a minute later. Somebody who picks up the phone

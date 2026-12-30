@@ -690,8 +690,7 @@ def _lights_lines(sess: dict, width: int, height: int = 24) -> list[str]:
     the tail was simply cut off, at ANY terminal size, and nothing could bring it
     back. The cursor moved past the fold (``lsel`` kept incrementing) but the
     viewport never followed, so the rows below were unreachable rather than
-    merely off-screen. Reported from live use: "no way to scroll and truncates at
-    bottom".
+    merely off-screen.
 
     The window is kept in ``sess['ltop']`` so it stays put between redraws
     instead of recentring on every frame, and it is nudged only far enough to

@@ -1260,7 +1260,7 @@ def test_the_no_measurement_mes_constant_is_not_graded_as_excellent() -> None:
     while a fourth no-RTCP leg was graded `unknown` — the verdict was decided by
     which of Asterisk's two no-data constants happened to land in the field.
 
-    Raw invocation, verbatim from asterisk.log (Sep 1 23:34:46, the second
+    Raw invocation, verbatim from asterisk.log (the second
     zero-billsec call, which an earlier finding asserted did not exist):
       codec=ulaw billsec=0 hcause=16 rxcount=53 txcount=54 rxploss=0 txploss=0
       rxjitter=0.007250 txjitter=0.002625 rtt=0.000000
@@ -1671,7 +1671,7 @@ def test_more_than_one_stage_counts_as_delivered() -> None:
 
 
 def test_a_link_fault_on_a_playback_leg_raises_the_alert_it_called_for() -> None:
-    """★ 2026-09-15T00:26:35Z — the worst-sounding leg in fifty days of ledger,
+    """★ Seen live — the worst-sounding leg in fifty days of ledger,
     and not one thing in the house said a word about it.
 
     An announcement played to the WiFi cordless, and it played IN FULL: stage
@@ -1732,7 +1732,7 @@ def test_a_link_fault_on_a_playback_leg_raises_the_alert_it_called_for() -> None
     check("link: ...and a cut-short announcement is still not worth waking anyone",
           cut["notify"] is False)
 
-    # Guard 2. The other direction: the 06:15 wake-up that was answered and
+    # Guard 2. The other direction: the live wake-up that was answered and
     # transmitted ZERO packets must keep paging. Unmasking the link check must
     # not have quietly rerouted the delivery verdict.
     silent = cq.build_record(_Args(
@@ -1822,7 +1822,7 @@ def _jitter_leg(tag, rxmaxjitter, **kw):
 
 
 def test_a_conversation_with_an_abnormal_jitter_peak_raises_a_card() -> None:
-    """★ 2026-09-26T04:37:10Z, the cordless calling a wired room: 30 seconds,
+    """★ Seen live, the cordless calling a wired room: 30 seconds,
     1.49 % receive loss, MES 82.8, and a receive-jitter peak of 68.88 ms. Graded
     `good` and silent. Nothing alerts on jitter, and Asterisk's MES cannot carry
     it: calc_media_experience_score() multiplies the jitter in SECONDS, and is
@@ -2031,7 +2031,7 @@ def test_loss_alerts_where_it_stops_a_leg_being_good() -> None:
 
 
 def test_a_wakeup_whose_audio_was_lost_names_its_score() -> None:
-    """★ Live 2026-09-25T13:02:44Z, a wake-up delivered to the cordless. The
+    """★ Seen live, a wake-up delivered to the cordless. The
     handset reported losing 482 of the 1101 packets sent to it (43.8 %), and the
     score for that stream was MES 20. The glitch filter compared the 20 with the
     loss on the handset's microphone (0 %), called it a glitch and dropped it, so

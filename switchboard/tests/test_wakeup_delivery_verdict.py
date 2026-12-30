@@ -10,20 +10,20 @@ sleeper, and until v0.97.0 no test compared them:
   wakeup/scheduler.py   decides whether to ring again and push a critical alert
 
 They disagreed, on real calls, in both directions. Every fixture below is a row
-copied out of the live ledger on 2026-09-10, because the failure this file exists
+copied out of a live ledger, because the failure this file exists
 to prevent is exactly the kind that looks correct in a hand-written fixture.
 
-  ts          stage      txcount   what actually happened
-  1788354922  scene            0   picked up, heard SILENCE, dropped at 1 s
-  1788873142  greeting        59   woken by the greeting, hung up at 1.2 s
-  1788873274  extras         704   heard 14 s of the script, hung up
-  1788960018  greeting       161   woken by the greeting, hung up at 3.2 s
-  1788960149  extras         623   heard 12 s of the script, hung up
-  1789046443  complete      1036   ran to the end
+  stage      txcount   what actually happened
+  scene            0   picked up, heard SILENCE, dropped at 1 s
+  greeting        59   woken by the greeting, hung up at 1.2 s
+  extras         704   heard 14 s of the script, hung up
+  greeting       161   woken by the greeting, hung up at 3.2 s
+  extras         623   heard 12 s of the script, hung up
+  complete      1036   ran to the end
 
 The first is the worst thing this feature can do and scored `notify: false`. The
 middle four all woke somebody and every one of them scored `notify: true` — a
-DND-bypassing push at six in the morning, plus a second ring of the phone.
+DND-bypassing push, plus a second ring of the phone.
 """
 import json
 import re
@@ -306,7 +306,7 @@ def _reconcile_with(tmp_path, outcome):
             rang.append(ext)
             return True
 
-    now = 1789046443.0
+    now = 1789050000.0
     started = now - 300                      # well past RETRY_AFTER
     if outcome:
         mod.record("19", "wakeup", outcome)
@@ -315,7 +315,7 @@ def _reconcile_with(tmp_path, outcome):
     sched.ha_client = None
     sched.log = lambda m: pushed.append(m)
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": started, "hhmm": "06:12",
+    sched._ringing["19"] = {"target_epoch": started, "hhmm": "06:00",
                             "started": started, "since": started, "retried": False}
     sched._reconcile_rings(now)
     recs = [json.loads(l) for l in Path(mod.OUTCOME_PATH).read_text().splitlines()
@@ -324,7 +324,7 @@ def _reconcile_with(tmp_path, outcome):
 
 
 def test_the_reconciler_accepts_the_measured_delivery(tmp_path):
-    """★ That same leg. `spoken` is absent — the AGI that writes it never ran,
+    """★ The live leg that hung up during the greeting (59 packets). `spoken` is absent — the AGI that writes it never ran,
     because the sleeper hung up during the greeting that was waking them."""
     rang, outcomes, logged = _reconcile_with(tmp_path, AUDIO_DELIVERED)
     assert rang == [], "the phone was rung a second time for a delivered wake-up"

@@ -92,8 +92,8 @@ sound-alike, and a call that understood nothing says the wake-up is still set.**
 
 - **A "cancel" that comes back as another word now cancels.** Telephone audio
   loses most of an "s", and the recogniser wrote "cancel" as "Campbell." and
-  "Campful." on 2026-08-21 and as "Okay, I'm full." and "Campful." on
-  2026-11-23, the second time with the prompt hint added after the first in
+  "Campful." on one call and as "Okay, I'm full." and "Campful." on
+  another, the second time with the prompt hint added after the first in
   place. Both times nothing matched and the wake-up being called off rang. When
   a wake-up is set, a reply shaped like "cancel" (the whole reply, at most two
   words besides fillers such as "okay") now cancels it, as the word does. With
@@ -558,7 +558,7 @@ documentation pass are corrected.**
   that failed should not sound an hour later. Call-quality cards are not
   retried, since each call's recorder runs once and exits; their
   `notify_status` still records `failed`. The missed-wake-up notification keeps
-  the retry it has had since the 2026-10-04 power cut.
+  the retry it has had since 0.108.2.
 ## 0.116.0
 
 **Each call-quality score is judged against its own stream; loss alerts at
@@ -568,7 +568,7 @@ documentation pass are corrected.**
   counters: `rxmes` scores the audio the PBX sends and `txmes` the audio it
   receives, while `rxploss` and `txploss` count the reverse. The filter that
   discards a collapsed score as a re-INVITE glitch paired them by name, so each
-  score was checked against the other stream's loss. A wake-up on 2026-09-25 that
+  score was checked against the other stream's loss. A live wake-up that
   lost 43.8 % of its audio on the way to the cordless scored 20 for that stream;
   the filter compared the 20 with the microphone's 0 % loss and dropped it. Each
   score is now checked against its own stream, and that wake-up's record would
@@ -1365,7 +1365,7 @@ reasoning was sound, and it was guarding the wrong door: a clip cut short is
 handled somewhere else entirely and never reached the rule. All the rule actually
 silenced was a bad connection to the phone — the same connection the next real
 conversation on it will use. Over the last fifty days it hid five of them. The
-worst was an announcement on the evening of the 14th that played all the way
+worst was an announcement that played all the way
 through, lost not a single packet, and was still arriving at the cordless
 sounding like a bad mobile call, with round trips peaking near nine tenths of a
 second. Nothing else in the house noticed, because the phone was reachable the
@@ -1374,7 +1374,7 @@ which on the same fifty days works out at about three extra cards a month. A cli
 genuinely cut short still stays quiet, and a wake-up call that did not go off
 still wakes you about itself.
 
-**An announcement nobody could check on.** On the evening of the 14th an
+**An announcement nobody could check on.** An
 announcement went to the cordless 8.4 seconds after the add-on restarted, before
 that handset had finished re-registering. It never played, and nothing told you:
 the system has a check for exactly this — is the phone actually there? — but
@@ -1454,7 +1454,7 @@ That log is readable by Home Assistant administrators and kept for about two day
 
 **The alarm cordless no longer reports "degraded" on a single number nothing else agrees with. The health monitor also stops counting the outside line as a phone, and waits for the cordless after a restart.**
 
-**A poor score from the cordless now needs a second opinion.** The cordless scores the sound quality of every call itself. On 14 September it scored three calls 2.2 out of 5: a question to the assistant and two wake-up settings. Each score raised a "cordless degraded" alert. For those same calls the phone system's own records, built from reports the cordless itself sends, showed no lost audio and excellent quality. Similar calls that morning scored 4.4. Why the cordless does this is still not known.
+**A poor score from the cordless now needs a second opinion.** The cordless scores the sound quality of every call itself. It scored three calls 2.2 out of 5: a question to the assistant and two wake-up settings. Each score raised a "cordless degraded" alert. For those same calls the phone system's own records, built from reports the cordless itself sends, showed no lost audio and excellent quality. Similar calls the same day scored 4.4. Why the cordless does this is still not known.
 
 A low score now marks the cordless "degraded" only when the phone system saw a problem on the same call: at least 1% of the audio sent to the handset lost, or its quality measure below the line where the phone system stops calling a call "good". Otherwise the sensor stays "ok" and still shows the score, marked `last_mos_uncorroborated`. Every low score is also saved once, whether it counted or not, to a private file, `/data/state/cordless-mos.jsonl`. That file is readable by root only, limited to 512 KB, and never copied to the shared folder. It keeps the handset's full record, the call it was matched to, and why it did or did not count, so the cause can be found from real data.
 
@@ -1791,7 +1791,7 @@ account of what the software did.
 **The announcement reconciler shipped in 0.98.0 reported its first failure the
 moment it was installed, and it was wrong.**
 
-An announcement went out to the cordless at 6:36 pm and played perfectly — the
+An announcement went out to the cordless and played perfectly — the
 call-quality log scored that call `excellent`. It had been sent by the previous
 version, which did not yet record that an announcement had arrived. When 0.98.0
 was installed nine minutes later, its new reconciler looked back over the
@@ -1805,7 +1805,7 @@ by a short-lived helper that a restart kills outright, quite apart from an
 upgrade changing what it writes. Nothing sent before the current run started is
 judged at all.
 
-One incorrect record, timestamped 01:45:14Z on 2026-09-11, is left in the log
+One incorrect record is left in the log
 where it landed. It is an accurate account of what the software did, and the
 log is append-only for exactly that reason.
 
@@ -1865,7 +1865,7 @@ and 3.2 seconds of audio; two stopped during the spoken extras, having
 transmitted 14 and 12 seconds. Every one of them reached a sleeper who picked up
 the phone, heard the wake-up, and hung up — and every one was scored
 `undelivered`, re-rang the handset ninety seconds later, and sent a
-Do-Not-Disturb-bypassing push at six in the morning to a person who was already
+Do-Not-Disturb-bypassing push to a person who was already
 awake.
 
 Two separate causes, both fixed here.
@@ -2501,7 +2501,7 @@ after a restart.
 So a wake-up that never rang anybody was recorded as rung, the alarm was used
 up, and ninety seconds later the same request went out again unchecked. Then, if
 that also produced nothing, somebody was woken by a critical alert on their
-phone at six in the morning reading *"The phone rang twice and nobody picked
+phone reading *"The phone rang twice and nobody picked
 up"* — about a phone that had not rung once.
 
 The second attempt now gets the same check the first one does, and is recorded
@@ -2785,7 +2785,7 @@ them, because a detector that cannot fire and a system with no faults produce
 exactly the same silence.
 
 **Every phone in the house dropped at once, and every monitor read healthy.** On
-2026-09-01 at 01:00:07 all eight wired ports on the gateway went unreachable
+2026-09-01 all eight wired ports on the gateway went unreachable
 within fifty seconds, each reporting a round-trip of zero. They came back
 within the next two minutes, the first ones at nearly a second and a half of
 latency. For 119 seconds not one antique phone in the house could be reached: an
@@ -2950,8 +2950,7 @@ Four smaller dialplan repairs, and a guard that would have caught the last one.
 **A long misdial now explains itself.** Dialling a bare 10-digit number matches
 no outbound pattern (direct mode routes only `_1NXXNXXXXXX`), so it fell to the
 room test, failed, and produced a fast busy identical to a trunk failure or a
-dead network. A real caller hit this on 2026-09-01 and redialled 77 seconds
-later, having learned nothing. Dials of seven digits or more now hear "that
+dead network. A real caller hit this and redialled, having learned nothing. Dials of seven digits or more now hear "that
 number needs a one in front"; a short misdial still gets a plain busy, because a
 mis-typed extension is a different mistake.
 
@@ -3204,8 +3203,8 @@ when the handset itself is the problem.
 
 **`delivery-outcomes.jsonl` finally has a reader.** The v0.67.0 design was written
 down — "a ring-queued record with no matching call record IS the no-answer
-signal" — and then computed by nobody; a grep for it found only writers. The
-2026-09-04 ring-out was sitting correctly recorded in that file and raised
+signal" — and then computed by nobody; a grep for it found only writers. One
+of those ring-outs was sitting correctly recorded in that file and raised
 nothing. `delivery.outcomes_since()` performs the join.
 
 **A new audible path.** `ha_client.notify()` posts to
@@ -3817,8 +3816,8 @@ Every change is covered by tests verified against mutants.
 
 Health sensors now say how old they are, and the add-on log is readable again.
 
-**A pushed Home Assistant sensor never expires.** During the whole-host power
-cut of 2026-08-25 the PBX did not exist for 60 minutes 39 seconds — no
+**A pushed Home Assistant sensor never expires.** During a whole-host power
+cut the PBX did not exist for about an hour — no
 extension could dial, the trunk was gone, the gateway was gone. Home Assistant
 history over that hour shows `sensor.switchboard_trunk_health` with exactly two
 rows, both `Registered`, and `sensor.switchboard_cordless_health` with three,
@@ -3865,7 +3864,7 @@ The call-quality ledger now covers every context that carries audio.
   `switchboard-callqos`, so wake-ups, wake-up delivery, paging, announcements
   and the voice menus produced **no record at all**. In one observed window ten
   legs ran and exactly one was logged, and overall the ledger was under-reporting
-  activity roughly fivefold, which is why a 3 a.m. wake-up session traced in the
+  activity roughly fivefold, which is why a wake-up session traced in the
   journal was invisible to it. All six now report.
 
 **Recorded is not the same as alerted.** The three legs the PBX originates to

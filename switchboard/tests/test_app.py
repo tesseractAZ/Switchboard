@@ -789,7 +789,7 @@ def test_announce_handler_suppresses_an_identical_repeat(tmp_path) -> None:
 # ★ 2026-09-15 — AN ANNOUNCEMENT THAT FAILED TO ORIGINATE, AND A GUARD THAT
 #   COULD NOT JUDGE.
 #
-# 01:42:12Z, 8.4 s after an add-on restart. The webui queued an announcement to
+# Seen live, 8.4 s after an add-on restart. The webui queued an announcement to
 # the cordless before ext 19 had re-registered. Asterisk logged
 # `ast_sip_create_dialog_uac: Endpoint '19': Could not create dialog to invalid
 # URI '19'` and `Failed to create outgoing session`, the clip never played, and

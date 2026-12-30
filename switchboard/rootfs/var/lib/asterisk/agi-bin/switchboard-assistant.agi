@@ -301,7 +301,8 @@ def listen(tag: str, attempt: int, bias: str = "") -> tuple:
     same empty string and be counted identically: a spawn error, a timeout, a
     whisper-server hang, an STT error, and genuine silence. A ledger that only
     recorded "empty" would reproduce exactly the blindness it was built to fix,
-    so every one of them now carries its own `stt` reason.
+    so each now carries an `stt` reason — except a server that fails after
+    taking the recording, which is still filed as `silence` (see below).
     """
     rec = f"{ASR_DIR}/asst-{os.getpid()}-{tag}-{attempt}"
     stream(PROMPT_BEEP)
@@ -382,7 +383,7 @@ def listen(tag: str, attempt: int, bias: str = "") -> tuple:
         # No words, and nothing raised here. Usually nothing was said. A speech
         # server that took the recording and then failed also ends up here:
         # switchboard-stt reports that as an empty transcript with exit code 0,
-        # and `stt_err` holds its message when there is one.
+        # and `stt_err` then also holds its `whisper-server ...` line.
         meta["stt"] = "silence"
     return text, meta
 
@@ -448,7 +449,7 @@ def is_goodbye(text: str) -> bool:
     # ★ A BARE DECLINE ENDS THE CALL. The assistant asks "Anything else?" and the
     # natural answer is "no" — which until v0.82.0 was sent to Home Assistant,
     # matched nothing, and came back "Sorry, I couldn't understand that." Measured
-    # on a live call on 2026-09-06: turn 4 of 5 was the caller saying "no" and
+    # on a live call: turn 4 of 5 was the caller saying "no" and
     # being told the assistant did not understand, then having to say "no thank
     # you, goodbye" to get out.
     #

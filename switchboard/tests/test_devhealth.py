@@ -1171,10 +1171,11 @@ def test_the_handset_score_is_judged_on_the_stream_the_handset_heard() -> None:
 
 
 def test_a_playback_leg_beside_a_real_call_cannot_borrow_its_confirmation() -> None:
-    """The live precondition: a wakeup-deliver leg hung up at 13:00:19Z and an
-    operator leg at 13:00:31Z. Dropping playback legs and accepting ANY leg
+    """The live precondition: a wakeup-deliver leg hung up twelve seconds
+    before an operator leg did. Dropping playback legs and accepting ANY leg
     within 90 s let the delivery's handset score ride in on the operator leg."""
-    deliver, operator = 1789390819.0, 1789390831.0
+    deliver = 1789050000.0
+    operator = deliver + 12.0
     ledger = [{"ts": deliver, "tag": "wakeup-deliver", "loss_tx_pct": 0.0, "mes_rx": 88.1},
               {"ts": operator, "tag": "operator", "loss_tx_pct": 0.0, "mes_rx": 0.0}]
     assert abs(operator - deliver) <= dh.CALLQOS_MATCH_WINDOW_S   # the old rule's hole
@@ -1473,7 +1474,7 @@ def test_the_capture_is_private_capped_and_does_not_duplicate_across_a_restart(t
 
 
 def test_an_unmeasured_leg_publishes_the_low_score_as_uncorroborated(tmp_path) -> None:
-    """The 13:00:31Z operator leg's shape: Asterisk wrote a score of 0.0 because
+    """The unscored operator leg's shape: Asterisk wrote a score of 0.0 because
     no RTCP round scored that direction. That is no support for a low score and no
     evidence the leg was clean either, and the flag must still say so."""
     end = int(time.time()) - 100
@@ -1651,7 +1652,7 @@ def test_a_misdial_cannot_be_the_leg_that_judges_the_cordless() -> None:
     check("misdial: a playback leg is never filtered out of the way",
           dh.judge_rtp_records(rec(T + 12), page, "19")[0]["match"] == "playback")
 
-    # The narrow edge that keeps the 13:00:31Z operator leg working: a REAL call
+    # The narrow edge that keeps an unscored operator leg working: a REAL call
     # Asterisk could not score is a measurement that came back empty, not a call
     # that never happened. It stays eligible and stays 'unmeasured'.
     unscored = {"ts": float(T + 10), "tag": "operator", "ext": "19",

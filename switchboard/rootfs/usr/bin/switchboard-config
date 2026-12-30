@@ -1550,8 +1550,8 @@ def render_rtpqos_context() -> list:
         # ★ THE HYPHEN IS ESCAPED, AND IT HAS TO BE. Written `A-Za-z0-9_.-`, this
         # silently DROPPED both hyphens from `ann-19-<uuid>`: FILTER reads a
         # hyphen as a range separator, and after the single character `.` it was
-        # taken as the start of a range rather than admitted. Live 2026-09-11
-        # 02:00:36 — an announcement that played in full was recorded under a
+        # taken as the start of a range rather than admitted. Seen
+        # live — an announcement that played in full was recorded under a
         # name its own queued record could not match, and reported as never
         # delivered three minutes later.
         #
@@ -1654,8 +1654,8 @@ def render_rtpqos_context() -> list:
         # ★ A call that never carried media STILL REACHES THE LEDGER. It used to
         # jump straight to done and write nothing, so an abandoned intercom call
         # was indistinguishable from no call at all: three genuine room-to-room
-        # calls occurred in one audit window (Sep 1 23:31, ext 19 -> 14, 15, 16,
-        # each ringing then abandoned before answer) and not one reached the
+        # calls occurred in one audit window (each ringing then
+        # abandoned before answer) and not one reached the
         # ledger. Silence in a quality ledger has to mean "nothing happened", and
         # it did not. The row carries only what is actually known -- who, which
         # leg, how far it got, why it ended -- and invents no metrics.
@@ -1877,8 +1877,7 @@ def render_extensions(opts: dict) -> str:
             # A bare 10-digit dial matches no outbound pattern (direct mode
             # routes only _1NXXNXXXXXX), so it lands here and gets a fast busy
             # identical to a trunk failure or a dead network. A real caller hit
-            # this on 2026-09-01 and redialled 77 s later, having learned
-            # nothing. Split by LENGTH so a genuine mis-dialled extension still
+            # this and redialled, having learned nothing. Split by LENGTH so a genuine mis-dialled extension still
             # gets a plain busy, and a number-shaped dial gets an explanation.
             " same = n(invalid),GotoIf($[${LEN(${EXTEN})} >= 7]?longnum)",
             " same = n,Congestion(5)",

@@ -341,8 +341,8 @@ def load_callqos_legs(path: str | None = None, max_bytes: int = 65536) -> list[d
     dropped them here, so the matcher only ever saw the legs that remained — and
     it accepted a handset record within 90 s of ANY of them. A playback leg that
     ended beside a real call was therefore confirmed BY THAT CALL. The live
-    shape: a wakeup-deliver leg hung up at 13:00:19Z and an operator leg twelve
-    seconds later at 13:00:31Z, so the handset's score for the delivery could
+    shape: a wakeup-deliver leg hung up twelve seconds before an operator leg
+    did, so the handset's score for the delivery could
     ride in on the operator leg. Removing the playback leg removed the only
     thing that could tell the two apart. Matching now keeps it, finds the
     NEAREST leg, and skips the record when that leg is playback."""
@@ -469,7 +469,7 @@ def leg_carries_no_measurement(leg: dict | None) -> bool:
 
     The test is DELIBERATELY NARROW: the leg must both be unable to have carried
     audio (zero duration, or `unreachable`) AND have no transmit figure. An
-    ordinary answered call that Asterisk simply could not score — the 13:00:31Z
+    ordinary answered call that Asterisk simply could not score — one live
     operator leg scored 0.0 on 18 seconds of real audio — is a leg, is still
     matched, and still reads 'unmeasured'. (That 0.0 was its `mes_tx`; since
     v0.116.0 the judgement reads `mes_rx`, which Asterisk likewise leaves at 0.0

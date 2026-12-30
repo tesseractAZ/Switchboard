@@ -761,7 +761,7 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
       Endpoint '19': Could not create dialog to invalid URI '19'
 
     four of them for the cordless, three inside an add-on restart window. On
-    those the alarm-clock escalation woke somebody at 6am to tell them their
+    those the alarm-clock escalation woke somebody to tell them their
     phone had rung twice, which it had not.
 
     The re-ring is now gated on the same endpoint state the first ring is, so
@@ -1237,7 +1237,7 @@ def test_a_take_back_before_any_time_is_a_lead_in():
 def test_a_comma_inside_one_time_does_not_split_it():
     """whisper puts commas and stops inside one time. Each of these reads as it
     did on 0.130.1."""
-    eq("Six, ten, eight a.m.", "06:10")         # live: 6:10 was meant
+    eq("Six, ten, eight a.m.", "06:10")         # seen live
     eq("Six thirty-five, eight, seven.", "06:35")
     eq("Six, thirty a.m.", "06:30")
     eq("Six. Thirty a.m.", "06:30")

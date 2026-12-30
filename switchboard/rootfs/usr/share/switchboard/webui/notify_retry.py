@@ -11,7 +11,7 @@ answering from 19:00 to 19:12 MST, the add-on was already up, and three alerts
 gone. The phones recovered inside the outage, so nothing was missed that time;
 but a phone that went down during a reboot and STAYED down would never have
 raised an alert at all, because its transition had already happened. The
-wake-up scheduler hit the same gap after the 2026-10-04 power cut and keeps its
+wake-up scheduler hit the same gap after an overnight power cut and keeps its
 own retry for MISSED wake-ups (wakeup/scheduler.py, `_pending_missed`); its
 undelivered-wake-up card, the pollers' alerts and anything later use this one.
 

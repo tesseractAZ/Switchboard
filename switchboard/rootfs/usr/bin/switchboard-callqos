@@ -204,7 +204,7 @@ DELIVERED_MIN_TXCOUNT = 50
 # right now: four wake-ups scored `undelivered` with `notify: true` — two that
 # stopped at `extras` having transmitted 704 and 623 packets (14 and 12 seconds
 # of the script), and two that stopped at `greeting` with 59 and 161. All four
-# woke somebody; all four earned a DND-bypassing push at 6am saying they had not.
+# woke somebody; all four earned a DND-bypassing push saying they had not.
 #
 # So the set is DERIVED from the ladder rather than enumerated by hand, which is
 # what let a real stage go missing and a fictional one take its place.
@@ -606,7 +606,7 @@ def build_record(a) -> dict:
     # RECEIVES. Every collapsed score was being judged against the other
     # stream's loss.
     #
-    # Live 2026-09-25T13:02:44Z: a wake-up to the cordless in which the handset
+    # Seen live: a wake-up to the cordless in which the handset
     # reported losing 482 of 1101 packets (43.8 %) of the wake-up audio, and the
     # score for that stream was 20. The filter compared that 20 with the 0 %
     # loss on the handset's microphone, called it a glitch and dropped it. The
@@ -762,7 +762,7 @@ def build_record(a) -> dict:
         #
         # What it cost, measured over this house's 50-day ledger: 5 legs met the
         # alert thresholds and raised nothing at all. The worst was an
-        # announcement at 2026-09-15T00:26:35Z that played in FULL — stage
+        # announcement that played in FULL — stage
         # `complete`, 1114 packets transmitted, 0 % loss in BOTH directions — to
         # the WiFi cordless, with RTT mean 287 ms and an RTT peak of 883 ms.
         # Asterisk's score for the stream it received from the handset (txmes)
