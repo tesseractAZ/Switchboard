@@ -416,7 +416,7 @@ def _parse_one(t: str, ampm):
     # A zero with no other number after it is not a time. whisper writes a
     # breath, a cough or a clipped word as "Oh." / "O." / "0.", and noise as a
     # repetition loop ("Oh, oh, oh."); read as the hour 0 each set 00:00, which
-    # at the change prompt silently REPLACED a 6:30 wake-up with midnight.
+    # at the change prompt silently REPLACED a set wake-up with midnight.
     # "zero zero thirty" (00:30) and "oh oh five" keep their minutes; "oh seven
     # hundred", "seven oh five", "midnight" and a digit clock are read above or
     # never start with a zero.

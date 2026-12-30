@@ -276,7 +276,7 @@ def test_listen_now_says_what_it_recorded() -> None:
 # --------------------------------------------------------------------------- #
 # A status topic named to the operator is answered directly (v0.131.0)
 #
-# 2026-12-20: "Weather." was understood at 16:48:06 and handed over as "status"
+# "Weather." was understood and handed over as "status"
 # alone, so the caller heard the status menu, a beep and a request to say it
 # again; the forecast began 16 s later, 43.5 s into the call.
 # --------------------------------------------------------------------------- #

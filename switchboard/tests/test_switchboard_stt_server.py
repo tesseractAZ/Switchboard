@@ -201,9 +201,9 @@ def test_time_prompt_primes_the_cancel_vocabulary() -> None:
     cancel.", and switchboard-stt's time mode accepts cancel/clear/remove/
     delete/never mind/stop/forget — but
     whisper needs a PRIOR for those words or it returns a sound-alike. Observed
-    live 2026-08-21 05:58:35 and 05:58:51: a caller said "cancel" twice at that
+    live: a caller said "cancel" twice at that
     prompt and got 'Campbell.' then 'Campful.'; neither matched, both attempts
-    were burned, and the 06:00 wake-up they were cancelling stayed set. The
+    were burned, and the wake-up they were cancelling stayed set. The
     lights menu documents the identical failure for "list" ('Left'/'Lift').
     This pins the contract: every word the caller is INVITED to say must appear
     in the prior."""

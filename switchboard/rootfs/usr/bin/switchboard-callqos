@@ -161,7 +161,7 @@ JITTER_PEAK_ALERT_MS = 60.0
 # The stages [wakeup-deliver] sets, IN THE ORDER THE DIALPLAN SETS THEM.
 # switchboard-config's render_wakeup_context() is the definition; this is a copy,
 # and test_wakeup_delivery_verdict keeps the two identical. A stage added there
-# and not here scores as a failed delivery — silently, at six in the morning.
+# and not here scores as a failed delivery — silently.
 WAKEUP_STAGES = ("answering", "scene", "greeting", "time", "extras", "repeat",
                  "complete")
 # ...and the stage from which audio has demonstrably played. The dialplan sets
@@ -185,8 +185,8 @@ SCRIPTED_STAGES = {"wakeup-deliver": (WAKEUP_STAGES, WAKEUP_DELIVERED_FROM),
 #
 # Deliberately a duration and not `> 0`. A handset picked up and dropped inside
 # the codec's own startup can emit a stray packet or two, and the one thing this
-# verdict must never do is launder the 2026-09-02 06:15:22 leg — answered,
-# txcount 0, the sleeper heard silence — into a success. One second is also
+# verdict must never do is launder a silent pickup — answered, txcount 0, the
+# sleeper heard nothing — into a success. One second is also
 # comfortably below both live early-hangups (59 and 161 packets, i.e. 1.2 s and
 # 3.2 s), so it separates "heard the greeting start" from "heard nothing".
 DELIVERED_MIN_TXCOUNT = 50
@@ -204,7 +204,7 @@ DELIVERED_MIN_TXCOUNT = 50
 # right now: four wake-ups scored `undelivered` with `notify: true` — two that
 # stopped at `extras` having transmitted 704 and 623 packets (14 and 12 seconds
 # of the script), and two that stopped at `greeting` with 59 and 161. All four
-# woke somebody; all four earned a DND-bypassing push at 6am saying they had not.
+# woke somebody; all four earned a DND-bypassing push saying they had not.
 #
 # So the set is DERIVED from the ladder rather than enumerated by hand, which is
 # what let a real stage go missing and a fictional one take its place.
@@ -455,7 +455,7 @@ def delivery_failures(tag: str, stage: str, txcount: int) -> list:
     ★ THE ONE PLACE THE RULE LIVES. This program scores the quality ledger from
     it AND writes the delivery ledger the wake-up reconciler reads (see
     record_delivery), so the two cannot disagree about the same leg. They already
-    did — on 2026-09-08 06:12:22 the reconciler called a leg undelivered and
+    did — the reconciler once called a leg undelivered and
     re-rang the phone while the quality ledger, looking at the same numbers,
     could see 59 packets of greeting had reached it.
 
@@ -606,7 +606,7 @@ def build_record(a) -> dict:
     # RECEIVES. Every collapsed score was being judged against the other
     # stream's loss.
     #
-    # Live 2026-09-25T13:02:44Z: a wake-up to the cordless in which the handset
+    # Seen live: a wake-up to the cordless in which the handset
     # reported losing 482 of 1101 packets (43.8 %) of the wake-up audio, and the
     # score for that stream was 20. The filter compared that 20 with the 0 %
     # loss on the handset's microphone, called it a glitch and dropped it. The
@@ -684,7 +684,7 @@ def build_record(a) -> dict:
 
     # ★ THE WORST OUTCOME MUST NOT GET THE QUIETEST SCORE.
     #
-    # Sep 2, 06:15:21. The cordless answered a wake-up call and the far end
+    # Seen live. The cordless answered a wake-up call and the far end
     # dropped one second later, during the Wait that precedes the greeting. The
     # ledger recorded it as:
     #
@@ -762,7 +762,7 @@ def build_record(a) -> dict:
         #
         # What it cost, measured over this house's 50-day ledger: 5 legs met the
         # alert thresholds and raised nothing at all. The worst was an
-        # announcement at 2026-09-15T00:26:35Z that played in FULL — stage
+        # announcement that played in FULL — stage
         # `complete`, 1114 packets transmitted, 0 % loss in BOTH directions — to
         # the WiFi cordless, with RTT mean 287 ms and an RTT peak of 883 ms.
         # Asterisk's score for the stream it received from the handset (txmes)
@@ -1274,8 +1274,8 @@ def post_alert(rec: dict) -> str:
     ★ 2026-09-14 — WHETHER A CARD POSTED WAS UNKNOWABLE. This process runs
     detached with its stdio on /dev/null, the notify call sat in `try: ...
     except: pass`, and its result was thrown away — so ha_client's own failure
-    line went nowhere and the record said only that an alert was CALLED FOR. The
-    13:25:12Z wake-up leg that morning was filed `undelivered` with
+    line went nowhere and the record said only that an alert was CALLED FOR. One
+    live wake-up leg was filed `undelivered` with
     `notify: true`, and nothing anywhere could say whether its card ever reached
     Home Assistant. Every other alerting path in the add-on leaves a trace when a
     post fails; this was the one that did not.
@@ -1375,7 +1375,7 @@ def _parse_args(argv):
 def record_delivery(rec: dict) -> None:
     """Tell the wake-up reconciler that audio reached the handset.
 
-    ★ THE OTHER HALF OF THE 6AM PUSH, and the reason this lives here rather than
+    ★ THE OTHER HALF OF THE FALSE PUSH, and the reason this lives here rather than
     in a second script.
 
     scheduler._reconcile_rings() joins on a `spoken` record, written by the
@@ -1386,7 +1386,7 @@ def record_delivery(rec: dict) -> None:
     the AGI never runs, no `spoken` lands, and ninety seconds later the
     reconciler rings the phone a second time and then pushes a critical,
     DND-bypassing "your wake-up call did not go through" to a person who is
-    already awake because it did. Live on 2026-09-08 at 06:12:22.
+    already awake because it did. Seen live.
 
     The h-extension already knows the answer: 59 transmitted packets at stage
     `greeting`. So the leg reports its own delivery, from the same verdict the

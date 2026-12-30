@@ -171,11 +171,11 @@ def is_another_day(target_epoch, at_epoch: float | None = None) -> bool:
     by default). False for a time later the same day, and for anything that is
     not a positive epoch, which this cannot place on a date at all.
 
-    ★ 2026-12-12 — next_epoch() above moves a time that has already passed to
+    ★ v0.130.3 — next_epoch() above moves a time that has already passed to
     TOMORROW without saying so. During a morning ring, a time spoken a few minutes
-    behind the clock ("seven ten" at 07:16) became a wake-up 23 hours away; the
+    behind the clock became a wake-up 23 hours away; the
     read-back named only the time, and the scheduler took the set as a snooze and
-    stood that morning's alarm down. One answer serves both: the dial-32 read-back
+    stood the alarm down. One answer serves both: the dial-32 read-back
     adds "tomorrow" exactly when this is True, and a set this calls another day is
     not a snooze.
 
@@ -211,9 +211,9 @@ def set_wakeup(ext: str, hhmm: str, now_epoch: float | None = None) -> dict:
 
     ★ THE REPLACEMENT IS REPORTED, NOT JUST PERFORMED (2026-09-15). One entry per
     extension means a second set overwrites the first with no trace anywhere.
-    Live that day: ext 19's 06:20, set at 13:10:35Z, was replaced at 13:15:09Z by
-    a 04:00 one — 4 m 51 s before the first was due. The delivery ledger held
-    `set 06:20` and then nothing: no ring, no cancel. A reader cannot tell that
+    Seen live: a wake-up was replaced by another less than five
+    minutes before the first was due. The delivery ledger held its
+    `set` row and then nothing: no ring, no cancel. A reader cannot tell that
     from a wake-up the scheduler dropped on the floor, which is the failure this
     store's callers most need to be able to rule out.
 

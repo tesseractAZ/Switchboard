@@ -171,7 +171,7 @@ def test_fired_is_logged_only_when_home_assistant_accepted_the_scene() -> None:
 
 
 def test_a_scene_sent_without_an_answer_is_neither_fired_nor_not_fired() -> None:
-    """★ 2026-12-15 04:00: the scene ran, every light came on within 5.7 s, and
+    """★ Seen live: the scene ran, every light came on within 5.7 s, and
     the log said NOT fired. call_service() returns None for a call that was sent
     and not answered in time (v0.130.5): the line says that, and only that."""
     logs = []
@@ -202,7 +202,7 @@ def test_the_milestones_say_what_actually_happened() -> None:
     Through v0.76.0 there was only `answered`, written on the SCENE pass — which
     the dialplan reaches immediately after Answer() and before a single word is
     played. The scheduler joined on it and therefore treated a pickup as a
-    delivery. On 2026-09-02 at 06:15:21 the cordless answered, dropped one
+    delivery. Seen live: the cordless answered, dropped one
     second later during the Wait before the greeting, transmitted ZERO audio
     packets, and the wake-up was filed as answered and consumed.
 
@@ -250,7 +250,7 @@ def test_the_milestone_fires_before_the_time_not_after() -> None:
     is proven to have played. After the greeting, a sleeper who hangs up the
     moment they hear "Good morning" is correctly counted as woken. After
     SayUnixTime, that same person is counted as undelivered and earns a re-ring
-    plus a Do-Not-Disturb-bypassing push at six in the morning.
+    plus a Do-Not-Disturb-bypassing push.
 
     A source scan of the AGI cannot see this; it is a property of the generated
     dialplan, which is where the ordering actually lives.

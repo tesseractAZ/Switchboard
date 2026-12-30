@@ -92,8 +92,8 @@ sound-alike, and a call that understood nothing says the wake-up is still set.**
 
 - **A "cancel" that comes back as another word now cancels.** Telephone audio
   loses most of an "s", and the recogniser wrote "cancel" as "Campbell." and
-  "Campful." on 2026-08-21 and as "Okay, I'm full." and "Campful." on
-  2026-11-23, the second time with the prompt hint added after the first in
+  "Campful." on one call and as "Okay, I'm full." and "Campful." on
+  another, the second time with the prompt hint added after the first in
   place. Both times nothing matched and the wake-up being called off rang. When
   a wake-up is set, a reply shaped like "cancel" (the whole reply, at most two
   words besides fillers such as "okay") now cancels it, as the word does. With
@@ -558,7 +558,7 @@ documentation pass are corrected.**
   that failed should not sound an hour later. Call-quality cards are not
   retried, since each call's recorder runs once and exits; their
   `notify_status` still records `failed`. The missed-wake-up notification keeps
-  the retry it has had since the 2026-10-04 power cut.
+  the retry it has had since 0.108.2.
 ## 0.116.0
 
 **Each call-quality score is judged against its own stream; loss alerts at
@@ -568,7 +568,7 @@ documentation pass are corrected.**
   counters: `rxmes` scores the audio the PBX sends and `txmes` the audio it
   receives, while `rxploss` and `txploss` count the reverse. The filter that
   discards a collapsed score as a re-INVITE glitch paired them by name, so each
-  score was checked against the other stream's loss. A wake-up on 2026-09-25 that
+  score was checked against the other stream's loss. A live wake-up that
   lost 43.8 % of its audio on the way to the cordless scored 20 for that stream;
   the filter compared the 20 with the microphone's 0 % loss and dropped it. Each
   score is now checked against its own stream, and that wake-up's record would
@@ -986,8 +986,8 @@ second wave locks the Asterisk configuration, its spool and the s6 init trees.**
 ## 0.108.2
 
 **A wake-up missed while Switchboard was down is now recorded and reported.**
-On 2026-10-04 a power cut took the host down from 01:46 to 08:15, and an 08:00
-wake-up did not ring. When Switchboard started again it dropped the wake-up as
+An overnight power cut took the host down, and a wake-up due before it came back
+did not ring. When Switchboard started again it dropped the wake-up as
 too late, which is right, but it left no record except one log line. Its single
 notification attempt was made while Home Assistant was still starting, and went
 nowhere.
@@ -1343,7 +1343,7 @@ Bounded at two attempts by default (`announce_retry_attempts` accepts 0 to 3), a
 - Each attempt is recorded as `announce-retry-attempted` with the clip, the attempt number and the handset state that cleared it. The row is written **before** the call is placed and the call is abandoned if it could not be written: an attempt that cannot be counted cannot be limited, and the count lives on disk so a restart cannot hand a clip a fresh budget.
 - When the retry gives up it records `announce-retry-skipped` once, saying why: `too-old`, `budget-exhausted`, `ext-superseded` or `clip-gone`. Neither row is a verdict — `announce-undelivered` / `announce-unsettled` still land, now carrying how many retries there were.
 - The undelivered deadline is now measured from the newest attempt, so a replay that is still ringing or playing is not reported as never delivered.
-- A refused announcement no longer starts the duplicate-suppression window when the registration check **could not judge**. That night the window was armed by an announcement nobody heard, so an identical re-send would have been answered "duplicate" for audio that never existed.
+- A refused announcement no longer starts the duplicate-suppression window when the registration check **could not judge**. In the live case the window was armed by an announcement nobody heard, so an identical re-send would have been answered "duplicate" for audio that never existed.
 - Clip storage and what a legal clip name is now live in one module shared by the web UI and the scheduler, and a replayed clip is re-validated against it: the right name for the right room, a real file inside the announce directory, never a link, and still short enough to play.
 - A restart inside the retry window abandons the retry, deliberately: the clip lives under `/run`, in the container layer the Supervisor discards when it recreates the container at the restart, and a run that may not judge an announcement may certainly not replay one.
 
@@ -1365,7 +1365,7 @@ reasoning was sound, and it was guarding the wrong door: a clip cut short is
 handled somewhere else entirely and never reached the rule. All the rule actually
 silenced was a bad connection to the phone — the same connection the next real
 conversation on it will use. Over the last fifty days it hid five of them. The
-worst was an announcement on the evening of the 14th that played all the way
+worst was an announcement that played all the way
 through, lost not a single packet, and was still arriving at the cordless
 sounding like a bad mobile call, with round trips peaking near nine tenths of a
 second. Nothing else in the house noticed, because the phone was reachable the
@@ -1374,7 +1374,7 @@ which on the same fifty days works out at about three extra cards a month. A cli
 genuinely cut short still stays quiet, and a wake-up call that did not go off
 still wakes you about itself.
 
-**An announcement nobody could check on.** On the evening of the 14th an
+**An announcement nobody could check on.** An
 announcement went to the cordless 8.4 seconds after the add-on restarted, before
 that handset had finished re-registering. It never played, and nothing told you:
 the system has a check for exactly this — is the phone actually there? — but
@@ -1386,9 +1386,9 @@ could tell" used to look identical in the record; they no longer do. An
 announcement the phone system refuses outright is also recorded properly now,
 naming the clip it was about.
 
-**A wake-up that quietly replaced another.** The next morning, a 06:20 wake-up was
-replaced by a 04:00 one less than five minutes before the first was due, and the
-record showed the 06:20 being set and then nothing at all — no ring, no cancel —
+**A wake-up that quietly replaced another.** A wake-up was
+replaced by another less than five minutes before the first was due, and the
+record showed the first being set and then nothing at all — no ring, no cancel —
 which is also exactly what a wake-up the system had lost would look like. A room
 only ever holds one wake-up, so setting a second one quietly discards the first;
 from now on that entry names the time that went away as well as the one that took
@@ -1454,7 +1454,7 @@ That log is readable by Home Assistant administrators and kept for about two day
 
 **The alarm cordless no longer reports "degraded" on a single number nothing else agrees with. The health monitor also stops counting the outside line as a phone, and waits for the cordless after a restart.**
 
-**A poor score from the cordless now needs a second opinion.** The cordless scores the sound quality of every call itself. On 14 September it scored three calls 2.2 out of 5: a question to the assistant and two wake-up settings. Each score raised a "cordless degraded" alert. For those same calls the phone system's own records, built from reports the cordless itself sends, showed no lost audio and excellent quality. Similar calls that morning scored 4.4. Why the cordless does this is still not known.
+**A poor score from the cordless now needs a second opinion.** The cordless scores the sound quality of every call itself. It scored three calls 2.2 out of 5: a question to the assistant and two wake-up settings. Each score raised a "cordless degraded" alert. For those same calls the phone system's own records, built from reports the cordless itself sends, showed no lost audio and excellent quality. Similar calls the same day scored 4.4. Why the cordless does this is still not known.
 
 A low score now marks the cordless "degraded" only when the phone system saw a problem on the same call: at least 1% of the audio sent to the handset lost, or its quality measure below the line where the phone system stops calling a call "good". Otherwise the sensor stays "ok" and still shows the score, marked `last_mos_uncorroborated`. Every low score is also saved once, whether it counted or not, to a private file, `/data/state/cordless-mos.jsonl`. That file is readable by root only, limited to 512 KB, and never copied to the shared folder. It keeps the handset's full record, the call it was matched to, and why it did or did not count, so the cause can be found from real data.
 
@@ -1476,9 +1476,9 @@ The cordless's own call record is now preferred unless another phone's call ende
 
 **Snoozing a ringing wake-up from its own phone no longer brings a second ring and a critical alert, even when the snooze is still being dialled. The wake-up call no longer opens with seconds of silence. And the record now says who set each wake-up.**
 
-All of this was found in a review of the live system's logs from the morning of 14 September.
+All of this was found in a review of a live system's logs.
 
-**Snoozing counted as sleeping through it.** That morning one handset dialled the wake-up code during three of its own ringing wake-ups and set a later time each time. The phone system only asked whether the wake-up call had been heard. So it rang that handset a second time twice, and sent three critical alerts (the kind that sound through Do Not Disturb) saying nobody had picked up. The person getting them had just picked up.
+**Snoozing counted as sleeping through it.** A handset that dialled the wake-up code during its own ringing wake-up and set a later time was treated as unanswered. The phone system only asked whether the wake-up call had been heard. So it rang that handset a second time, and sent critical alerts (the kind that sound through Do Not Disturb) saying nobody had picked up. The person getting them had just picked up.
 
 Now a wake-up set or cancelled on the ringing room's own phone counts as proof somebody is up. The phone is not rung again, no alert is sent, and the ring is recorded as `snoozed` with the new time. The new time then rings and escalates like any other wake-up.
 
@@ -1486,9 +1486,9 @@ A snooze takes about ten seconds to register, because the phone has to hear the 
 
 Changing a wake-up from the dashboard or the operator console does not count, because whoever does that may be setting it for somebody still asleep. Nor does a change made before the ring started. If the record cannot be read, the ring is judged exactly as before.
 
-**Nothing said who had set a wake-up.** The same morning another room's wake-up rang out and raised an alert. Nothing anywhere recorded whether a person had set it, from where, or when. Every set and cancel now writes a line to the delivery record saying where it came from: a phone, the dashboard or the console. A set also records the time it will ring.
+**Nothing said who had set a wake-up.** When a wake-up rang out and raised an alert, nothing anywhere recorded whether a person had set it, from where, or when. Every set and cancel now writes a line to the delivery record saying where it came from: a phone, the dashboard or the console. A set also records the time it will ring.
 
-**Nearly four seconds of silence before the greeting.** When a wake-up call was answered, the phone system fired the room's Home Assistant scene first. It then waited for Home Assistant to reply before saying a word. That was between 1.7 and 3.8 seconds of silence that morning, and longer whenever Home Assistant is slow. One pickup hung up two seconds into it. The scene is now fired in the background the moment the call is answered, and the greeting follows within about a second. The scene still fires if the call is hung up a moment after answering. Before, hanging up during the silence could cut the scene off in the middle of its request.
+**Nearly four seconds of silence before the greeting.** When a wake-up call was answered, the phone system fired the room's Home Assistant scene first. It then waited for Home Assistant to reply before saying a word. That was between 1.7 and 3.8 seconds of silence in the calls measured, and longer whenever Home Assistant is slow. One pickup hung up two seconds into it. The scene is now fired in the background the moment the call is answered, and the greeting follows within about a second. The scene still fires if the call is hung up a moment after answering. Before, hanging up during the silence could cut the scene off in the middle of its request.
 
 **Nobody could tell whether a missed-alarm card had posted.** The helper that posts the "picked up but nothing played" card runs detached from the call, with nowhere to report an error, and it threw away the result. Each call-quality record now says what became of its card: `posted`, `failed`, `disabled` or `skipped`. The copy in the shared folder carries it too. When cards are sent has not changed. The record that a wake-up was heard is now written before the card is attempted, so it never waits on Home Assistant.
 
@@ -1791,10 +1791,10 @@ account of what the software did.
 **The announcement reconciler shipped in 0.98.0 reported its first failure the
 moment it was installed, and it was wrong.**
 
-An announcement went out to the cordless at 6:36 pm and played perfectly — the
+An announcement went out to the cordless and played perfectly — the
 call-quality log scored that call `excellent`. It had been sent by the previous
 version, which did not yet record that an announcement had arrived. When 0.98.0
-was installed nine minutes later, its new reconciler looked back over the
+was installed soon after, its new reconciler looked back over the
 preceding hour, found a request with no matching delivery, and filed "never
 arrived" against an announcement that had worked.
 
@@ -1805,7 +1805,7 @@ by a short-lived helper that a restart kills outright, quite apart from an
 upgrade changing what it writes. Nothing sent before the current run started is
 judged at all.
 
-One incorrect record, timestamped 01:45:14Z on 2026-09-11, is left in the log
+One incorrect record is left in the log
 where it landed. It is an accurate account of what the software did, and the
 log is append-only for exactly that reason.
 
@@ -1818,7 +1818,7 @@ The announce path recorded that Asterisk had *accepted* the request, and six
 different ways for it to be refused, and nothing at all about what happened
 after that. When a handset rings and nobody picks up, no dialplan runs, so
 there is no hangup handler, no call-quality record, and no ledger entry — the
-announcement simply is not there. That happened on 2026-09-01 at 19:05:15: the
+announcement simply is not there. That happened live: the
 cordless rang, was never answered, and the alert vanished without a trace.
 Absence in a delivery log reads as "we never tried", which was the one thing
 that was not true.
@@ -1865,7 +1865,7 @@ and 3.2 seconds of audio; two stopped during the spoken extras, having
 transmitted 14 and 12 seconds. Every one of them reached a sleeper who picked up
 the phone, heard the wake-up, and hung up — and every one was scored
 `undelivered`, re-rang the handset ninety seconds later, and sent a
-Do-Not-Disturb-bypassing push at six in the morning to a person who was already
+Do-Not-Disturb-bypassing push to a person who was already
 awake.
 
 Two separate causes, both fixed here.
@@ -2501,7 +2501,7 @@ after a restart.
 So a wake-up that never rang anybody was recorded as rung, the alarm was used
 up, and ninety seconds later the same request went out again unchecked. Then, if
 that also produced nothing, somebody was woken by a critical alert on their
-phone at six in the morning reading *"The phone rang twice and nobody picked
+phone reading *"The phone rang twice and nobody picked
 up"* — about a phone that had not rung once.
 
 The second attempt now gets the same check the first one does, and is recorded
@@ -2785,9 +2785,9 @@ them, because a detector that cannot fire and a system with no faults produce
 exactly the same silence.
 
 **Every phone in the house dropped at once, and every monitor read healthy.** On
-2026-09-01 at 01:00:07 all eight wired ports on the gateway went unreachable
+2026-09-01 all eight wired ports on the gateway went unreachable
 within fifty seconds, each reporting a round-trip of zero. They came back
-between 01:01:13 and 01:02:06, the first ones at nearly a second and a half of
+within the next two minutes, the first ones at nearly a second and a half of
 latency. For 119 seconds not one antique phone in the house could be reached: an
 incoming call, a wake-up, or a 911 dial would have failed.
 
@@ -2828,10 +2828,10 @@ only a test that reads both files can see them drift.
 The alarm clock. A wake-up call is the only feature here with a hard deadline,
 and the audit found the system was quietest about its worst failure.
 
-**A wake-up that was picked up in silence counted as delivered.** On 2026-09-02
-at 06:15:21 the cordless answered a wake-up and the far end dropped one second
+**A wake-up that was picked up in silence counted as delivered.** In a live
+call, the cordless answered a wake-up and the far end dropped one second
 later, during the pause before the greeting. Asterisk transmitted zero audio
-packets: somebody reached for a ringing phone at six in the morning and heard
+packets: somebody reached for a ringing phone and heard
 nothing at all. The scheduler filed it as ANSWERED and consumed the alarm, and
 every ledger, sensor and notification path read healthy.
 
@@ -2950,10 +2950,10 @@ Four smaller dialplan repairs, and a guard that would have caught the last one.
 **A long misdial now explains itself.** Dialling a bare 10-digit number matches
 no outbound pattern (direct mode routes only `_1NXXNXXXXXX`), so it fell to the
 room test, failed, and produced a fast busy identical to a trunk failure or a
-dead network. A real caller hit this on 2026-09-01 and redialled 77 seconds
-later, having learned nothing. Dials of seven digits or more now hear "that
-number needs a one in front"; a short misdial still gets a plain busy, because a
-mis-typed extension is a different mistake.
+dead network. A real caller hit this and redialled, having learned nothing.
+Dials of seven digits or more now hear "that number needs a one in front"; a
+short misdial still gets a plain busy, because a mis-typed extension is a
+different mistake.
 
 **Inbound calls take one path instead of two.** `[from-trunk]` carried two
 byte-identical `Dial` blocks — one for a call with a DID, one without — so a
@@ -3177,11 +3177,10 @@ Closes five audit findings. Log text only; no service behaviour changes.
 A wake-up call that nobody answers now rings again, and then makes a sound
 somewhere else.
 
-A six-day log audit found the alarm clock failed three times: on 2026-09-02 it
-answered and played **zero audio**, and on 09-03 06:18 and 09-04 06:12 it rang
+A six-day log audit found the alarm clock failed three times: once it
+answered and played **zero audio**, and twice it rang
 out unanswered. Every ledger, sensor and notification path read healthy through
-all three. On one of those mornings the user noticed and hand-set a replacement
-alarm thirteen seconds later; on the other, nothing followed at all.
+all three.
 
 The cause was a mistaken definition of delivery. `originate_wakeup` returns true
 the instant the PBX *accepts* the request — not when the phone rings, and
@@ -3205,8 +3204,8 @@ when the handset itself is the problem.
 
 **`delivery-outcomes.jsonl` finally has a reader.** The v0.67.0 design was written
 down — "a ring-queued record with no matching call record IS the no-answer
-signal" — and then computed by nobody; a grep for it found only writers. The
-2026-09-04 ring-out was sitting correctly recorded in that file and raised
+signal" — and then computed by nobody; a grep for it found only writers. One
+of those ring-outs was sitting correctly recorded in that file and raised
 nothing. `delivery.outcomes_since()` performs the join.
 
 **A new audible path.** `ha_client.notify()` posts to
@@ -3368,7 +3367,7 @@ through still carries it.
 A wake-up that rings out no longer vanishes.
 
 The QoS ledger is written from the dialplan's hangup extension, so it can only
-ever describe a leg that **answered**. The 06:18 wake-up on 2026-09-03 rang
+ever describe a leg that **answered**. One live wake-up rang
 extension 19 and produced no record of any kind — `ring queued=True`,
 `Called 19`, `is ringing`, and then nothing at all for 98 minutes. Nothing
 distinguished *"the phone never rang"* from *"the user ignored it"*, on an alarm
@@ -3818,8 +3817,8 @@ Every change is covered by tests verified against mutants.
 
 Health sensors now say how old they are, and the add-on log is readable again.
 
-**A pushed Home Assistant sensor never expires.** During the whole-host power
-cut of 2026-08-25 the PBX did not exist for 60 minutes 39 seconds — no
+**A pushed Home Assistant sensor never expires.** During a whole-host power
+cut the PBX did not exist for about an hour — no
 extension could dial, the trunk was gone, the gateway was gone. Home Assistant
 history over that hour shows `sensor.switchboard_trunk_health` with exactly two
 rows, both `Registered`, and `sensor.switchboard_cordless_health` with three,
@@ -3866,7 +3865,7 @@ The call-quality ledger now covers every context that carries audio.
   `switchboard-callqos`, so wake-ups, wake-up delivery, paging, announcements
   and the voice menus produced **no record at all**. In one observed window ten
   legs ran and exactly one was logged, and overall the ledger was under-reporting
-  activity roughly fivefold, which is why a 3 a.m. wake-up session traced in the
+  activity roughly fivefold, which is why a wake-up session traced in the
   journal was invisible to it. All six now report.
 
 **Recorded is not the same as alerted.** The three legs the PBX originates to
@@ -3890,7 +3889,7 @@ from.
 
 ## 0.54.0
 
-The 06:00 wake-up on 2026-08-21 played its greeting and the time, then said
+A live wake-up played its greeting and the time, then said
 nothing about the weather — and the logs recorded nothing about why.
 
 **Why it went quiet.** `api.weather.gov` stalled, the fetch hit its 6-second
@@ -3956,7 +3955,7 @@ person fail to use the system.
 - The wake-up flow tells the caller "say a new time, **or say cancel**", and the
   parser accepts cancel/clear/remove/delete/never mind/stop/forget — but the
   recognizer was primed with time vocabulary only, so it had no prior for those
-  words. On 2026-08-21 at 05:58 someone tried to call off a 06:00 wake-up and
+  words. A caller tried to call off a wake-up and
   the transcripts came back **"Campbell."** then **"Campful."** Neither matched,
   both attempts were spent, and the wake-up they were cancelling stayed set.
   The prior now names the word the caller is invited to say. This is the same

@@ -6,13 +6,13 @@ Every call reaches whisper as G.711 at 8 kHz, where most of an /s/ is gone, so
 "cancel" comes back as a word that only sounds like it. Live, at the change
 prompt ("To set a new time, say it now. To cancel, say cancel."):
 
-  2026-08-21 05:58:35  'Campbell.'         -> nothing matched
-  2026-08-21 05:58:51  'Campful.'          -> nothing matched; the 06:00 rang
-  2026-11-23 06:29:45  "Okay, I'm full."   -> nothing matched
-  2026-11-23 06:30:00  'Campful.'          -> nothing matched; the 06:30 rang
+  first call,  1st try  'Campbell.'         -> nothing matched
+  first call,  2nd try  'Campful.'          -> nothing matched; the wake-up rang
+  second call, 1st try  "Okay, I'm full."   -> nothing matched
+  second call, 2nd try  'Campful.'          -> nothing matched; the wake-up rang
 
 The caller said "cancel" each time. The prompt prime added after the first
-morning was in place for the second. switchboard-stt's time_reply now answers
+call was in place for the second. switchboard-stt's time_reply now answers
 CANCEL-LIKE for a reply shaped like "cancel", and the wake-up AGI acts on it
 only when a wake-up is set, which is when cancel was just offered.
 
@@ -233,7 +233,7 @@ def _spoken_times():
             yield f"{h}.{m:02d}."
 
 
-# Live and synthetic renderings of spoken times, as whisper wrote them.
+# Spoken times in the forms whisper writes them.
 WRITTEN_TIMES = [
     "Six thirty-five, eight, seven.", "Five forty a.m.", "Six a.m.",
     "Six twenty a.m.", "Six forty a.m.", "eight a.m.", "Six fifteen a.m.",
@@ -379,9 +379,9 @@ def call(tmp_path):
     return _Call(tmp_path)
 
 
-def test_the_morning_of_2026_11_23_now_cancels(call):
-    """ext 19 had 06:30 set and said "cancel"; the line made it a sound-alike."""
-    call.store.set_wakeup("19", "06:30")
+def test_a_live_sound_alike_now_cancels(call):
+    """A wake-up was set and the caller said "cancel"; the line made it a sound-alike."""
+    call.store.set_wakeup("19", "07:20")
     assert call.dial("19", ["CANCEL-LIKE"]) == 1
     assert call.store.get("19") is None
     assert call.var("WAKEUP_RESULT") == "cancelled"
@@ -403,9 +403,9 @@ def test_a_sound_alike_then_a_time_with_nothing_set_sets_the_time(call):
 
 
 def test_two_misses_with_a_wake_up_set_say_it_is_still_set(call):
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     epoch = call.store.get("19")["target_epoch"]
-    # 06:30 is tomorrow whenever this runs after 06:30, and the opening
+    # 07:20 is tomorrow whenever this runs after 07:20, and the opening
     # read-back says so (v0.130.3).
     tomorrow = ["tomorrow"] if call.store.is_another_day(epoch) else []
     assert call.dial("19", ["", ""]) == 2
@@ -422,7 +422,7 @@ def test_two_misses_with_a_wake_up_set_say_it_is_still_set(call):
 
 
 def test_kept_never_claims_a_wake_up_that_is_gone(call, monkeypatch):
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     real_get = call.store.get
     reads = []
 
@@ -437,7 +437,7 @@ def test_kept_never_claims_a_wake_up_that_is_gone(call, monkeypatch):
 @pytest.mark.parametrize("bad", [OSError("disk"), {"target_epoch": "x"},
                                  {"target_epoch": True}, {"target_epoch": 0}, []])
 def test_kept_with_an_unreadable_or_odd_entry_is_none(call, monkeypatch, bad):
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     real_get = call.store.get
     reads = []
 
@@ -454,7 +454,7 @@ def test_kept_with_an_unreadable_or_odd_entry_is_none(call, monkeypatch, bad):
 
 
 def test_the_literal_word_and_a_time_behave_as_before(call):
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     assert call.dial("19", ["CANCEL"]) == 1
     assert call.var("WAKEUP_RESULT") == "cancelled" and call.store.get("19") is None
     assert call.dial("19", ["07:15"]) == 1
@@ -466,7 +466,7 @@ def test_the_literal_word_and_a_time_behave_as_before(call):
 
 def test_an_unknown_answer_is_a_miss_not_a_cancel(call):
     """Anything that is not exactly CANCEL, CANCEL-LIKE or HH:MM changes nothing."""
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     assert call.dial("19", ["cancel", "CANCEL-LIKE?"]) == 2
     assert call.var("WAKEUP_RESULT") == "kept" and call.store.get("19") is not None
 
@@ -534,7 +534,7 @@ def test_a_recording_with_speech_is_transcribed_and_leaves_no_words(call, monkey
 
 
 def test_the_agi_decision_log_holds_no_words(call, capsys):
-    call.store.set_wakeup("19", "06:30")
+    call.store.set_wakeup("19", "07:20")
     capsys.readouterr()
     call.dial("19", ["CANCEL-LIKE"])
     err = capsys.readouterr().err

@@ -2594,9 +2594,8 @@ def warmup_holdouts(summ: dict, wired: list | None,
     only, on the grounds that "the cordless is often asleep". That stopped being
     true: ext 19 was Reachable on all 363 steady rows of the audit window, and
     with a 120 s registration expiry it re-registers 38-53 s after Asterisk is
-    ready. On the last three restarts (2026-09-12 01:57:48Z, 2026-09-13
-    16:07:29Z, 2026-09-14 03:10:12Z) warm-up settled with `down: ["19"]` and
-    slept 300 s. After the 09-14 one link_19 read offline for 5 m 15 s — 4 m 38 s
+    ready. On three restarts in a row warm-up settled with `down: ["19"]` and
+    slept 300 s. After the last one link_19 read offline for 5 m 15 s — 4 m 38 s
     of it after the phone was back, because the next sample was a full interval
     away.
 

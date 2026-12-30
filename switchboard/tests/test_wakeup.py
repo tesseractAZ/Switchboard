@@ -193,7 +193,7 @@ def test_every_wakeup_attempt_leaves_a_record(tmp_path) -> None:
     """A wake-up that rings out must not vanish.
 
     The QoS ledger is written from the dialplan's hangup extension, so it can
-    only ever describe a leg that ANSWERED. The 06:18 wake-up on 2026-09-03 rang
+    only ever describe a leg that ANSWERED. One live wake-up rang
     ext 19 and produced no record of any kind -- "ring queued=True", "Called 19",
     "is ringing", then silence for 98 minutes. Nothing distinguished "the phone
     never rang" from "the user ignored it", on an alarm clock.
@@ -212,7 +212,7 @@ def test_every_wakeup_attempt_leaves_a_record(tmp_path) -> None:
     real = delivery.OUTCOME_PATH
     delivery.OUTCOME_PATH = str(out)
     try:
-        delivery.record("19", "wakeup", "ring-queued", hhmm="06:18", ring_seconds=60)
+        delivery.record("19", "wakeup", "ring-queued", hhmm="07:05", ring_seconds=60)
         delivery.record("14", "wakeup", "deferred", hhmm="07:00",
                         device_state="In use")
         delivery.record("19", "wakeup", "originate-refused", hhmm="06:30")
@@ -225,7 +225,7 @@ def test_every_wakeup_attempt_leaves_a_record(tmp_path) -> None:
     check("wakeup record: every line is dated", all(r.get("ts") for r in recs))
     check("wakeup record: the ring is recorded",
           recs[0]["kind"] == "wakeup" and recs[0]["outcome"] == "ring-queued")
-    check("wakeup record: it carries the scheduled time", recs[0]["hhmm"] == "06:18")
+    check("wakeup record: it carries the scheduled time", recs[0]["hhmm"] == "07:05")
     check("wakeup record: and the ring window, so a no-answer is datable",
           recs[0]["ring_seconds"] == 60)
     check("wakeup record: a deferral is recorded, not just logged",
@@ -308,7 +308,7 @@ def test_tick_records_the_attempt_it_actually_made(tmp_path) -> None:
         class _Store:
             @staticmethod
             def due(now):
-                return ([("19", {"hhmm": "06:18", "target_epoch": now}),
+                return ([("19", {"hhmm": "07:05", "target_epoch": now}),
                          ("14", {"hhmm": "07:00", "target_epoch": now})], [])
             @staticmethod
             def cancel_if(ext, epoch): return True
@@ -341,7 +341,7 @@ def test_tick_records_the_attempt_it_actually_made(tmp_path) -> None:
     check("tick: it is recorded as a queued ring",
           by_ext.get("19", {}).get("outcome") == "ring-queued")
     check("tick: with the scheduled time, so a no-answer is datable",
-          by_ext.get("19", {}).get("hhmm") == "06:18")
+          by_ext.get("19", {}).get("hhmm") == "07:05")
     check("tick: the DEFERRED wake-up is recorded too", "14" in by_ext)
     check("tick: named as deferred, with the state that caused it",
           by_ext.get("14", {}).get("outcome") == "deferred"
@@ -355,8 +355,8 @@ def test_tick_records_the_attempt_it_actually_made(tmp_path) -> None:
 # THE FAILURE THIS PINS. `ami.originate_wakeup` returns True the moment AMI
 # accepts the request. The scheduler treated that as delivery — it wrote
 # `ring-queued` and consumed the wake-up — so a ring-out and a wake-up that
-# actually woke somebody produced byte-identical records. Measured on the live
-# system: 2026-09-03 06:18 and 2026-09-04 06:12 both rang ext 19 unanswered and
+# actually woke somebody produced byte-identical records. Measured on a live
+# system: two wake-ups rang ext 19 unanswered and
 # every ledger read healthy.
 #
 # [wakeup-deliver] runs ONLY on answer and now records `answered`, so the two
@@ -437,7 +437,7 @@ def test_ringout_is_detected_and_rung_again(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": False}
 
     # Too early to judge — the phone may still be ringing.
     sched._reconcile_rings(t0 + sched.RETRY_AFTER - 1)
@@ -457,8 +457,8 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
     v0.77.0 — this used to record only `answered` and assert no escalation. That
     made it the control for the WRONG claim: `answered` is written the instant
     the leg is picked up, before a word is played, so the test was asserting
-    that a pickup is a delivery. It is not, and the difference was live on
-    2026-09-02 at 06:15:21. The control now records the milestone that means the
+    that a pickup is a delivery. It is not, and the difference was seen
+    live. The control now records the milestone that means the
     time was actually spoken; `test_a_wakeup_answered_in_silence_escalates`
     covers the case this one used to swallow.
     """
@@ -486,7 +486,7 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": False}
     # [wakeup-deliver] ran to the point where the greeting and the time have
     # both played — the sleeper demonstrably heard it.
     delivery.record("19", "wakeup", "answered")
@@ -501,7 +501,7 @@ def test_a_delivered_wakeup_is_never_escalated(tmp_path):
 def test_a_wakeup_answered_in_silence_escalates(tmp_path):
     """The single worst outcome this feature has, and it read as a success.
 
-    2026-09-02 06:15:21 MST. asterisk.log: `PJSIP/19-00000002 answered` ->
+    Seen live. asterisk.log: `PJSIP/19-00000002 answered` ->
     `Set(SW_STAGE=scene)` -> `Wait("1")` -> `Spawn extension (wakeup-deliver, s,
     7) exited non-zero`. The far end dropped one second after answering, during
     the Wait that precedes the greeting. Telemetry on that leg: `billsec=0
@@ -544,7 +544,7 @@ def test_a_wakeup_answered_in_silence_escalates(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:20",
                             "started": t0, "since": t0, "retried": False}
     delivery.record("19", "wakeup", "answered")     # picked up...
     # ...and nothing else. No `spoken`: the greeting never played.
@@ -584,14 +584,14 @@ def test_two_unanswered_rings_escalate_audibly(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": True}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": True}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
 
     check("escalate: a second unanswered ring pushes to the phone", len(pushes) == 1)
     check("escalate: the push is CRITICAL so it sounds through Do Not Disturb",
           pushes and pushes[0]["critical"] is True)
     check("escalate: it names the time so the message is actionable",
-          pushes and "06:18" in pushes[0]["msg"])
+          pushes and "07:05" in pushes[0]["msg"])
     check("escalate: no duplicate drawer card when the push succeeded", cards == [])
     check("escalate: tracking stops after the final verdict", "19" not in sched._ringing)
 
@@ -613,7 +613,7 @@ def test_push_failure_falls_back_to_the_drawer_card(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": True}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": True}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
     check("escalate: a failed push falls back to the notification card", len(cards) == 1)
 
@@ -680,7 +680,7 @@ def test_an_unwritable_ledger_is_not_read_as_nobody_answered(tmp_path):
 
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": False}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
 
     check("an unwritable ledger does not trigger a second ring", rings == [])
@@ -690,7 +690,7 @@ def test_an_unwritable_ledger_is_not_read_as_nobody_answered(tmp_path):
     # And the control: with a writable ledger the same setup DOES escalate, so
     # the guard cannot be a blanket "never escalate".
     delivery.is_writable = lambda: True
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:18", "started": t0, "since": t0, "retried": False}
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:05", "started": t0, "since": t0, "retried": False}
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)
     check("a WRITABLE ledger still detects the ring-out", rings == ["19"])
 
@@ -761,7 +761,7 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
       Endpoint '19': Could not create dialog to invalid URI '19'
 
     four of them for the cordless, three inside an add-on restart window. On
-    those the alarm-clock escalation woke somebody at 6am to tell them their
+    those the alarm-clock escalation woke somebody to tell them their
     phone had rung twice, which it had not.
 
     The re-ring is now gated on the same endpoint state the first ring is, so
@@ -790,7 +790,7 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
     sched.ami, sched.ha_client = _AMIUnavailable, _HA
     t0 = 1_000_000.0
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:20",
                             "started": t0, "since": t0, "retried": False}
 
     sched._reconcile_rings(t0 + sched.RETRY_AFTER + 1)     # first judgement
@@ -847,7 +847,7 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
         "get_endpoints": staticmethod(
             lambda: [{"name": "19", "state": "Not in use"}])})
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "06:15",
+    sched._ringing["19"] = {"target_epoch": t0, "hhmm": "07:20",
                             "started": t0, "since": t0, "retried": False}
     # Pass 1: the handset is available, so the re-ring goes out and the code —
     # not the fixture — records that it did.
@@ -864,8 +864,8 @@ def test_the_escalation_does_not_claim_a_ring_that_never_happened(tmp_path):
 
 
 def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
-    """2026-10-04: a power cut took the host down from 01:46 to 08:15. At 08:15 the
-    scheduler found the 08:00 wake-up already missed, logged one line, and made ONE
+    """After an overnight power cut the
+    scheduler found a wake-up already missed, logged one line, and made ONE
     notify attempt while Home Assistant Core was still booting — so the miss left
     no ledger row and no notification. Now: a `missed` row with the cause, and a
     notification retried every tick until Home Assistant accepts it."""
@@ -920,7 +920,7 @@ def test_a_missed_wakeup_is_recorded_and_its_notification_retried(tmp_path):
         def due(cls, now):
             if cls.first:
                 cls.first = False
-                return ([], [("19", {"hhmm": "08:00", "target_epoch": started - 900}),   # before start
+                return ([], [("19", {"hhmm": "06:45", "target_epoch": started - 900}),   # before start
                              ("14", {"hhmm": "07:00", "target_epoch": started + 1})])    # while running
             return ([], [])
 
@@ -1237,7 +1237,7 @@ def test_a_take_back_before_any_time_is_a_lead_in():
 def test_a_comma_inside_one_time_does_not_split_it():
     """whisper puts commas and stops inside one time. Each of these reads as it
     did on 0.130.1."""
-    eq("Six, ten, eight a.m.", "06:10")         # live 2026-12-09: 6:10 was meant
+    eq("Seven, ten, eight a.m.", "07:10")
     eq("Six thirty-five, eight, seven.", "06:35")
     eq("Six, thirty a.m.", "06:30")
     eq("Six. Thirty a.m.", "06:30")

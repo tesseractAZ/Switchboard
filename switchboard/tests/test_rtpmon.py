@@ -2629,7 +2629,7 @@ def test_the_outage_latch_round_trips_and_degrades_safely() -> None:
     import io
     d = tempfile.mkdtemp(prefix="sb-outage-")
     p = os.path.join(d, "sub", "link-outage.json")
-    now = 1794103912.0
+    now = 1794103900.0
     check("latch: a missing file is not alerted", pm.load_outage_alerted(p, now) is False)
     check("latch: written, nested directory created",
           pm.save_outage_state(True, now - 60, p, announced=True))
@@ -3692,7 +3692,7 @@ def test_an_outage_latch_saved_without_a_boot_is_judged_as_before() -> None:
 def test_the_outage_latch_carries_the_boot_and_is_trusted_only_on_its_own() -> None:
     import io
     p = _outage_file()
-    now = 1794103912.0
+    now = 1794103900.0
     check("boot id: the kernel's", pm.BOOT_ID_PATH == "/proc/sys/kernel/random/boot_id")
     f = os.path.join(os.path.dirname(p), "boot_id")
     with open(f, "w", encoding="ascii") as fh:
@@ -3835,7 +3835,7 @@ def test_an_outage_save_never_writes_through_a_name_planted_beside_the_file(tmp_
     victim.write_text("not rtpmon's", encoding="utf-8")
     p = tmp_path / "link-outage.json"
     os.symlink(victim, str(p) + ".tmp")
-    now = 1794103912.0
+    now = 1794103900.0
     check("planted: the save succeeds",
           pm.save_outage_state(True, now, str(p), announced=True, boot=_BOOT_A) is True)
     check("planted: the file the link points at is untouched",

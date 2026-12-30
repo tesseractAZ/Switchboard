@@ -84,7 +84,7 @@ RETRY_OPTION_MAX = 600
 PUSH_TARGET = os.environ.get("WAKEUP_PUSH_TARGET", "mobile_app_iphone").strip()
 # ★ 2026-09-14 — how long a ring's verdict may wait for a snooze that is still
 # being DIALLED. The dial-42 AGI writes its `set`/`cancelled` row only once the
-# recogniser has heard a time: about 11 s after dialling on that morning's
+# recogniser has heard a time: about 11 s after dialling on live
 # evidence, and two attempts of a 7 s recording and its recognition come to about
 # 75 s at worst. While the room's own phone is on a call, _reconcile_rings()
 # waits this long at most for that row, then judges exactly as before. A literal,
@@ -228,7 +228,7 @@ def _escalate(ext: str, hhmm: str, detail: str, reason: str, attempt: int) -> No
     stopped: a re-ring the handset was not available for, a re-ring the PBX
     refused, and an originate refused before the phone ever rang. All three are
     a missed alarm clock, and all three were silent — the row is in a file
-    nobody reads at 6am.
+    nobody reads when an alarm fails.
 
     The give-away was in the code itself. The wording below for "the second
     attempt was not made" was UNREACHABLE: `retried` is set True only in the
@@ -304,8 +304,8 @@ def _reconcile_rings(now: float) -> None:
     anyone picks it up. The scheduler treated that as delivery: it wrote
     `ring-queued` and immediately consumed the wake-up. So a wake-up that rang
     out and one that woke somebody produced byte-identical records, and the
-    entry was gone either way. Measured on this system: 2026-09-03 06:18 and
-    2026-09-04 06:12 both rang ext 19 unanswered, and every ledger, sensor and
+    entry was gone either way. Measured live: two wake-ups
+    rang ext 19 unanswered, and every ledger, sensor and
     notification path read healthy through both.
 
     The answer is now knowable because [wakeup-deliver] -- which the dialplan
@@ -344,8 +344,8 @@ def _reconcile_rings(now: float) -> None:
         #
         # `answered` is written the instant the leg is picked up, before a word
         # is played, so it proves a pickup and not a delivery. Judging on it
-        # filed the single worst outcome this feature has as a success: on
-        # 2026-09-02 at 06:15:21 the cordless answered, dropped one second later
+        # filed the single worst outcome this feature has as a success: seen
+        # live, the cordless answered, dropped one second later
         # during the Wait before the greeting, transmitted ZERO audio packets,
         # and was recorded ANSWERED and consumed. `spoken` is written only after
         # the greeting and the time have both played.
@@ -367,7 +367,7 @@ def _reconcile_rings(now: float) -> None:
                 # the channel drops, the AGI never runs, and ninety seconds later
                 # this function rang the phone again and then pushed a critical
                 # DND-bypassing "it did not go through" at a person who was
-                # already up. Live 2026-09-08 06:12:22 — and the h-extension
+                # already up. Seen live — and the h-extension
                 # could see 59 transmitted packets of greeting on that very leg.
                 #
                 # switchboard-callqos writes AUDIO_DELIVERED from that
@@ -394,13 +394,12 @@ def _reconcile_rings(now: float) -> None:
             continue
         # ★ 2026-09-14 — THE ROOM ANSWERED BY SNOOZING.
         #
-        # Ext 19 dialled 42 during three of that morning's rings (12:42:13Z,
-        # 13:10:20Z, 13:20:35Z) and each time spoke a later time into the
-        # handset. Nothing here looked. The join above reads only the delivery
-        # milestones, so this function rang the phone again after two of those
-        # snoozes and sent three critical, Do-Not-Disturb-bypassing pushes saying
-        # nobody had picked up — to the person who had just picked it up to say
-        # when to call back.
+        # Seen live: ext 19 dialled 42 during three of its own rings and each
+        # time spoke a later time into the handset. Nothing here looked. The
+        # join above reads only the delivery milestones, so this function rang
+        # the phone again after two of those snoozes and sent three critical,
+        # Do-Not-Disturb-bypassing pushes saying nobody had picked up — to the
+        # person who had just picked it up to say when to call back.
         #
         # A set or cancel dialled on THIS room's own phone at or after this ring
         # started proves somebody is at that phone and awake. Standing down loses
@@ -462,8 +461,8 @@ def _reconcile_rings(now: float) -> None:
         # ★ ...AND A SNOOZE STILL BEING DIALLED (review of the fix above).
         #
         # The row that check reads lands when the dial-42 AGI has heard a time,
-        # about 11 s after the room dialled (12:42:13 -> 12:42:25Z, 13:10:20 ->
-        # 13:10:31Z and 13:20:35 -> 13:20:46Z that morning). A judging tick
+        # about 11 s after the room dialled (12, 11 and 11 s in three live
+        # calls). A judging tick
         # inside that call found no row and went straight on: the room read
         # "In use", so the re-ring was skipped and a critical push said nobody
         # had picked up — seconds before the set landed. On a wired phone that is
@@ -597,8 +596,8 @@ def _reconcile_rings(now: float) -> None:
                   # claim the scheduler cannot support. An Async Originate returns
                   # success the moment AMI accepts it; if Asterisk then fails to
                   # create the dialog (five such ERRORs are in the durable log) the
-                  # phone never rang at all, and the person woken by this push at
-                  # 6am was being told something false about their own house.
+                  # phone never rang at all, and the person woken by this push
+                  # was being told something false about their own house.
                   _second_ring_story(answered, dialled, r.get("first_ring")),
                   reason="answered-silent" if answered else "no-answer",
                   attempt=2)
@@ -613,7 +612,7 @@ def _reconcile_announcements(now: float, recs: list | None = None) -> None:
     distinct REFUSALS. It has never had a way to record that an accepted
     announcement was answered, or that it was not. So an announcement that rings
     a handset nobody picks up runs no dialplan at all: no `h` extension, no QoS
-    record, no ledger row of any kind. Live on 2026-09-01 at 19:05:15 — `Called
+    record, no ledger row of any kind. Seen live — `Called
     19`, `is ringing`, AMI hung it up four seconds later, and the announcement is
     absent from BOTH ledgers. Absence in a delivery ledger reads as "we never
     tried", which is the one thing that was not true.
@@ -751,7 +750,7 @@ def _retire_announcement(cand: dict, reason: str, seen: dict | None,
 def _retry_announcements(now: float, recs: list | None = None) -> None:
     """Replay an announcement whose audio never played, while that still helps.
 
-    ★ THE OWNER'S DECISION (2026-09-15), after the third occurrence of one shape:
+    ★ THE RULE, adopted after the third occurrence of one shape:
     an announcement was queued to the cordless 8.4 s after an add-on restart,
     before that handset had re-registered; Asterisk logged `Could not create
     dialog to invalid URI '19'`, no channel existed, no audio played, and the only
@@ -764,8 +763,8 @@ def _retry_announcements(now: float, recs: list | None = None) -> None:
     `not_before=_STARTED`, already owns the settling window, already reads
     endpoint states and already originates. Decisively, it SURVIVES the restart
     that causes this defect: a retry held in the webui's own process would be
-    killed by the next deploy, and the evidence for this one is a deploy storm —
-    four releases in 29 minutes, plus a restart eight minutes later.
+    killed by the next deploy, and the evidence for this one is several
+    releases and restarts close together.
 
     ★ WHAT MAKES A REPLAY SAFE, in order, because the ORDER is the guarantee:
       1. the ledger, alone: a clip with any ANNOUNCE_TERMINAL row — above all the
@@ -1024,8 +1023,8 @@ def _record_retry_failure(cand: dict, attempt: int, reason: str,
 
 # Missed-wake-up notifications that Home Assistant has not accepted yet, by ext.
 # ★ A SINGLE ATTEMPT IS NOT ENOUGH. This scheduler starts in the services phase,
-# before Home Assistant Core. After a power cut (2026-10-04: host down 01:46 to
-# 08:15) the first tick finds the morning's wake-up already missed and reports it
+# before Home Assistant Core. After an overnight power cut
+# the first tick finds the morning's wake-up already missed and reports it
 # while Core is still booting — the one notify went nowhere and the miss stayed
 # invisible. So a notification is kept and retried until notify() reports
 # success, for up to NOTIFY_RETRY_FOR seconds: on every tick, or, with several
@@ -1186,7 +1185,7 @@ def _place_calls(now: float) -> None:
         # Record the ATTEMPT, not just the log line. The QoS ledger is written
         # from the dialplan's hangup extension, so it can only ever describe a
         # leg that ANSWERED -- a wake-up that rings out leaves nothing there at
-        # all. The 06:18 wake-up on 2026-09-03 rang ext 19 and produced no
+        # all. One live wake-up rang ext 19 and produced no
         # record of any kind: "ring queued=True", "Called 19", "is ringing",
         # then silence for 98 minutes. Nothing distinguished "the phone never
         # rang" from "the user ignored it", on an alarm clock.

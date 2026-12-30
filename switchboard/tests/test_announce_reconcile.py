@@ -9,7 +9,7 @@ what happened after acceptance.
 
 That matters because an announcement that rings a handset nobody answers runs no
 dialplan at all: `[switchboard-announce-play]` is never entered, so there is no
-`h` extension, no rtpqos, no QoS row. Live on 2026-09-01 at 19:05:15 — `Called
+`h` extension, no rtpqos, no QoS row. Seen live — `Called
 19`, `is ringing`, AMI hung it up four seconds later. The announcement appears in
 NEITHER ledger, and absence in a delivery ledger reads as "we never tried".
 
@@ -507,11 +507,11 @@ def test_a_raising_reconciler_cannot_stop_wake_up_calls():
 def test_nothing_queued_before_this_process_started_is_judged(tmp_path):
     """★ THE REGRESSION, from the live incident that produced it.
 
-    2026-09-11T01:36:24Z: an announcement was queued to ext 19 under v0.97.0,
+    An announcement was queued to ext 19 under v0.97.0,
     whose hangup extension did not name the clip and whose sink wrote no delivery
     record. It PLAYED — the call-quality ledger scored that leg `excellent`.
-    v0.98.0 was deployed at 01:45, its reconciler looked back an hour, found a
-    queued record with no resolving half, and filed `announce-undelivered`
+    v0.98.0 was deployed soon after, its reconciler looked back an hour,
+    found a queued record with no resolving half, and filed `announce-undelivered`
     against an announcement that had worked.
 
     A longer horizon does not fix that; nothing would have appeared however long
@@ -583,7 +583,7 @@ def test_the_process_start_is_actually_stamped():
 
 # --------------------------------------------------------------------------- #
 # 7. ★ The join key crossed the dialplan boundary and came back different.
-#    Found by a live test fire, 2026-09-11. Every fixture here is that incident.
+#    Found by a live test fire. Every fixture here is that incident.
 # --------------------------------------------------------------------------- #
 LIVE_QUEUED = "ann-19-1b411fcd0c42455d9816c29ae1f581e4"     # what app.py wrote
 LIVE_ARRIVED = "ann191b411fcd0c42455d9816c29ae1f581e4"      # what the dialplan delivered
@@ -592,9 +592,9 @@ LIVE_ARRIVED = "ann191b411fcd0c42455d9816c29ae1f581e4"      # what the dialplan 
 def test_the_live_mangled_pair_still_joins(tmp_path):
     """★ THE INCIDENT.
 
-    02:00:27  originate-queued      sound=ann-19-1b411fcd...
-    02:00:36  audio-delivered       sound=ann191b411fcd...     stage=complete, 389 packets
-    02:03:44  announce-undelivered  sound=ann-19-1b411fcd...
+    t=0     originate-queued      sound=ann-19-1b411fcd...
+    t=9 s   audio-delivered       sound=ann191b411fcd...     stage=complete
+    t=197 s announce-undelivered  sound=ann-19-1b411fcd...
 
     The announcement played in full and was reported as never delivered 197
     seconds later, because `FILTER(A-Za-z0-9_.-,...)` reads a hyphen as a range
@@ -731,12 +731,12 @@ def test_the_announce_charset_reaches_asterisk_escaped():
 # 9. ★ The post-restart settling window. Asterisk comes back slower than we do.
 # --------------------------------------------------------------------------- #
 def test_an_announcement_queued_while_the_pbx_restarts_is_not_called_a_failure(tmp_path):
-    """★ THE INCIDENT, 2026-09-11.
+    """★ THE INCIDENT.
 
-    Asterisk booted at 02:14:38Z. An announcement was queued at 02:14:56Z — 18
-    seconds later — and failed with `Could not create dialog to invalid URI '19'`
-    because the handset had not re-registered yet. At 02:17:57Z the reconciler
-    filed `announce-undelivered`.
+    An announcement was queued 18 seconds after Asterisk booted, and failed with
+    `Could not create dialog to invalid URI '19'` because the handset had not
+    re-registered yet. Three minutes later the reconciler filed
+    `announce-undelivered`.
 
     That record is TRUE and useless: the cause is a restart the operator just
     performed. Over the same ledger the handset was unreachable in 2 of 1,714
@@ -842,9 +842,9 @@ def test_the_settling_window_matches_the_fleet_monitors_own_cap():
 
 
 # --------------------------------------------------------------------------- #
-# 8. ★ The 2026-09-15 rows, and what the reconciler must go on doing.
+# 8. ★ The guard-unjudged rows, and what the reconciler must go on doing.
 #
-# 01:42:12Z, 8.4 s after an add-on restart: the pre-flight guard could not read
+# Live, 8.4 s after an add-on restart: the pre-flight guard could not read
 # the device state, the announcement went out anyway, and the clip never played.
 # The ledger now also carries `announce-guard-unjudged` for that, written BEFORE
 # the Originate and alongside the queued row rather than instead of it.
@@ -906,11 +906,12 @@ def test_an_originate_that_failed_creates_no_work(tmp_path):
 def test_inside_the_settling_window_unsettled_still_wins(tmp_path):
     """★ THE LIVE SEQUENCE, END TO END, THROUGH THE SCHEDULER.
 
-    01:42:12Z guard-unjudged + originate-queued, 8 s after the add-on came up;
-    01:45:25Z the reconciler's verdict. That verdict was `announce-unsettled`
-    and it must stay `announce-unsettled`: the cause was a restart the operator
-    had just performed, and `announce-undelivered` would be true and useless.
-    The new row sits in the same join and must not change which branch wins.
+    guard-unjudged + originate-queued 8 s after the add-on came up; the
+    reconciler's verdict about three minutes later. That verdict was
+    `announce-unsettled` and it must stay `announce-unsettled`: the cause was a
+    restart the operator had just performed, and `announce-undelivered` would be
+    true and useless. The new row sits in the same join and must not change which
+    branch wins.
     """
     mod = _delivery(tmp_path)
     sched = _load_scheduler(mod)
@@ -934,11 +935,11 @@ def test_inside_the_settling_window_unsettled_still_wins(tmp_path):
 
 
 def test_the_new_rows_never_escalate_or_push(tmp_path):
-    """★ Observability only — an owner decision, and the one thing these rows
+    """★ Observability only, by decision, and the one thing these rows
     must NOT do.
 
     An announcement has no deadline; an alarm clock does. A guard that could not
-    judge is a note for a reader, not a reason to wake anybody at 01:42.
+    judge is a note for a reader, not a reason to wake anybody.
     """
     mod = _delivery(tmp_path)
     sched = _load_scheduler(mod)

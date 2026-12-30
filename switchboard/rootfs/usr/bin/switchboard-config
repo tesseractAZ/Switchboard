@@ -939,8 +939,8 @@ def render_wakeup_context() -> list[str]:
         # ★ 2026-09-14 — ...BUT IT MUST NOT HOLD THE GREETING HOSTAGE. The AGI
         # used to CALL Home Assistant and wait for the answer, then Wait(1),
         # before a word was played: 1.7 to 3.8 s of dead air after every pickup
-        # that morning, longer whenever HA is slow (ha_client allows 5 s per
-        # attempt). At 13:25:10Z a pickup hung up 2.0 s into that silence, and
+        # measured, longer whenever HA is slow (ha_client allows 5 s per
+        # attempt). One pickup hung up 2.0 s into that silence, and
         # the AGI was cut off inside the HTTP call — Asterisk SIGHUPs an AGI on
         # hangup — so the ordering above was protecting less than it claimed.
         #
@@ -960,10 +960,10 @@ def render_wakeup_context() -> list[str]:
         # at which audio has demonstrably reached the sleeper. The scheduler
         # joins on the record this writes; before it, the join was on `answered`,
         # which is written on Answer() before a word is played, so a wake-up that
-        # was picked up in silence was filed as delivered (live: 2026-09-02
-        # 06:15:21, txcount=0). Putting it after SayUnixTime instead would make
+        # was picked up in silence was filed as delivered (seen live,
+        # txcount=0). Putting it after SayUnixTime instead would make
         # the ordinary "pick up, hear the greeting, hang up" look undelivered and
-        # earn a DND-bypassing push at six in the morning.
+        # earn a DND-bypassing push.
         " same = n,AGI(switchboard-wakeup-deliver.agi,heard)",
         " same = n,Set(SW_STAGE=time)",
         " same = n,SayUnixTime(,,IMp)",
@@ -1493,7 +1493,7 @@ def rtpqos_h(tag: str) -> list:
     # to start a range from. Spelled `A-Za-z0-9_.-`, where the hyphen follows the
     # single character `.`, the same construct silently DROPPED both hyphens from
     # an announcement's clip name and broke the reconciler that joins on it
-    # (live 2026-09-11 02:00:36). Position decided the outcome, not any rule a
+    # (seen live). Position decided the outcome, not any rule a
     # reader could infer from the charset, so both sites now use the spelling the
     # FILTER documentation actually gives for a literal hyphen.
     return [f"exten = h,1,NoOp(rtpqos {tag})",
@@ -1550,8 +1550,8 @@ def render_rtpqos_context() -> list:
         # ★ THE HYPHEN IS ESCAPED, AND IT HAS TO BE. Written `A-Za-z0-9_.-`, this
         # silently DROPPED both hyphens from `ann-19-<uuid>`: FILTER reads a
         # hyphen as a range separator, and after the single character `.` it was
-        # taken as the start of a range rather than admitted. Live 2026-09-11
-        # 02:00:36 — an announcement that played in full was recorded under a
+        # taken as the start of a range rather than admitted. Seen
+        # live — an announcement that played in full was recorded under a
         # name its own queued record could not match, and reported as never
         # delivered three minutes later.
         #
@@ -1615,7 +1615,7 @@ def render_rtpqos_context() -> list:
         # correct and stays, but it runs AFTER the reads it exists to avoid.
         #
         # v0.77.0 gated on CHANGELOG(audionativeformat) here and that was WRONG,
-        # proven on a live call (2026-09-06 13:16:57):
+        # proven on a live call:
         #   [s@switchboard-rtpqos:2] GotoIf("PJSIP/19-...", "0?nomedia")
         # It evaluated FALSE. The channel running this h-extension is the CALLING
         # party — it negotiated a format perfectly well when it dialled in. What
@@ -1654,8 +1654,8 @@ def render_rtpqos_context() -> list:
         # ★ A call that never carried media STILL REACHES THE LEDGER. It used to
         # jump straight to done and write nothing, so an abandoned intercom call
         # was indistinguishable from no call at all: three genuine room-to-room
-        # calls occurred in one audit window (Sep 1 23:31, ext 19 -> 14, 15, 16,
-        # each ringing then abandoned before answer) and not one reached the
+        # calls occurred in one audit window (each ringing then
+        # abandoned before answer) and not one reached the
         # ledger. Silence in a quality ledger has to mean "nothing happened", and
         # it did not. The row carries only what is actually known -- who, which
         # leg, how far it got, why it ended -- and invents no metrics.
@@ -1877,9 +1877,9 @@ def render_extensions(opts: dict) -> str:
             # A bare 10-digit dial matches no outbound pattern (direct mode
             # routes only _1NXXNXXXXXX), so it lands here and gets a fast busy
             # identical to a trunk failure or a dead network. A real caller hit
-            # this on 2026-09-01 and redialled 77 s later, having learned
-            # nothing. Split by LENGTH so a genuine mis-dialled extension still
-            # gets a plain busy, and a number-shaped dial gets an explanation.
+            # this and redialled, having learned nothing. Split by LENGTH so a
+            # genuine mis-dialled extension still gets a plain busy, and a
+            # number-shaped dial gets an explanation.
             " same = n(invalid),GotoIf($[${LEN(${EXTEN})} >= 7]?longnum)",
             " same = n,Congestion(5)",
             " same = n,Hangup()",
@@ -1984,8 +1984,8 @@ def render_extensions(opts: dict) -> str:
         # transfer codes (##/*2). 'T' would arm them for the *outside* caller — a
         # toll-fraud / dialplan-injection path (an inbound caller could ## then
         # dial a '9' outbound number) — and 't' let the answering cordless
-        # accidentally ##-transfer the caller into the operator mid-call (the
-        # reported "doesn't fully connect" bug). SIP phones still transfer
+        # accidentally ##-transfer the caller into the operator mid-call (which
+        # looked like a call that never fully connected). SIP phones still transfer
         # intentionally via their own Transfer button (SIP REFER, handled
         # natively by chan_pjsip, independent of these flags).
         #

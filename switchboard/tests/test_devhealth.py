@@ -98,7 +98,7 @@ def test_classify_cordless():
     # ...but ONLY when the ledger's own measurement of that leg agrees. Three
     # false 'degraded' episodes on 2026-09-14 rested on a handset 2.2 for legs
     # the ledger measured at 0 % loss on the stream the handset hears
-    # (loss_tx_pct); on the 12:42:31Z leg that stream's score, mes_rx, was 88.0.
+    # (loss_tx_pct); on one live leg that stream's score, mes_rx, was 88.0.
     # A missing judgement is no support either.
     for tx in ("clean", "unmeasured", None):
         snap = {"reachable": True, "api_ok": True, "battery_pct": 80, "charging": True,
@@ -1114,8 +1114,8 @@ def test_run_loop_judges_freshness_before_clearing_the_cordless_alert() -> None:
 
 # ── 2026-09-14: a low handset score needs the ledger's agreement, and is kept ─
 #
-# The WP826 scored moscq 2.2 on an assistant leg (02:51:58Z) and two dial-42
-# wake-up legs (12:42:31Z, 13:10:37Z). The handset's own receiver reports showed
+# The WP826 scored moscq 2.2 on an assistant leg and two dial-42
+# wake-up legs. The handset's own receiver reports showed
 # 0 % loss on all three and the ledger scored them MES 87.9-88.0 (that was
 # mes_tx, the microphone stream; the judgement reads mes_rx since v0.116.0), and
 # three 'degraded' episodes followed. The mechanism is unknown. These pin what
@@ -1171,10 +1171,11 @@ def test_the_handset_score_is_judged_on_the_stream_the_handset_heard() -> None:
 
 
 def test_a_playback_leg_beside_a_real_call_cannot_borrow_its_confirmation() -> None:
-    """The live precondition: a wakeup-deliver leg hung up at 13:00:19Z and an
-    operator leg at 13:00:31Z. Dropping playback legs and accepting ANY leg
+    """The live precondition: a wakeup-deliver leg hung up twelve seconds
+    before an operator leg did. Dropping playback legs and accepting ANY leg
     within 90 s let the delivery's handset score ride in on the operator leg."""
-    deliver, operator = 1789390819.0, 1789390831.0
+    deliver = 1789050000.0
+    operator = deliver + 12.0
     ledger = [{"ts": deliver, "tag": "wakeup-deliver", "loss_tx_pct": 0.0, "mes_rx": 88.1},
               {"ts": operator, "tag": "operator", "loss_tx_pct": 0.0, "mes_rx": 0.0}]
     assert abs(operator - deliver) <= dh.CALLQOS_MATCH_WINDOW_S   # the old rule's hole
@@ -1195,7 +1196,7 @@ def test_a_playback_leg_beside_a_real_call_cannot_borrow_its_confirmation() -> N
 
 
 def _live_leg(ts, **over):
-    """The 2026-09-14 12:42:31Z dial-42 wake-up leg, as the ledger wrote it."""
+    """One dial-42 wake-up leg, as the ledger wrote it."""
     leg = {"v": 3, "ts": ts, "source": "dialplan", "tag": "wakeup", "ext": "19", "dur": 18,
            "rxcount": 908, "txcount": 458, "loss_rx_pct": 0.0, "loss_tx_pct": 0.0,
            "jitter_rx_last_ms": 19.0, "jitter_tx_last_ms": 5.88, "mes_rx": 88.0,
@@ -1473,7 +1474,7 @@ def test_the_capture_is_private_capped_and_does_not_duplicate_across_a_restart(t
 
 
 def test_an_unmeasured_leg_publishes_the_low_score_as_uncorroborated(tmp_path) -> None:
-    """The 13:00:31Z operator leg's shape: Asterisk wrote a score of 0.0 because
+    """The unscored operator leg's shape: Asterisk wrote a score of 0.0 because
     no RTCP round scored that direction. That is no support for a low score and no
     evidence the leg was clean either, and the flag must still say so."""
     end = int(time.time()) - 100
@@ -1568,9 +1569,9 @@ def test_the_loop_judges_the_cordless_by_its_own_leg(tmp_path) -> None:
 
 
 def _misdial_leg(ts, ext="19"):
-    """A 2026-09-15 misdial, as the ledger wrote it: ext 19 dialled a room number
+    """A live misdial, as the ledger wrote it: ext 19 dialled a room number
     that does not exist, Congestion() rejected it, no channel was ever created.
-    Three of these landed within twenty minutes (12:50:54Z, 13:11:49Z, 13:11:52Z).
+    Three of these once landed within twenty minutes.
     Zero duration, no RTP, no MES in either direction."""
     return {"v": 5, "ts": ts, "source": "dialplan", "tag": "rooms", "ext": ext,
             "dur": 0, "billsec_raw": None, "hcause": 34,
@@ -1651,7 +1652,7 @@ def test_a_misdial_cannot_be_the_leg_that_judges_the_cordless() -> None:
     check("misdial: a playback leg is never filtered out of the way",
           dh.judge_rtp_records(rec(T + 12), page, "19")[0]["match"] == "playback")
 
-    # The narrow edge that keeps the 13:00:31Z operator leg working: a REAL call
+    # The narrow edge that keeps an unscored operator leg working: a REAL call
     # Asterisk could not score is a measurement that came back empty, not a call
     # that never happened. It stays eligible and stays 'unmeasured'.
     unscored = {"ts": float(T + 10), "tag": "operator", "ext": "19",
@@ -3504,7 +3505,7 @@ def test_the_alert_latches_round_trip_and_degrade_safely() -> None:
     import tempfile
     d = tempfile.mkdtemp(prefix="sb-devhealth-")
     p = os.path.join(d, "sub", "devhealth-alerts.json")
-    now = 1794103912.0
+    now = 1794103900.0
     err, real_err = io.StringIO(), sys.stderr
     try:
         sys.stderr = err
@@ -3625,7 +3626,7 @@ def test_the_boot_id_is_read_safely_and_a_latch_is_restored_only_on_its_own_boot
     check("boot id: no such file is unknown, never raises",
           dh.read_boot_id(str(tmp_path / "missing")) is None)
     check("boot id: a directory is unknown, never raises", dh.read_boot_id(str(tmp_path)) is None)
-    now = 1794103912.0
+    now = 1794103900.0
     p = str(tmp_path / "devhealth-alerts.json")
     gw = {"alerted": "critical", "reasons": ["all 8 gateway ports down"], "at": int(now) - 60,
           "announced": True, "call_end": None, "boot": _BOOT_A}
@@ -3886,7 +3887,7 @@ def test_a_saved_latch_needs_finite_times() -> None:
     import io
     import tempfile
     p = os.path.join(tempfile.mkdtemp(prefix="sb-devhealth-"), "devhealth-alerts.json")
-    now = 1794103912.0
+    now = 1794103900.0
     gw = {"alerted": "critical", "reasons": ["all 8 gateway ports down"], "at": int(now) - 60,
           "announced": True, "call_end": None, "boot": None}
     cl = {"alerted": "degraded", "reasons": [f"{dh.MOS_REASON} (MOS 2.2, 30s ago)"],

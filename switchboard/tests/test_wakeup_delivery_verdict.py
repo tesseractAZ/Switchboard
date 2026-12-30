@@ -10,20 +10,20 @@ sleeper, and until v0.97.0 no test compared them:
   wakeup/scheduler.py   decides whether to ring again and push a critical alert
 
 They disagreed, on real calls, in both directions. Every fixture below is a row
-copied out of the live ledger on 2026-09-10, because the failure this file exists
+copied out of a live ledger, because the failure this file exists
 to prevent is exactly the kind that looks correct in a hand-written fixture.
 
-  ts          stage      txcount   what actually happened
-  1788354922  scene            0   picked up, heard SILENCE, dropped at 1 s
-  1788873142  greeting        59   woken by the greeting, hung up at 1.2 s
-  1788873274  extras         704   heard 14 s of the script, hung up
-  1788960018  greeting       161   woken by the greeting, hung up at 3.2 s
-  1788960149  extras         623   heard 12 s of the script, hung up
-  1789046443  complete      1036   ran to the end
+  stage      txcount   what actually happened
+  scene            0   picked up, heard SILENCE, dropped at 1 s
+  greeting        59   woken by the greeting, hung up at 1.2 s
+  extras         704   heard 14 s of the script, hung up
+  greeting       161   woken by the greeting, hung up at 3.2 s
+  extras         623   heard 12 s of the script, hung up
+  complete      1036   ran to the end
 
 The first is the worst thing this feature can do and scored `notify: false`. The
 middle four all woke somebody and every one of them scored `notify: true` — a
-DND-bypassing push at six in the morning, plus a second ring of the phone.
+DND-bypassing push, plus a second ring of the phone.
 """
 import json
 import re
@@ -96,7 +96,7 @@ def test_the_stage_ladder_matches_the_dialplan_that_sets_it():
     assert from_dialplan == cq.WAKEUP_STAGES, (
         f"the dialplan sets {from_dialplan} but callqos scores against "
         f"{cq.WAKEUP_STAGES}. A stage the scorer has never heard of is scored as "
-        f"a failed delivery — silently, at six in the morning.")
+        f"a failed delivery — silently.")
     assert cq.WAKEUP_DELIVERED_FROM in from_dialplan
 
 
@@ -137,7 +137,7 @@ def test_the_four_false_alarms_no_longer_wake_anybody():
 def test_the_silent_pickup_is_still_the_loudest_thing_in_the_ledger():
     """★ The one failure that matters, and the one this change must not launder.
 
-    2026-09-02 06:15:22: answered, stage `scene`, txcount 0, duration 0. The
+    Seen live: answered, stage `scene`, txcount 0, duration 0. The
     sleeper picked up an alarm clock and heard nothing.
     """
     rec = _leg("scene", 0, rxcount=34, billsec="0", mes="0")
@@ -210,7 +210,7 @@ def test_the_quality_ledger_and_the_delivery_ledger_agree_on_every_live_leg(
         tmp_path, monkeypatch):
     """★ ONE DECISION, TWO LEDGERS.
 
-    They disagreed on 2026-09-08 06:12:22: the reconciler called the leg
+    They disagreed about one live leg: the reconciler called the leg
     undelivered and re-rang the phone, while the quality ledger — looking at the
     same two numbers — could see 59 packets of greeting had reached it. Writing
     both from `delivery_failures` is what makes that structurally impossible;
@@ -306,7 +306,7 @@ def _reconcile_with(tmp_path, outcome):
             rang.append(ext)
             return True
 
-    now = 1789046443.0
+    now = 1789050000.0
     started = now - 300                      # well past RETRY_AFTER
     if outcome:
         mod.record("19", "wakeup", outcome)
@@ -315,7 +315,7 @@ def _reconcile_with(tmp_path, outcome):
     sched.ha_client = None
     sched.log = lambda m: pushed.append(m)
     sched._ringing.clear()
-    sched._ringing["19"] = {"target_epoch": started, "hhmm": "06:12",
+    sched._ringing["19"] = {"target_epoch": started, "hhmm": "06:00",
                             "started": started, "since": started, "retried": False}
     sched._reconcile_rings(now)
     recs = [json.loads(l) for l in Path(mod.OUTCOME_PATH).read_text().splitlines()
@@ -324,8 +324,9 @@ def _reconcile_with(tmp_path, outcome):
 
 
 def test_the_reconciler_accepts_the_measured_delivery(tmp_path):
-    """★ The 06:12:22 leg. `spoken` is absent — the AGI that writes it never ran,
-    because the sleeper hung up during the greeting that was waking them."""
+    """★ The live leg that hung up during the greeting (59 packets). `spoken` is
+    absent: the AGI that writes it never ran, because the sleeper hung up during
+    the greeting that was waking them."""
     rang, outcomes, logged = _reconcile_with(tmp_path, AUDIO_DELIVERED)
     assert rang == [], "the phone was rung a second time for a delivered wake-up"
     assert "no-answer" not in outcomes and "answered-silent" not in outcomes
@@ -342,7 +343,7 @@ def test_a_spoken_record_still_works_on_its_own(tmp_path):
 
 
 def test_a_silent_pickup_still_rings_again(tmp_path):
-    """The 06:15:21 shape: `answered` was written on pickup, and nothing else.
+    """The silent-pickup shape: `answered` was written on pickup, and nothing else.
     This is the case the whole reconciler exists for and it must survive."""
     rang, outcomes, _ = _reconcile_with(tmp_path, "answered")
     assert rang == ["19"], "a wake-up that played nothing was not re-rung"
@@ -361,7 +362,7 @@ def test_main_actually_writes_it(tmp_path, monkeypatch):
     `record_delivery` can be perfect and unreachable. main() is the only caller,
     and it swallows every exception by design (a hangup handler must never fail
     loudly) — so a missing call, a typo'd name and a raised import all look
-    identical from outside: a silent no-op that re-rings the phone at 6am.
+    identical from outside: a silent no-op that re-rings the phone.
     """
     mod = _delivery_module(tmp_path)
     monkeypatch.setitem(sys.modules, "delivery", mod)

@@ -344,7 +344,7 @@ short*, which is a fair thing to stay quiet about — but a cut-short clip is
 handled earlier and never reached the rule. All the rule could actually suppress
 was a **bad connection to the handset**, and that is the same connection the next
 real conversation on that phone will use. Over fifty days it hid five of them.
-The worst was an announcement at 00:26 that played all the way through with
+The worst was an announcement that played all the way through with
 round trips peaking near nine tenths of a second. Asterisk scored the stream it
 received from the cordless at MOS 3.4, and the clip the cordless heard at about
 3.8. Nothing else noticed, because the phone was reachable the whole time. Those legs now raise a card like any other. On the same fifty
@@ -386,7 +386,7 @@ are schema version `6` or later. Records from v0.116.0 also carry
 **Two spellings of the time, on purpose.** Each record's `ts` is plain epoch
 seconds, and has to stay that way because the cordless health monitor reads it as
 a number on every line. But every *other* ledger in `/share/switchboard` writes
-its timestamp as an ordinary `2026-09-15T00:26:35+00:00` date string, so anyone
+its timestamp as an ordinary `2026-01-31T12:00:00+00:00` date string, so anyone
 filtering the folder by date quietly matched nothing here and read the file as
 empty — one review reported "no calls" for a stretch that held eighteen. Records
 from 2026-09-15 carry `ts_iso` as well: the same instant, in the same spelling as
@@ -724,7 +724,7 @@ extension, so its figures describe the caller's phone; with `cordless_ext` set
 they never count either way.
 
 Otherwise the score is still published (`last_mos`, with `last_mos_age_s` and
-`last_mos_uncorroborated: true`), but the state stays `ok`. On 2026-09-14 the
+`last_mos_uncorroborated: true`), but the state stays `ok`. Within one day the
 handset scored 2.2 on three calls the ledger measured at 0 % loss and MES 88, and
 raised three false `degraded` alerts. Why it does that is not yet known.
 

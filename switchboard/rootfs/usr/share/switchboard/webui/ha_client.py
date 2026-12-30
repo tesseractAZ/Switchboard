@@ -42,8 +42,8 @@ def _log(msg: str) -> None:
 TIMEOUT = float(os.environ.get("HA_TIMEOUT", "5") or "5")
 # ★ A SERVICE CALL IS ANSWERED ONLY ONCE IT HAS BEEN CARRIED OUT (v0.130.5).
 # POST /services/<domain>/<service> returns when Home Assistant has finished
-# the service: for a scene, when every light in it has answered. The 04:00
-# wake-up scene on 2026-12-15 took 5.7 s, with one Z-Wave light coming on from
+# the service: for a scene, when every light in it has answered. One live
+# wake-up scene took 5.7 s, with one Z-Wave light coming on from
 # off, and the 5 s limit reported a scene that ran as one that never fired.
 # Only the services that wait on a device get it (DEVICE_DOMAINS); reads,
 # notifications and pushed states keep TIMEOUT. The wake-up scheduler posts its
@@ -534,7 +534,7 @@ def push(message: str, title: str = "Switchboard", target: str = "", critical: b
 
     Deliberately separate from `notify()` above. That one posts to
     `persistent_notification.create`, which is a badge in Home Assistant's bell
-    menu: durable, and completely silent. For a missed alarm clock at 06:18 a
+    menu: durable, and completely silent. For a missed alarm clock a
     badge on a web page nobody is looking at is not a notification at all, and an
     audit of six days of logs found the phone system had no audible alert path of
     any kind (`grep -rn mobile_app` over this repo returned nothing).

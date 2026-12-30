@@ -293,14 +293,14 @@ A turn that worked looks like this (wrapped for print):
 
 | `outcome` | What happened |
 | --- | --- |
-| `answered` | A command was heard, sent to Home Assistant, and the reply spoken. |
+| `answered` | A command was heard, sent to Home Assistant, and the reply spoken. With `tts_fallback: true` the voice failed, and a stock prompt played in place of the reply. |
 | `bias-failed` | The recogniser's hint list could not be built. The call continued with a smaller one. |
 | `ended-max-turns` | Five recordings were used without a goodbye. |
 | `ended-unheard` | Two turns in a row produced nothing, so it gave up. |
 | `fatal` | The assistant crashed. `detail` carries the exception. |
 | `goodbye` | The caller ended it themselves. |
 | `ha-unavailable` | Home Assistant could not be reached, or did not answer the opening check within 5 seconds; the call was apologised out. |
-| `no-speech` | The turn produced no text. `reason` says which: `silence` (nothing was said, and the recogniser is healthy), `timeout`, `spawn-error` or `error`. |
+| `no-speech` | The turn produced no text. `reason` says which: `silence` (the recogniser returned no words), `timeout`, `spawn-error` or `error`. `silence` usually means nothing was said, but a speech server that accepted the recording and then failed is logged the same way; its `stt_err` then holds `whisper-server post-connect failure` or `whisper-server HTTP <status>`, neither of which ordinary silence writes. |
 | `tts-failed` | The voice failed twice on one call, so it apologised and hung up rather than continuing in silence. `tts_fails` carries the count. One failure is tolerated: a long answer can outrun the synthesiser's time limit while it is perfectly healthy, so one is a slow sentence and two is a broken voice. |
 
 `no_reply: true` marks a turn sent to Home Assistant that got no answer within
@@ -308,11 +308,11 @@ A turn that worked looks like this (wrapped for print):
 on which Home Assistant could not be reached has no `no_reply`; neither has a
 `response_type`.
 
-`rec_end` says how the recording finished — `timeout` (the caller stopped
-talking, or the 8-second recording limit was reached; `rec_ms` tells them
-apart), `hangup` (they put the phone down mid-sentence) or `dtmf` (they
-pressed a key). Those three used to be one event, which made an abandoned call
-and a silent one impossible to tell apart.
+`rec_end` says how the recording finished. It reads `timeout` on practically
+every row: the caller stopped talking, or the 8-second recording limit was
+reached, and `rec_ms` tells those two apart. A caller who hangs up while
+recording normally leaves no row for that turn, because Asterisk ends the script
+at hangup. A key press does not end the recording.
 
 `chan` is the channel name, which the call-quality ledger ([Per-call quality](health-monitoring.md#per-call-quality-call_quality_alerts)) also
 records, so a row here lines up with the matching row there for the same call —

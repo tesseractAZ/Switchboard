@@ -6,7 +6,7 @@
 
 Four distinct paths end a wake-up in failure, and until v0.100.0 exactly ONE of
 them escalated. The other three wrote a row to the delivery ledger and stopped —
-a file nobody reads at six in the morning, which is the hour that matters:
+a file nobody reads when an alarm fails, which is the moment that matters:
 
     originate-refused   the PBX refused the call; the phone never rang
     re-ring-skipped     the handset was not available for the second attempt
@@ -103,7 +103,7 @@ def _rows(delivery):
 
 
 def _ring(sched, retried=False):
-    sched._ringing["19"] = {"target_epoch": T0, "hhmm": "06:15",
+    sched._ringing["19"] = {"target_epoch": T0, "hhmm": "07:20",
                             "started": T0, "since": T0, "retried": retried}
 
 
@@ -160,7 +160,7 @@ def test_a_re_ring_the_pbx_refuses_escalates(tmp_path):
 
 def test_a_re_ring_that_raises_escalates_and_says_which(tmp_path):
     """AMI unreachable on the second attempt is a different cause from AMI
-    refusing it, and the person woken at 6am deserves the right one."""
+    refusing it, and the person woken by it deserves the right one."""
     sched, delivery, pushes, _ = _load(tmp_path)
 
     class _AMI:
@@ -192,7 +192,7 @@ def test_an_originate_the_pbx_refuses_escalates(tmp_path):
     class _Store:
         @staticmethod
         def due(now):
-            return ([("19", {"hhmm": "06:15", "target_epoch": T0})], [])
+            return ([("19", {"hhmm": "07:20", "target_epoch": T0})], [])
 
         @staticmethod
         def cancel_if(ext, epoch):
@@ -247,7 +247,7 @@ def test_an_ami_outage_at_dispatch_does_not_escalate(tmp_path):
     class _Store:
         @staticmethod
         def due(now):
-            return ([("19", {"hhmm": "06:15", "target_epoch": T0})], [])
+            return ([("19", {"hhmm": "07:20", "target_epoch": T0})], [])
         @staticmethod
         def cancel_if(ext, epoch):
             cancelled.append(ext)
@@ -362,7 +362,7 @@ def test_a_ledger_replaced_by_a_link_is_not_written_through_and_not_judged(tmp_p
     sched, delivery, pushes, cards = _load(tmp_path)
     # Positive control, through the scheduler's own writer: a real ledger is
     # appended to, made group-writable, and called writable.
-    sched._record("19", "ring-queued", hhmm="06:15", attempt=1)
+    sched._record("19", "ring-queued", hhmm="07:20", attempt=1)
     assert [r["outcome"] for r in _rows(delivery)] == ["ring-queued"]
     assert os.stat(delivery.OUTCOME_PATH).st_mode & stat.S_IWGRP
     assert delivery.is_writable()
@@ -378,7 +378,7 @@ def test_a_ledger_replaced_by_a_link_is_not_written_through_and_not_judged(tmp_p
     delivery.OUTCOME_PATH = str(link)
     delivery.MAX_BYTES = 64                   # a trim through the link WOULD bite
 
-    sched._record("19", "ring-queued", hhmm="06:15", attempt=1)
+    sched._record("19", "ring-queued", hhmm="07:20", attempt=1)
     assert not delivery.is_writable(), "a link was called a writable ledger"
 
     _ring(sched, retried=True)

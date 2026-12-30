@@ -274,8 +274,8 @@ unreachable, and the add-on does not send it again.**
 
 - **A device action that Home Assistant was slow to answer is no longer
   reported as not done.** Home Assistant answers a service call only once it
-  has carried it out; a scene, once every light in it has answered. At 04:00 on
-  2026-12-15 the wake-up scene took 5.7 seconds, with one Z-Wave light coming
+  has carried it out; a scene, once every light in it has answered. On a live
+  system a wake-up scene took 5.7 seconds, with one Z-Wave light coming
   on from off; every light came on, and the log said
   `scene … NOT fired … could not be reached`.
   - Scenes, lights, speakers and the assistant now get up to 15 seconds to

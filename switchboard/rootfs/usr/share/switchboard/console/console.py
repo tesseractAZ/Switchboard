@@ -690,8 +690,7 @@ def _lights_lines(sess: dict, width: int, height: int = 24) -> list[str]:
     the tail was simply cut off, at ANY terminal size, and nothing could bring it
     back. The cursor moved past the fold (``lsel`` kept incrementing) but the
     viewport never followed, so the rows below were unreachable rather than
-    merely off-screen. Reported from live use: "no way to scroll and truncates at
-    bottom".
+    merely off-screen.
 
     The window is kept in ``sess['ltop']`` so it stays put between redraws
     instead of recentring on every frame, and it is nudged only far enough to
@@ -1072,8 +1071,8 @@ def record_wakeup_change(ext: str, log, entry: dict | None = None,
     ★ 2026-09-14. Recorded as `console` so the wake-up reconciler can tell it
     from the same change dialled on the room's own phone. Only the phone proves
     the sleeper is awake; an operator setting a wake-up during a ring may well be
-    setting it for somebody still asleep. It also closes the gap that morning
-    exposed: ext 14's 05:50 wake-up escalated and nothing recorded who set it.
+    setting it for somebody still asleep. It also closes a gap a live
+    wake-up exposed: it escalated and nothing recorded who set it.
 
     Best-effort: the change has already been made, and its telemetry must not
     turn a success into a failure on screen.

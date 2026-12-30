@@ -789,9 +789,7 @@ def test_poller_gated_on_clients() -> None:
 # The lights list scrolls.
 # --------------------------------------------------------------------------- #
 def _many_lights(n=34):
-    areas = ["Bathroom", "Dining Room", "Family Room", "Garage", "Guest Bedroom",
-             "Guest Hallway", "Gym", "Hallway", "Kitchen", "Living Room",
-             "Master Bedroom", "Office"]
+    areas = [f"Area {c}" for c in "ABCDEFGHIJKL"]
     out = []
     for a in areas:
         for i in range(1, 4):
@@ -806,7 +804,7 @@ def _plain(lines):
 
 
 def test_every_light_is_reachable_however_many_there_are():
-    """★ Reported from live use: "no way to scroll and truncates at bottom".
+    """★ A long lights list was cut off at the bottom and could not be scrolled.
 
     Before v0.94.4 `_lights_lines` rendered every light from the first one, and
     `center()` then clamped the frame to the terminal height. With 34 lights
@@ -883,14 +881,14 @@ def test_a_short_list_is_not_windowed_at_all():
 
 
 def test_a_console_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path):
-    """★ 2026-09-14, through the real keys.
+    """★ v0.101.0, through the real keys.
 
     Every console set and cancel writes a delivery-ledger row marked `console`,
-    so a wake-up that escalates can be traced to whoever set it — that morning
-    nothing could say who had set ext 14's. And because an operator setting a
-    wake-up during a ring may be setting it for somebody still asleep, that change
-    must NOT stand the ring down the way the room's own phone does. The control
-    makes the same change as a phone row, to show the set-up can see a snooze.
+    so a wake-up that escalates can be traced to whoever set it. And because an
+    operator setting a wake-up during a ring may be setting it for somebody still
+    asleep, that change must NOT stand the ring down the way the room's own phone
+    does. The control makes the same change as a phone row, to show the set-up can
+    see a snooze.
     """
     import json as _json
     import sys as _sys

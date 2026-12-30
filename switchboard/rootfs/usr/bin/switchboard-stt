@@ -68,7 +68,7 @@ WHISPER_SERVER_PORT = int(os.environ.get("SW_WHISPER_PORT", "8126") or "8126")
 WHISPER_CONNECT_TIMEOUT = float(os.environ.get("SW_WHISPER_CONNECT_TIMEOUT", "2"))
 # The old 8 expired MID-DECODE on 11/68 live operator requests (33% on the worst
 # day), forcing re-record loops. 24 is ~1.5x the worst decode MEASURED IN
-# PRODUCTION since: 16s for a full 10s recording (2026-08-12 18:17:33->18:17:49).
+# PRODUCTION since: 16s for a full 10s recording.
 # That is real headroom but NOT the 3x originally claimed here — if a future
 # measurement approaches ~20s, raise this rather than assume margin that is not
 # there. A genuine hang still returns '' with no CLI stacked.
@@ -313,13 +313,13 @@ def _recording_to_text(infile: str, prompt: str) -> str:
 # The caller is offered "To set a new time, say it now. To cancel, say cancel."
 # (sw-wakeup-change), and time_reply below accepts cancel/clear/remove/delete/
 # never mind/stop/forget — but whisper needs a PRIOR for those words or it
-# returns a sound-alike. Observed live 2026-08-21 05:58: a caller said "cancel"
+# returns a sound-alike. Observed live: a caller said "cancel"
 # twice at the change prompt and got 'Campbell.' then 'Campful.', so nothing
-# matched, both attempts burned, and the 06:00 wake-up they were trying to call
+# matched, both attempts burned, and the wake-up they were trying to call
 # off stayed set. This is the identical failure the lights menu already
 # documents for "list" ('Left'/'Lift'); priming the vocabulary was the first
-# fix. It is not enough on its own: on 2026-11-23 06:29, with this prompt sent,
-# "cancel" came back as "Okay, I'm full." then 'Campful.' again, and the 06:30
+# fix. It is not enough on its own: on a later call, with this prompt sent,
+# "cancel" came back as "Okay, I'm full." then 'Campful.' again, and the
 # wake-up rang. time_reply's sound-alike tier is the second. Times still win —
 # timeparse runs first.
 _TIME_PROMPT = ("A time of day, for example: seven a.m., six thirty, "
@@ -331,8 +331,8 @@ _TIME_PROMPT = ("A time of day, for example: seven a.m., six thirty, "
 # WHY CANCEL NEEDS MORE THAN THE WORD. Every call reaches whisper as G.711 at
 # 8 kHz, so nothing above 4 kHz survives — where most of an /s/ lives. "Cancel"
 # arrives with its middle consonant smeared or gone and its vowels intact, and
-# whisper fills the gap with a word it knows: 'Campbell.', 'Campful.' (2026-08-21
-# and 2026-11-23, live), "Okay, I'm full." (2026-11-23, live: the /k/ swallowed
+# whisper fills the gap with a word it knows: 'Campbell.', 'Campful.' (live,
+# twice), "Okay, I'm full." (live: the /k/ swallowed
 # by "okay"), 'Pencil.' and 'Cancellate.' (synthetic voices through the same
 # channel and recogniser, 2026-11-23). The prompt prime above does not stop it.
 #

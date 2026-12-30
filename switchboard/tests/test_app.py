@@ -236,7 +236,7 @@ def test_wakeup_ui_formatting() -> None:
 
 
 def test_a_pending_wakeup_can_be_cancelled_from_its_room_card() -> None:
-    # 2026-09-21, owner report: "no way to cancel a wakeup call on the GUI". The
+    # v0.105.1: a wake-up could not be cancelled where it was set. The
     # only Cancel lived in the list below the room grid; the card where the
     # wake-up was SET offered Set alone. The card now carries its own Cancel,
     # shown only when that room has one pending, and every cancel is a checked
@@ -789,7 +789,7 @@ def test_announce_handler_suppresses_an_identical_repeat(tmp_path) -> None:
 # ★ 2026-09-15 — AN ANNOUNCEMENT THAT FAILED TO ORIGINATE, AND A GUARD THAT
 #   COULD NOT JUDGE.
 #
-# 01:42:12Z, 8.4 s after an add-on restart. The webui queued an announcement to
+# Seen live, 8.4 s after an add-on restart. The webui queued an announcement to
 # the cordless before ext 19 had re-registered. Asterisk logged
 # `ast_sip_create_dialog_uac: Endpoint '19': Could not create dialog to invalid
 # URI '19'` and `Failed to create outgoing session`, the clip never played, and
@@ -1102,7 +1102,7 @@ def test_the_room_grid_is_not_rebuilt_while_a_field_is_focused() -> None:
     `refresh()` replaces every room card wholesale, and each card carries a
     wake-up `<input type="time">`. Type the hour, and four seconds later the node
     you were typing into no longer existed and the box had snapped back to the
-    server's value. Reported from live use: "the numbers keep overwriting."
+    server's value.
 
     Save-and-restore is not available as a fix: a partially-entered
     `<input type="time">` reports `value === ""` until every segment is filled,
@@ -1249,9 +1249,9 @@ def test_the_card_cancel_button_gets_a_line_of_its_own() -> None:
 
 
 def test_a_dashboard_wakeup_change_is_recorded_and_is_not_a_snooze(tmp_path) -> None:
-    """★ 2026-09-14, through the real handlers.
+    """★ v0.101.0, through the real handlers.
 
-    Two gaps from one morning. Ext 14's 05:50 wake-up escalated and no ledger
+    Two gaps. A wake-up escalated and no ledger
     could say who had set it; every dashboard set and cancel now writes a row,
     marked `web`. And ext 19 snoozed three ringing wake-ups from its own phone and
     was pushed anyway — the fix stands a ring down for the room's PHONE only, so a
@@ -1462,9 +1462,9 @@ def test_a_judged_announcement_still_arms_the_duplicate_window(tmp_path) -> None
 
 
 def test_an_unjudged_announcement_does_not_arm_the_duplicate_window(tmp_path) -> None:
-    """★ THE v0.85.0 LOCKOUT IN A NEW DRESS, and the 2026-09-15 incident armed it.
+    """★ THE v0.85.0 LOCKOUT IN A NEW DRESS, and a live incident armed it.
 
-    _mark_announce_played() was called on AMI ACCEPTANCE. That night the
+    _mark_announce_played() was called on AMI ACCEPTANCE. In that incident the
     reachability pre-flight read "" because AMI was not answering 8 s after a
     restart, the Originate was accepted, `originate-queued` was written — and
     nothing played, because ext 19 had no contact. The window was armed anyway, so

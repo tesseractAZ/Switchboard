@@ -1178,7 +1178,7 @@ def test_device_unreachable_classifies_a_contactless_endpoint() -> None:
 def test_device_state_unjudged_separates_no_from_dont_know() -> None:
     """★ 2026-09-15. Both guards above fail open on purpose, and that made "the
     guard said no" and "the guard could not tell" look identical from outside:
-    both simply proceed. Live at 01:42:12Z, 8.4 s after an add-on restart,
+    both simply proceed. Live, 8.4 s after an add-on restart,
     get_device_state() returned "" because AMI was not answering yet, the
     unreachable guard written for that very window passed, and the Originate
     went to an endpoint that had not re-registered.

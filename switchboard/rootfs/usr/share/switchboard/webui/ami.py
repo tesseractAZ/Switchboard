@@ -784,8 +784,8 @@ def device_state_unjudged(state: str) -> bool:
     ★ WHY A THIRD PREDICATE (2026-09-15). device_busy() and device_unreachable()
     both fail open, on purpose — a guard that refuses to announce because it
     could not ask would silence an alarm. But "the guard said no" and "the guard
-    could not tell" then look identical from outside: both simply proceed. Live
-    at 01:42:12Z, 8.4 s after an add-on restart, the second one happened —
+    could not tell" then look identical from outside: both simply proceed. Live,
+    8.4 s after an add-on restart, the second one happened —
     get_device_state() returned "" because AMI was not answering yet, the
     unreachable guard written for precisely that restart window passed, and the
     Originate went into a void that logged one ERROR line and nothing else.

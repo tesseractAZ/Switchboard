@@ -326,7 +326,7 @@ def test_an_empty_turn_records_WHY_it_was_empty() -> None:
     check("ledger: the empty turn is recorded", empties)
     check("ledger: with a reason, not just a verdict",
           all(r.get("reason") for r in empties))
-    check("ledger: and healthy silence is named as such",
+    check("ledger: and silence is named as such",
           empties[0]["reason"] == "silence")
 
 
@@ -381,7 +381,7 @@ def test_the_real_listen_classifies_every_empty_turn() -> None:
     deleted the "silence" classification entirely survived the whole suite for
     exactly that reason: the stub was supplying the answer the test checked.
 
-    Silence is the one empty turn that means the recogniser is HEALTHY. If it
+    Silence is the empty turn on which nothing raised. If it
     cannot be told apart from a spawn failure or a timeout, the ledger reproduces
     the blindness it was built to remove.
     """
@@ -510,7 +510,7 @@ def test_the_word_sets_do_not_overlap() -> None:
 
 
 def test_a_bare_decline_ends_the_call() -> None:
-    """Measured on a live call, 2026-09-06 10:32:58.
+    """Measured on a live call.
 
     The assistant asks "Anything else?"; the caller answered "no"; the ledger
     recorded `reply: "Sorry, I couldn't understand that"` and the call carried

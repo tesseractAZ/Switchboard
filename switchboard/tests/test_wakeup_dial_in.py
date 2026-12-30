@@ -2,10 +2,10 @@
 
     python3 -m pytest switchboard/tests/test_wakeup_dial_in.py
 
-★ 2026-12-12. Ext 79's 07:15 wake-up was ringing when that handset dialled the
+★ v0.130.3. A handset's wake-up was ringing when that handset dialled the
 wake-up code. The call asked for a time, the room was rung again a minute later,
 and nothing recorded how the first ring ended. test_wakeup_snooze.py replays the
-morning through the real scheduler; this file pins each part on its own:
+sequence through the real scheduler; this file pins each part on its own:
 
   * which channels the dial-32 AGI hangs up, and which it never touches;
   * the ledger reader that says a ring is still open;
@@ -66,7 +66,7 @@ class _Parts:
     """The real store, ledger and dial-32 AGI on one clock."""
 
     def __init__(self, tmp_path):
-        self.clock = [L(2026, 12, 12, 7, 15, 19)]
+        self.clock = [L(2026, 3, 12, 5, 55, 19)]
         self.store = SourceFileLoader("store_dial_in", str(SHARE / "wakeup" / "store.py")).load_module()
         self.store.PATH = str(tmp_path / "wakeups.json")
         self.store.datetime = _clocked(self.clock)
@@ -166,9 +166,9 @@ def test_nothing_to_hang_up_when_asterisk_has_no_answer(parts):
 # --------------------------------------------------------------------------- #
 def test_a_queued_ring_is_open_until_it_is_settled(parts):
     t0 = parts.clock[0]
-    parts.row("79", "ring-queued", hhmm="07:15", ring_seconds=90, window_s=230)
-    assert parts.at(t0 + 69).delivery.pending_wakeup_ring("79")["hhmm"] == "07:15"
-    parts.row("79", "dialled-in", hhmm="07:15", stopped=1)
+    parts.row("79", "ring-queued", hhmm="05:55", ring_seconds=90, window_s=230)
+    assert parts.at(t0 + 69).delivery.pending_wakeup_ring("79")["hhmm"] == "05:55"
+    parts.row("79", "dialled-in", hhmm="05:55", stopped=1)
     parts.row("79", "answered")
     assert parts.delivery.pending_wakeup_ring("79") is not None, \
         "a dial-in or a pickup alone has not delivered anything"
@@ -179,17 +179,17 @@ def test_a_queued_ring_is_open_until_it_is_settled(parts):
 @pytest.mark.parametrize("closer", ["spoken", "audio-delivered", "snoozed",
                                     "undelivered", "unjudgeable"])
 def test_each_settling_row_closes_the_ring(parts, closer):
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=230)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=230)
     parts.row("79", closer)
     assert parts.at(parts.clock[0] + 5).delivery.pending_wakeup_ring("79") is None
 
 
 def test_a_second_ring_reopens_it(parts):
     t0 = parts.clock[0]
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=230)
-    parts.at(t0 + 120).row("79", "no-answer", hhmm="07:15", attempt=1)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=230)
+    parts.at(t0 + 120).row("79", "no-answer", hhmm="05:55", attempt=1)
     assert parts.delivery.pending_wakeup_ring("79") is not None
-    parts.row("79", "ring-requeued", hhmm="07:15", attempt=2, window_s=230)
+    parts.row("79", "ring-requeued", hhmm="05:55", attempt=2, window_s=230)
     assert parts.at(t0 + 300).delivery.pending_wakeup_ring("79")["outcome"] == "ring-requeued"
 
 
@@ -200,12 +200,12 @@ def test_a_second_ring_reopens_it(parts):
 ])
 def test_the_window_on_the_row_bounds_it(parts, window, age, open_):
     t0 = parts.clock[0]
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=window)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=window)
     assert (parts.at(t0 + age).delivery.pending_wakeup_ring("79") is not None) is open_
 
 
 def test_only_this_rooms_wake_up_rows_count(parts):
-    parts.row("14", "ring-queued", hhmm="07:15", window_s=230)
+    parts.row("14", "ring-queued", hhmm="05:55", window_s=230)
     parts.delivery.record("79", "announce", "ring-queued")
     assert parts.delivery.pending_wakeup_ring("79") is None
 
@@ -240,7 +240,7 @@ def _run(parts, heard, mode="", channel="PJSIP/79-0000000b", pbx=None):
 
 
 def test_the_takeover_marks_the_call_and_records_why(parts):
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=230)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=230)
     pbx = _Pbx({"PJSIP/79-0000000a": {"SW_WAKEUP_RING": "1"}, "PJSIP/79-0000000b": {}})
     v, sent, attempts = _run(parts, "", pbx=pbx)
     assert v == {"SW_DIALLED": "1", "SW_TAG": "wakeup-deliver", "WAKEUP_RESULT": "deliver"}
@@ -248,13 +248,13 @@ def test_the_takeover_marks_the_call_and_records_why(parts):
     assert not any(c.startswith("STREAM FILE") for c in sent)
     assert pbx.hung_up == ["PJSIP/79-0000000a"]
     dial = parts.rows()[-1]
-    assert (dial["outcome"], dial["hhmm"], dial["stopped"]) == ("dialled-in", "07:15", 1)
+    assert (dial["outcome"], dial["hhmm"], dial["stopped"]) == ("dialled-in", "05:55", 1)
 
 
 def test_the_dial_in_row_is_written_before_the_ring_is_hung_up(parts):
     """The hangup starts Asterisk's `failed` handler, which writes `ring-ended`
     from a process of its own: `dialled-in` must already be there."""
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=270)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=270)
     seen = []
 
     class _Watching(_Pbx):
@@ -271,8 +271,8 @@ def test_the_dial_in_row_is_written_before_the_ring_is_hung_up(parts):
 
 def test_a_failed_dial_in_row_never_reaches_the_agi_channel(parts, tmp_path, capsys):
     """stdout is the AGI protocol: record() reports a failed write with print()."""
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=230)
-    parts.agi.pending_ring = lambda ext: {"hhmm": "07:15"}
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=230)
+    parts.agi.pending_ring = lambda ext: {"hhmm": "05:55"}
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("")
     parts.delivery.OUTCOME_PATH = str(blocker / "ledger.jsonl")
@@ -284,7 +284,7 @@ def test_a_failed_dial_in_row_never_reaches_the_agi_channel(parts, tmp_path, cap
 
 
 def test_the_offer_never_takes_over_and_asks_once(parts):
-    parts.row("79", "ring-queued", hhmm="07:15", window_s=230)
+    parts.row("79", "ring-queued", hhmm="05:55", window_s=230)
     v, sent, attempts = _run(parts, "", mode="offer")
     assert v == {"WAKEUP_RESULT": "declined"} and attempts == [0]
     streamed = [c.split()[2].rsplit("/", 1)[-1] for c in sent if c.startswith("STREAM FILE")]
@@ -305,8 +305,8 @@ def test_the_offer_records_the_delivery_witness_before_it_asks(parts):
     writes `audio-delivered`, the witness that does not depend on the delivery
     AGI's own `spoken`. The offer runs only after [wakeup-deliver] walked past
     the greeting on a live channel, so the witness is written there, first."""
-    parts.at(L(2026, 12, 12, 7, 16, 50))
-    v, sent, _ = _run(parts, "07:30", mode="offer", pbx=_staged("complete"))
+    parts.at(L(2026, 3, 12, 5, 56, 50))
+    v, sent, _ = _run(parts, "06:10", mode="offer", pbx=_staged("complete"))
     outs = [(r["outcome"], r.get("stage"), r.get("witness")) for r in parts.rows()]
     assert outs[0] == ("audio-delivered", "complete", "offer"), outs
     assert outs[1][0] == "set" or "set" in [o for o, _s, _w in outs[1:]], outs
@@ -337,10 +337,10 @@ def test_a_failed_witness_never_reaches_the_agi_channel(parts, tmp_path, capsys)
 
 
 def test_a_time_at_the_offer_is_set_from_the_phone(parts):
-    parts.at(L(2026, 12, 12, 7, 16, 50))
-    v, _, _ = _run(parts, "07:30", mode="offer")
+    parts.at(L(2026, 3, 12, 5, 56, 50))
+    v, _, _ = _run(parts, "06:10", mode="offer")
     assert (v["WAKEUP_RESULT"], v["WAKEUP_DAY"]) == ("set", "today")
-    assert parts.store.get("79")["hhmm"] == "07:30"
+    assert parts.store.get("79")["hhmm"] == "06:10"
     assert parts.rows()[-1]["source"] == "phone"
 
 
@@ -353,35 +353,35 @@ def test_an_ordinary_call_with_no_ring_open_is_unchanged(parts):
 # 4. "Tomorrow".
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("target, at, want", [
-    ((2026, 12, 13, 7, 10), (2026, 12, 12, 7, 16), True),    # the live case
-    ((2026, 12, 12, 7, 30), (2026, 12, 12, 7, 16), False),   # later today
-    ((2026, 12, 13, 0, 5), (2026, 12, 12, 23, 50), True),    # just past midnight
-    ((2026, 12, 12, 23, 59), (2026, 12, 12, 0, 0), False),
+    ((2026, 3, 13, 5, 50), (2026, 3, 12, 5, 56), True),    # already past today
+    ((2026, 3, 12, 6, 10), (2026, 3, 12, 5, 56), False),   # later today
+    ((2026, 3, 13, 0, 5), (2026, 3, 12, 23, 50), True),    # just past midnight
+    ((2026, 3, 12, 23, 59), (2026, 3, 12, 0, 0), False),
 ])
 def test_is_another_day_compares_local_dates(parts, target, at, want):
     assert parts.store.is_another_day(L(*target), L(*at)) is want
 
 
-@pytest.mark.parametrize("junk", [None, 0, -5, "1797127013", True, float("nan"),
+@pytest.mark.parametrize("junk", [None, 0, -5, "1773320000", True, float("nan"),
                                   float("inf"), 1e20])
 def test_is_another_day_never_places_junk_on_a_date(parts, junk):
-    assert parts.store.is_another_day(junk, L(2026, 12, 12, 7, 16)) is False
+    assert parts.store.is_another_day(junk, L(2026, 3, 12, 5, 56)) is False
 
 
 def test_a_time_already_past_is_read_back_as_tomorrow(parts):
-    parts.at(L(2026, 12, 12, 7, 16, 28))
-    v, _, _ = _run(parts, "07:10")
+    parts.at(L(2026, 3, 12, 5, 56, 28))
+    v, _, _ = _run(parts, "05:50")
     assert (v["WAKEUP_RESULT"], v["WAKEUP_DAY"]) == ("set", "tomorrow")
-    assert int(v["WAKEUP_EPOCH"]) == int(L(2026, 12, 13, 7, 10))
+    assert int(v["WAKEUP_EPOCH"]) == int(L(2026, 3, 13, 5, 50))
 
 
 def test_the_opening_read_back_says_tomorrow_too(parts):
-    parts.at(L(2026, 12, 11, 19, 46)).store.set_wakeup("79", "07:15")
+    parts.at(L(2026, 3, 11, 18, 26)).store.set_wakeup("79", "05:55")
     epoch = parts.store.get("79")["target_epoch"]
-    _, sent, _ = _run(parts.at(L(2026, 12, 11, 22, 0)), "")
+    _, sent, _ = _run(parts.at(L(2026, 3, 11, 20, 40)), "")
     i = sent.index(f"EXEC SayUnixTime {epoch},,IMp")
     assert sent[i + 1] == 'STREAM FILE digits/tomorrow ""'
-    _, sent, _ = _run(parts.at(L(2026, 12, 12, 2, 0)), "")
+    _, sent, _ = _run(parts.at(L(2026, 3, 12, 0, 40)), "")
     i = sent.index(f"EXEC SayUnixTime {epoch},,IMp")
     assert not sent[i + 1].startswith("STREAM FILE digits/tomorrow")
 
@@ -469,7 +469,7 @@ def _contexts():
 def test_the_ring_ended_context_has_no_hangup_extension():
     """Asterisk runs `h` on the stand-in channel after `failed`; in a context
     with an `h` that would file a call-quality row for a call that never
-    connected (checked against Asterisk 20 on 2026-12-12)."""
+    connected (checked against Asterisk 20)."""
     ctx = _contexts()
     assert any(l.startswith("exten = failed,1,") for l in ctx["wakeup-deliver"])
     i = next(i for i, l in enumerate(ctx["wakeup-deliver"]) if l.startswith("exten = failed,1,"))

@@ -553,7 +553,7 @@ def test_alert_id_distinguishes_calls_across_a_restart() -> None:
 def test_main_records_what_became_of_the_card(tmp_path) -> None:
     """★ 2026-09-14 — WHETHER A CARD POSTED COULD NOT BE KNOWN.
 
-    The 13:25:12Z wake-up leg was filed `undelivered` with `notify: true`. This
+    One live wake-up leg was filed `undelivered` with `notify: true`. This
     process runs detached with its stdio on /dev/null and threw the post's result
     away, so nothing anywhere could say whether that card reached Home Assistant.
 
@@ -1207,8 +1207,8 @@ def test_rtt_is_scored_on_the_distribution_not_the_last_draw() -> None:
 
     Across 55 measured legs its maximum was 163.62 ms, so the 400 ms threshold
     tested against it was unreachable by construction while `rtt_max_ms` in the
-    same records reached 845.93 ms. The detector could not fire. Ledger record 30
-    (Sep 3 06:00:08, wake-up, 39 s) is the exemplar: classify() saw 1.3% of the
+    same records reached 845.93 ms. The detector could not fire. One ledger record
+    (a 39 s wake-up) is the exemplar: classify() saw 1.3% of the
     peak, a 79.4x understatement.
     """
     a = _Args(chan="PJSIP/19-0000001e", tag="wakeup", billsec="39",
@@ -1260,7 +1260,7 @@ def test_the_no_measurement_mes_constant_is_not_graded_as_excellent() -> None:
     while a fourth no-RTCP leg was graded `unknown` — the verdict was decided by
     which of Asterisk's two no-data constants happened to land in the field.
 
-    Raw invocation, verbatim from asterisk.log (Sep 1 23:34:46, the second
+    Raw invocation, verbatim from asterisk.log (the second
     zero-billsec call, which an earlier finding asserted did not exist):
       codec=ulaw billsec=0 hcause=16 rxcount=53 txcount=54 rxploss=0 txploss=0
       rxjitter=0.007250 txjitter=0.002625 rtt=0.000000
@@ -1301,7 +1301,7 @@ def test_the_no_measurement_mes_constant_is_not_graded_as_excellent() -> None:
 def test_a_demoted_record_always_explains_itself() -> None:
     """F30. Loss between 0.5% and 3.0% moved the label and recorded no reason.
 
-    Sep 1 06:05:49, wake-up to ext 19: rxploss=10 against rxcount=765 = 1.307%
+    A live wake-up to ext 19: rxploss=10 against rxcount=765 = 1.307%
     receive loss, rxmes 87.614 / txmes 84.417. It reached the ledger as
     `quality: "good", reasons: [], notify: false` — the label said something was
     wrong and every field that could say what was empty. Hit twice, both on
@@ -1435,7 +1435,7 @@ def test_codec_reports_the_wire_format_not_the_read_format() -> None:
 def test_a_call_that_carried_no_media_still_reaches_the_ledger() -> None:
     """F31. An abandoned intercom call was indistinguishable from no call.
 
-    Sep 1 23:31, three genuine room-to-room calls: ext 19 dialled 14, then 15,
+    Seen live, three genuine room-to-room calls: ext 19 dialled 14, then 15,
     then 16; each rang and was abandoned before answer. asterisk.log has all
     three (`PJSIP/14-0000000a is ringing`, then `Spawn extension (rooms, 14, 4)
     exited non-zero`, then `has no audio media/RTP session`). The ledger has
@@ -1508,7 +1508,7 @@ def test_a_call_that_carried_no_media_still_reaches_the_ledger() -> None:
 def test_an_answered_wakeup_that_played_nothing_is_not_scored_quietly() -> None:
     """F04/F36/F50/F62. The worst outcome this feature has, scored as the least.
 
-    Sep 2 06:15:21 MST, verbatim from the ledger:
+    Verbatim from the ledger:
 
       {"tag": "wakeup-deliver", "stage": "scene", "ext": "19", "dur": 0,
        "rxcount": 34, "txcount": 0, "quality": "unknown", "notify": false,
@@ -1671,7 +1671,7 @@ def test_more_than_one_stage_counts_as_delivered() -> None:
 
 
 def test_a_link_fault_on_a_playback_leg_raises_the_alert_it_called_for() -> None:
-    """★ 2026-09-15T00:26:35Z — the worst-sounding leg in fifty days of ledger,
+    """★ Seen live — the worst-sounding leg in fifty days of ledger,
     and not one thing in the house said a word about it.
 
     An announcement played to the WiFi cordless, and it played IN FULL: stage
@@ -1732,7 +1732,7 @@ def test_a_link_fault_on_a_playback_leg_raises_the_alert_it_called_for() -> None
     check("link: ...and a cut-short announcement is still not worth waking anyone",
           cut["notify"] is False)
 
-    # Guard 2. The other direction: the 06:15 wake-up that was answered and
+    # Guard 2. The other direction: the live wake-up that was answered and
     # transmitted ZERO packets must keep paging. Unmasking the link check must
     # not have quietly rerouted the delivery verdict.
     silent = cq.build_record(_Args(
@@ -1822,7 +1822,7 @@ def _jitter_leg(tag, rxmaxjitter, **kw):
 
 
 def test_a_conversation_with_an_abnormal_jitter_peak_raises_a_card() -> None:
-    """★ 2026-09-26T04:37:10Z, the cordless calling a wired room: 30 seconds,
+    """★ Seen live, the cordless calling a wired room: 30 seconds,
     1.49 % receive loss, MES 82.8, and a receive-jitter peak of 68.88 ms. Graded
     `good` and silent. Nothing alerts on jitter, and Asterisk's MES cannot carry
     it: calc_media_experience_score() multiplies the jitter in SECONDS, and is
@@ -2031,7 +2031,7 @@ def test_loss_alerts_where_it_stops_a_leg_being_good() -> None:
 
 
 def test_a_wakeup_whose_audio_was_lost_names_its_score() -> None:
-    """★ Live 2026-09-25T13:02:44Z, a wake-up delivered to the cordless. The
+    """★ Seen live, a wake-up delivered to the cordless. The
     handset reported losing 482 of the 1101 packets sent to it (43.8 %), and the
     score for that stream was MES 20. The glitch filter compared the 20 with the
     loss on the handset's microphone (0 %), called it a glitch and dropped it, so

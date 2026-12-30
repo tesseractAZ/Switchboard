@@ -99,8 +99,8 @@ def fetch_forecast(lat, lon, attempts: int = 2) -> list:
 
     Tried more than once by default: api.weather.gov is a free public service
     that intermittently stalls, and the caller that matters most — the morning
-    wake-up — gets exactly one shot at it. A single 6 s timeout on 2026-08-21
-    silently cost that morning's weather readout entirely."""
+    wake-up — gets exactly one shot at it. A single 6 s timeout
+    once silently cost a wake-up its weather readout entirely."""
     last: list = []
     for attempt in range(max(1, attempts)):
         last = _fetch_forecast_once(lat, lon)
