@@ -840,7 +840,7 @@ def test_every_published_sensor_carries_a_freshness_stamp() -> None:
     survives to notice and publish "unknown". Nothing inside the add-on can
     close the case where the ADD-ON ITSELF is gone: no code is left running to
     say anything, so every sensor freezes at its last value and keeps asserting
-    it. Through the 60-minute whole-host outage of 2026-08-25 the PBX did not
+    it. Through one 60-minute whole-host outage the PBX did not
     exist, yet cordless_health read "ok" for the entire hour -- HA history shows
     three rows, all "ok", with no 'unavailable' and no gap marker. Anything
     reading it during the outage got positive confirmation that a dead phone

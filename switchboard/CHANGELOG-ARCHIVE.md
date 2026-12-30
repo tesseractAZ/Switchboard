@@ -3801,7 +3801,7 @@ and whitespace barred) rather than only screened for CR/LF.
 
 **`startup: services`.** The Supervisor default, `application`, held the whole
 PBX until Home Assistant Core reported RUNNING — 66.4 s behind the first
-services-phase add-on on the 2026-08-25 boot, and unbounded if Core stalls on a
+services-phase add-on on one measured boot, and unbounded if Core stalls on a
 recorder migration over a dirty database. Asterisk, the gateway and the trunk
 have no dependency on Core, and dial tone — including the 911 path — should not
 queue behind a home-automation server. Safe because the HA-facing pollers

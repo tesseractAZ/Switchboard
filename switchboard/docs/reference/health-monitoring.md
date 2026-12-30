@@ -72,7 +72,7 @@ The phone-system outage push (see [Link health](#link-health-link_health_)) is
 not retried either, for the same reason; its card is.
 Call-quality cards are not retried (each call's recorder runs once and exits);
 their `notify_status` records `failed` instead. Missed wake-ups have had their
-own retry since 2026-10-04.
+own retry since v0.108.2.
 
 ## Link health (`link_health_*`)
 

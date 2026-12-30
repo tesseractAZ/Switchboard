@@ -54,8 +54,8 @@ def test_addon_starts_in_the_services_phase() -> None:
     The Supervisor default is startup: application, which holds the add-on until
     Core reports RUNNING. Asterisk, the GXW gateway and the SIP trunk have no
     dependency on Core, so that gate delays every extension -- and the 911 path --
-    for no benefit: 66.4 s behind the first services-phase add-on on the
-    2026-08-25 boot, and unbounded if Core stalls on a recorder migration over a
+    for no benefit: 66.4 s behind the first services-phase add-on on
+    one measured boot, and unbounded if Core stalls on a recorder migration over a
     dirty database or a wedged custom integration.
 
     Safe because the HA-facing pollers degrade instead of exiting when Core is

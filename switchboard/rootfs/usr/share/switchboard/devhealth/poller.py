@@ -1810,8 +1810,8 @@ def _freshness() -> dict:
     the ADD-ON ITSELF is gone: no code is left running to publish anything, so
     every sensor simply freezes at its last value and keeps asserting it.
 
-    That is not hypothetical. Through the 60-minute whole-host outage of
-    2026-08-25 the PBX did not exist, yet `cordless_health` read "ok" and
+    That is not hypothetical. Through one 60-minute whole-host
+    outage the PBX did not exist, yet `cordless_health` read "ok" and
     `trunk_health` read "Registered" for the entire hour — no 'unavailable', no
     'unknown', no gap marker. Anything reading those sensors during the outage
     got positive confirmation that a dead phone system was healthy.
